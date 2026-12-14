@@ -81,11 +81,28 @@ public sealed class ServiceRowViewModel : ViewModelBase
     public string StartMode => Model.StartMode;
     public ServiceKind Kind => Model.Kind;
     public string KindLabel => Model.KindLabel;
+    public string ShortKindLabel => Model.ShortKindLabel;
     public string GmsaMigrationHint => Model.GmsaMigrationHint;
     public string DependentSummary => Model.DependentSummary;
+    public bool HasDependents => Model.DependentServices.Count > 0;
     public string UpdateStrategyLabel => Model.UpdateStrategyLabel;
     public bool IsAutomatic => Model.IsAutomatic;
     public bool IsGmsaAccount => Model.IsGmsaAccount;
+
+    public string ShortServerName
+    {
+        get
+        {
+            var dot = ServerName.IndexOf('.');
+            return dot > 0 ? ServerName[..dot] : ServerName;
+        }
+    }
+
+    public string SecondaryNote => !string.IsNullOrWhiteSpace(LastActionResult)
+        ? LastActionResult
+        : HasDependents
+            ? $"Dependents: {DependentSummary} • {GmsaMigrationHint}"
+            : GmsaMigrationHint;
 
     public string State
     {
@@ -106,7 +123,13 @@ public sealed class ServiceRowViewModel : ViewModelBase
     public string LastActionResult
     {
         get => _lastActionResult;
-        set => SetProperty(ref _lastActionResult, value);
+        set
+        {
+            if (SetProperty(ref _lastActionResult, value))
+            {
+                OnPropertyChanged(nameof(SecondaryNote));
+            }
+        }
     }
 
     public bool? LastActionSuccess

@@ -24,12 +24,14 @@ public sealed class MainViewModel : ViewModelBase
     private bool _isBusy;
     private string _statusMessage = "Ready.";
     private string _searchText = string.Empty;
+    private string _activeNavSection = "Services";
+    private string _activeServiceFilter = "All";
     private bool _filterStoppedAlertsOnly;
     private bool _filterSqlOnly;
     private ServerRowViewModel? _selectedServer;
     private AccountHealthInfo _adHealth = new()
     {
-        StatusMessage = "Run a scan to inspect Active Directory account health."
+        StatusMessage = "Click Scan to check Active Directory account health."
     };
     private string? _lastAuditFilePath;
 
@@ -57,6 +59,21 @@ public sealed class MainViewModel : ViewModelBase
         SelectSqlCommand = new RelayCommand(SelectSqlServices, () => !IsBusy);
         ExportScanCsvCommand = new RelayCommand(ExportScanCsv, () => Services.Count > 0);
         OpenAuditFolderCommand = new RelayCommand(OpenAuditFolder);
+        NavigateCommand = new RelayCommand(param =>
+        {
+            if (param is string section)
+            {
+                ActiveNavSection = section;
+            }
+        });
+        SetServiceFilterCommand = new RelayCommand(param =>
+        {
+            if (param is string filter)
+            {
+                ActiveServiceFilter = filter;
+            }
+        });
+        ToggleDemoModeCommand = new RelayCommand(() => IsDemoMode = !IsDemoMode, () => !IsBusy);
 
         LoadServersForCurrentMode();
     }
@@ -82,6 +99,96 @@ public sealed class MainViewModel : ViewModelBase
     public RelayCommand SelectSqlCommand { get; }
     public RelayCommand ExportScanCsvCommand { get; }
     public RelayCommand OpenAuditFolderCommand { get; }
+    public RelayCommand NavigateCommand { get; }
+    public RelayCommand SetServiceFilterCommand { get; }
+    public RelayCommand ToggleDemoModeCommand { get; }
+
+    public string ActiveNavSection
+    {
+        get => _activeNavSection;
+        set
+        {
+            if (SetProperty(ref _activeNavSection, value))
+            {
+                OnPropertyChanged(nameof(IsServicesView));
+                OnPropertyChanged(nameof(IsServersView));
+                OnPropertyChanged(nameof(IsActivityView));
+                OnPropertyChanged(nameof(IsSettingsView));
+            }
+        }
+    }
+
+    public bool IsServicesView => ActiveNavSection == "Services";
+    public bool IsServersView => ActiveNavSection == "Servers";
+    public bool IsActivityView => ActiveNavSection == "Activity";
+    public bool IsSettingsView => ActiveNavSection == "Settings";
+
+    public string ActiveServiceFilter
+    {
+        get => _activeServiceFilter;
+        set
+        {
+            if (SetProperty(ref _activeServiceFilter, value))
+            {
+                OnPropertyChanged(nameof(IsFilterAll));
+                OnPropertyChanged(nameof(IsFilterStopped));
+                OnPropertyChanged(nameof(IsFilterSql));
+                OnPropertyChanged(nameof(IsFilterRunning));
+                FilteredServices.Refresh();
+                OnPropertyChanged(nameof(AllVisibleSelected));
+            }
+        }
+    }
+
+    public bool IsFilterAll => ActiveServiceFilter == "All";
+    public bool IsFilterStopped => ActiveServiceFilter == "StoppedAlerts";
+    public bool IsFilterSql => ActiveServiceFilter == "Sql";
+    public bool IsFilterRunning => ActiveServiceFilter == "Running";
+
+    public string AuditLogDirectory => _settings.AuditLogDirectory;
+    public int ServersCount => Servers.Count;
+    public int EnabledServersCount => Servers.Count(s => s.Enabled);
+    public bool HasSelection => SelectedCount > 0;
+    public bool HasNoServices => Services.Count == 0 && !IsBusy;
+
+    public bool AllVisibleSelected
+    {
+        get
+        {
+            var visible = FilteredServices.Cast<ServiceRowViewModel>().ToList();
+            return visible.Count > 0 && visible.All(v => v.IsSelected);
+        }
+        set
+        {
+            SetSelectionOnVisible(value);
+            OnPropertyChanged();
+        }
+    }
+
+    public string AdHealthChipText
+    {
+        get
+        {
+            if (!AdHealth.IsFound)
+            {
+                return string.IsNullOrWhiteSpace(TargetAccount)
+                    ? "AD: All accounts"
+                    : "AD: Not verified";
+            }
+
+            if (AdHealth.IsLockedOut) return "AD: LOCKED OUT";
+            if (!AdHealth.IsEnabled) return "AD: DISABLED";
+            if (AdHealth.IsGmsa) return "AD: gMSA (Auto)";
+            if (AdHealth.DaysUntilPasswordExpires is int days)
+            {
+                return days <= 0 ? "AD: Password expired" : $"AD: Expires in {days}d";
+            }
+
+            return "AD: Healthy";
+        }
+    }
+
+    public string AdHealthTooltip => $"{AdHealthHeadline}\n{AdHealthMeta}";
 
     public bool IsDemoMode
     {
@@ -116,16 +223,19 @@ public sealed class MainViewModel : ViewModelBase
             SaveSettings();
             OnPropertyChanged();
             OnPropertyChanged(nameof(ModeBadgeText));
+            OnPropertyChanged(nameof(ModeSubtitle));
             LoadServersForCurrentMode();
             Services.Clear();
             UpdateSummaryCounters();
+            _ = ScanAllAsync();
             LogActivity(value
                 ? "Switched to DEMO MODE (safe simulated lab data — no real servers are touched)."
                 : "Switched to LIVE MODE (connects to real Windows/SQL servers & Active Directory).");
         }
     }
 
-    public string ModeBadgeText => IsDemoMode ? "Demo Mode (Simulated)" : "Live Mode (Real Windows / AD)";
+    public string ModeBadgeText => IsDemoMode ? "Demo Mode" : "Live Mode";
+    public string ModeSubtitle => IsDemoMode ? "Simulated Contoso lab" : "Connected to Windows / AD";
 
     public string TargetAccount
     {
@@ -210,6 +320,7 @@ public sealed class MainViewModel : ViewModelBase
         {
             if (SetProperty(ref _isBusy, value))
             {
+                OnPropertyChanged(nameof(HasNoServices));
                 RaiseAllCommandStates();
             }
         }
@@ -279,6 +390,8 @@ public sealed class MainViewModel : ViewModelBase
                 OnPropertyChanged(nameof(AdHealthSeverity));
                 OnPropertyChanged(nameof(AdHealthHeadline));
                 OnPropertyChanged(nameof(AdHealthMeta));
+                OnPropertyChanged(nameof(AdHealthChipText));
+                OnPropertyChanged(nameof(AdHealthTooltip));
             }
         }
     }
@@ -597,6 +710,7 @@ public sealed class MainViewModel : ViewModelBase
         row.PropertyChanged += OnServerRowPropertyChanged;
         Servers.Add(row);
         SaveServersIfLiveMode();
+        UpdateSummaryCounters();
         LogActivity($"Added server: {server.EffectiveLabel}");
     }
 
@@ -618,6 +732,7 @@ public sealed class MainViewModel : ViewModelBase
         }
 
         SaveServersIfLiveMode();
+        UpdateSummaryCounters();
         StatusMessage = $"Imported {added} new server(s) from {Path.GetFileName(filePath)}.";
         LogActivity(StatusMessage);
         return added;
@@ -635,6 +750,7 @@ public sealed class MainViewModel : ViewModelBase
         Servers.Remove(SelectedServer);
         SelectedServer = null;
         SaveServersIfLiveMode();
+        UpdateSummaryCounters();
         LogActivity($"Removed server: {name}");
     }
 
@@ -697,6 +813,7 @@ public sealed class MainViewModel : ViewModelBase
         if (e.PropertyName == nameof(ServerRowViewModel.Enabled))
         {
             SaveServersIfLiveMode();
+            OnPropertyChanged(nameof(EnabledServersCount));
         }
     }
 
@@ -705,12 +822,29 @@ public sealed class MainViewModel : ViewModelBase
         if (e.PropertyName == nameof(ServiceRowViewModel.IsSelected))
         {
             OnPropertyChanged(nameof(SelectedCount));
+            OnPropertyChanged(nameof(HasSelection));
+            OnPropertyChanged(nameof(AllVisibleSelected));
         }
     }
 
     private bool FilterServiceRow(object obj)
     {
         if (obj is not ServiceRowViewModel row)
+        {
+            return false;
+        }
+
+        if (ActiveServiceFilter == "StoppedAlerts" && !row.IsStoppedAutoAlert)
+        {
+            return false;
+        }
+
+        if (ActiveServiceFilter == "Sql" && row.Kind != ServiceKind.SqlServerService)
+        {
+            return false;
+        }
+
+        if (ActiveServiceFilter == "Running" && !row.State.Equals("Running", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -822,6 +956,12 @@ public sealed class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasStoppedAutoAlerts));
         OnPropertyChanged(nameof(StoppedAlertBannerText));
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(HasNoServices));
+        OnPropertyChanged(nameof(AllVisibleSelected));
+        OnPropertyChanged(nameof(ServersCount));
+        OnPropertyChanged(nameof(EnabledServersCount));
+        OnPropertyChanged(nameof(ModeSubtitle));
         RaiseAllCommandStates();
     }
 
@@ -835,6 +975,7 @@ public sealed class MainViewModel : ViewModelBase
         ClearSelectionCommand.RaiseCanExecuteChanged();
         SelectStoppedCommand.RaiseCanExecuteChanged();
         SelectSqlCommand.RaiseCanExecuteChanged();
+        ToggleDemoModeCommand.RaiseCanExecuteChanged();
         ExportScanCsvCommand.RaiseCanExecuteChanged();
     }
 

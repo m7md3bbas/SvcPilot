@@ -27,7 +27,8 @@ audit-logs/
 *.csv
 *.log
 
-# OS files
+# OS & IDE / extension runtime files
+.github/modernize/
 Thumbs.db
 Desktop.ini
 .DS_Store

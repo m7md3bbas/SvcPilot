@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/icon-256.png" alt="ServiceAccountGuard Icon" width="64" />
+</p>
+
 # ServiceAccountGuard
 
 An open-source, **agentless Windows & SQL Server Service Account Auditor and Batch Credential Manager** built with **.NET 8 (WPF)**.

@@ -33,6 +33,28 @@ public sealed class ServiceItem
         ? (string.IsNullOrWhiteSpace(SqlServiceTypeName) ? "SQL Server" : SqlServiceTypeName)
         : "Windows Service";
 
+    public string ShortKindLabel
+    {
+        get
+        {
+            if (Kind != ServiceKind.SqlServerService)
+            {
+                return "Windows";
+            }
+
+            var t = SqlServiceTypeName ?? string.Empty;
+            if (t.Contains("Agent", StringComparison.OrdinalIgnoreCase)) return "SQL Agent";
+            if (t.Contains("Integration", StringComparison.OrdinalIgnoreCase) || t.Contains("SSIS", StringComparison.OrdinalIgnoreCase)) return "SSIS";
+            if (t.Contains("Reporting", StringComparison.OrdinalIgnoreCase) || t.Contains("SSRS", StringComparison.OrdinalIgnoreCase)) return "SSRS";
+            if (t.Contains("Analysis", StringComparison.OrdinalIgnoreCase) || t.Contains("SSAS", StringComparison.OrdinalIgnoreCase)) return "SSAS";
+            if (t.Contains("Browser", StringComparison.OrdinalIgnoreCase)) return "SQL Browser";
+            if (t.Contains("Full-Text", StringComparison.OrdinalIgnoreCase)) return "Full-Text";
+            if (t.Contains("PolyBase", StringComparison.OrdinalIgnoreCase)) return "PolyBase";
+            if (t.Contains("Engine", StringComparison.OrdinalIgnoreCase)) return "SQL Engine";
+            return "SQL Server";
+        }
+    }
+
     public string UpdateStrategyLabel => Kind == ServiceKind.SqlServerService
         ? "SQL WMI (SetServiceAccount)"
         : "Windows WMI (Win32_Service)";

@@ -10,6 +10,7 @@
 
             <conv:InverseBoolConverter x:Key="InverseBool" />
             <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+            <conv:StateToDotBrushConverter x:Key="StateToDot" />
             <conv:StateToBackgroundConverter x:Key="StateToBg" />
             <conv:StateToForegroundConverter x:Key="StateToFg" />
             <conv:KindToBackgroundConverter x:Key="KindToBg" />
