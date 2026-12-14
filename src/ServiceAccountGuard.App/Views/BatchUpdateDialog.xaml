@@ -1,0 +1,173 @@
+<Window x:Class="ServiceAccountGuard.App.Views.BatchUpdateDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Batch Service Credential Update"
+        Width="560"
+        Height="560"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource AppBackgroundBrush}">
+
+    <Border Margin="16" Style="{StaticResource CardBorderStyle}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="Batch Credential Update"
+                           FontSize="17"
+                           FontWeight="Bold"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+                <TextBlock Text="Passwords stay strictly in memory, are zeroed immediately after execution, and are never logged."
+                           FontSize="12"
+                           Foreground="{StaticResource TextMutedBrush}"
+                           TextWrapping="Wrap"
+                           Margin="0,2,0,0" />
+            </StackPanel>
+
+            <!-- Scope Summary Box -->
+            <Border Grid.Row="1"
+                    Background="#EFF6FF"
+                    BorderBrush="#BFDBFE"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,10"
+                    Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock x:Name="ScopeSummaryText"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="#1E3A8A"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="ScopeDetailText"
+                               FontSize="12"
+                               Foreground="#1E40AF"
+                               TextWrapping="Wrap"
+                               Margin="0,4,0,0" />
+                    <TextBlock x:Name="GmsaWarningText"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="#B45309"
+                               TextWrapping="Wrap"
+                               Margin="0,4,0,0"
+                               Visibility="Collapsed" />
+                </StackPanel>
+            </Border>
+
+            <!-- Account Override -->
+            <StackPanel Grid.Row="2" Margin="0,0,0,10">
+                <TextBlock Text="Account Name Override (leave blank to keep each service's current Log On account)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="{StaticResource TextSecondaryBrush}"
+                           Margin="0,0,0,4" />
+                <TextBox x:Name="AccountOverrideBox"
+                         Style="{StaticResource ModernTextBoxStyle}"
+                         ToolTip="Optional: e.g., CONTOSO\new_service_account" />
+            </StackPanel>
+
+            <!-- New Password -->
+            <Grid Grid.Row="3" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="New Password *"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Margin="0,0,0,4" />
+                    <PasswordBox x:Name="NewPasswordBox"
+                                 Style="{StaticResource ModernPasswordBoxStyle}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="Confirm Password *"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Margin="0,0,0,4" />
+                    <PasswordBox x:Name="ConfirmPasswordBox"
+                                 Style="{StaticResource ModernPasswordBoxStyle}" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Safety Guardrails -->
+            <Border Grid.Row="4"
+                    Background="{StaticResource SurfaceSubtleBrush}"
+                    BorderBrush="{StaticResource BorderBrushLight}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,10"
+                    Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="Execution Safety Options"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               Margin="0,0,0,8" />
+
+                    <CheckBox x:Name="ValidateAdCheck"
+                              Content="Pre-validate password against Active Directory before touching any service (Recommended)"
+                              IsChecked="True"
+                              FontSize="12.5"
+                              Margin="0,0,0,6" />
+
+                    <CheckBox x:Name="DryRunCheck"
+                              Content="Dry-Run preview only (do not modify services; generates an audit plan)"
+                              FontSize="12.5"
+                              Margin="0,0,0,6"
+                              Checked="OnDryRunChanged"
+                              Unchecked="OnDryRunChanged" />
+
+                    <CheckBox x:Name="RestartCheck"
+                              Content="Restart selected services after update (dependency-aware; stops/starts dependents cleanly)"
+                              FontSize="12.5"
+                              Margin="0,0,0,6" />
+
+                    <CheckBox x:Name="CanaryCheck"
+                              Content="Canary mode: update ONLY the first server in selection before rolling out to all servers"
+                              FontSize="12.5" />
+                </StackPanel>
+            </Border>
+
+            <!-- Validation / Mode Note -->
+            <TextBlock Grid.Row="5"
+                       x:Name="ModeHintText"
+                       FontSize="12"
+                       Foreground="{StaticResource TextMutedBrush}"
+                       TextWrapping="Wrap"
+                       Margin="0,2,0,0" />
+
+            <!-- Footer Buttons -->
+            <StackPanel Grid.Row="7"
+                        Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        Margin="0,10,0,0">
+                <Button Content="Cancel"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Width="92"
+                        Margin="0,0,8,0"
+                        IsCancel="True" />
+                <Button x:Name="ExecuteButton"
+                        Content="Apply Batch Update"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        MinWidth="155"
+                        IsDefault="True"
+                        Click="OnExecuteClick" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

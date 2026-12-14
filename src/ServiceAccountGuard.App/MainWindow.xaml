@@ -1,0 +1,565 @@
+﻿<Window x:Class="ServiceAccountGuard.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ServiceAccountGuard — Windows &amp; SQL Service Account Manager"
+        Width="1360"
+        Height="840"
+        MinWidth="1080"
+        MinHeight="680"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource AppBackgroundBrush}">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 1. Top Header Bar -->
+        <Border Grid.Row="0"
+                Background="#0F172A"
+                Padding="18,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="34"
+                            Height="34"
+                            CornerRadius="8"
+                            Background="#2563EB"
+                            Margin="0,0,12,0">
+                        <TextBlock Text="SG"
+                                   Foreground="White"
+                                   FontWeight="Bold"
+                                   FontSize="14"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="ServiceAccountGuard"
+                                   Foreground="White"
+                                   FontSize="17"
+                                   FontWeight="Bold" />
+                        <TextBlock Text="Agentless Windows &amp; SQL Server Service Account Auditor &amp; Batch Credential Updater"
+                                   Foreground="#94A3B8"
+                                   FontSize="11.5" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox Content="Auto-scan on launch"
+                              IsChecked="{Binding AutoScanOnStartup}"
+                              Foreground="#E2E8F0"
+                              FontSize="12"
+                              VerticalAlignment="Center"
+                              Margin="0,0,14,0" />
+
+                    <CheckBox Content="Run at Windows Startup"
+                              IsChecked="{Binding RunAtWindowsStartup}"
+                              Foreground="#E2E8F0"
+                              FontSize="12"
+                              VerticalAlignment="Center"
+                              Margin="0,0,16,0"
+                              ToolTip="Launches at Windows login with --startup to check for stopped Automatic services." />
+
+                    <Border CornerRadius="6"
+                            Padding="10,4"
+                            Margin="0,0,10,0"
+                            Background="#1E293B"
+                            BorderBrush="#334155"
+                            BorderThickness="1">
+                        <CheckBox Content="{Binding ModeBadgeText}"
+                                  IsChecked="{Binding IsDemoMode}"
+                                  Foreground="#93C5FD"
+                                  FontWeight="SemiBold"
+                                  FontSize="11.5"
+                                  VerticalAlignment="Center"
+                                  ToolTip="Uncheck to switch from safe Demo Simulation to Live Windows/SQL/AD management." />
+                    </Border>
+
+                    <Border CornerRadius="6"
+                            Padding="10,5"
+                            Background="#1E293B"
+                            BorderBrush="#475569"
+                            BorderThickness="1">
+                        <TextBlock Text="{Binding ElevationLabel}"
+                                   Foreground="#CBD5E1"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold" />
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 2. Target Account & KPI Strip -->
+        <Border Grid.Row="1"
+                Margin="14,12,14,8"
+                Style="{StaticResource CardBorderStyle}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="Target Service Account (DOMAIN\user or user@domain)"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Margin="0,0,0,4" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox Width="280"
+                                     Text="{Binding TargetAccount, UpdateSourceTrigger=PropertyChanged}"
+                                     IsEnabled="{Binding ScanAllCustomDomainAccounts, Converter={StaticResource InverseBool}}"
+                                     Style="{StaticResource ModernTextBoxStyle}"
+                                     Margin="0,0,10,0" />
+                            <CheckBox Content="Audit all custom domain accounts"
+                                      IsChecked="{Binding ScanAllCustomDomainAccounts}"
+                                      VerticalAlignment="Center"
+                                      FontSize="12.5"
+                                      Foreground="{StaticResource TextPrimaryBrush}"
+                                      Margin="0,0,14,0" />
+                            <Button Content="Scan Servers"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Command="{Binding ScanCommand}"
+                                    Margin="0,0,8,0" />
+                            <Button Content="Check AD Health"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding RefreshAdHealthCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </WrapPanel>
+
+                <!-- KPI Cards -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding TotalServicesCount}" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Matched" FontSize="11" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <Border Background="#F0FDF4" BorderBrush="#BBF7D0" BorderThickness="1" CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding RunningCount}" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" Foreground="#166534" />
+                            <TextBlock Text="Running" FontSize="11" Foreground="#15803D" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <Border Background="#F5F3FF" BorderBrush="#DDD6FE" BorderThickness="1" CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding SqlServicesCount}" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" Foreground="#6B21A8" />
+                            <TextBlock Text="SQL Services" FontSize="11" Foreground="#7E22CE" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <Border Background="#FEF2F2" BorderBrush="#FECACA" BorderThickness="1" CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding StoppedAutoAlertCount}" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" Foreground="#B91C1C" />
+                            <TextBlock Text="Stopped Auto" FontSize="11" Foreground="#DC2626" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 3. Active Directory Health Banner -->
+        <Border Grid.Row="2"
+                Margin="14,0,14,8"
+                Padding="12,9"
+                CornerRadius="7"
+                BorderThickness="1"
+                Background="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBg}}"
+                BorderBrush="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBorder}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="{Binding AdHealthHeadline}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{Binding AdHealthSeverity, Converter={StaticResource SeverityToFg}}" />
+                    <TextBlock Text="{Binding AdHealthMeta}"
+                               FontSize="11.5"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+                <TextBlock Grid.Column="1"
+                           Text="AD Account Health"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="{StaticResource TextMutedBrush}"
+                           VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- 4. Stopped Automatic Services Alert Banner -->
+        <Border Grid.Row="3"
+                Margin="14,0,14,8"
+                Padding="12,8"
+                CornerRadius="7"
+                Background="#FEF2F2"
+                BorderBrush="#FCA5A5"
+                BorderThickness="1"
+                Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0"
+                           Text="{Binding StoppedAlertBannerText}"
+                           Foreground="#991B1B"
+                           FontWeight="SemiBold"
+                           FontSize="12.5"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap" />
+                <Button Grid.Column="1"
+                        Content="Start Stopped Auto Services"
+                        Style="{StaticResource DangerButtonStyle}"
+                        Command="{Binding StartStoppedAutoCommand}"
+                        Margin="12,0,0,0" />
+            </Grid>
+        </Border>
+
+        <!-- 5. Main Split Workspace -->
+        <Grid Grid.Row="4" Margin="14,0,14,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="290" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Sidebar: Server Inventory -->
+            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock Text="Server Inventory"
+                                   FontSize="14"
+                                   FontWeight="Bold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock Text="Local inventory (stored outside Git)"
+                                   FontSize="11"
+                                   Foreground="{StaticResource TextMutedBrush}" />
+                    </StackPanel>
+
+                    <ListBox Grid.Row="1"
+                             ItemsSource="{Binding Servers}"
+                             SelectedItem="{Binding SelectedServer}"
+                             BorderBrush="{StaticResource BorderBrushLight}"
+                             BorderThickness="1"
+                             Background="#FAFBFD"
+                             HorizontalContentAlignment="Stretch">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="6,6" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox Grid.Column="0"
+                                                  IsChecked="{Binding Enabled}"
+                                                  VerticalAlignment="Top"
+                                                  Margin="0,3,8,0" />
+                                        <StackPanel Grid.Column="1">
+                                            <DockPanel>
+                                                <Border DockPanel.Dock="Right"
+                                                        Background="#E2E8F0"
+                                                        CornerRadius="4"
+                                                        Padding="5,1"
+                                                        Margin="6,0,0,0">
+                                                    <TextBlock Text="{Binding EnvironmentTag}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="#334155" />
+                                                </Border>
+                                                <TextBlock Text="{Binding Hostname}"
+                                                           FontWeight="SemiBold"
+                                                           FontSize="12.5"
+                                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding ScanStatus}"
+                                                       FontSize="11"
+                                                       Margin="0,2,0,0"
+                                                       TextWrapping="Wrap">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="#15803D" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                                <Setter Property="Foreground" Value="#DC2626" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <UniformGrid Grid.Row="2" Columns="3" Margin="0,10,0,0">
+                        <Button Content="+ Add"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnAddServerClick"
+                                Margin="0,0,4,0" />
+                        <Button Content="Import"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnImportServersClick"
+                                Margin="2,0,2,0"
+                                ToolTip="Import servers from JSON, CSV, or TXT file" />
+                        <Button Content="Remove"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding RemoveServerCommand}"
+                                Margin="4,0,0,0" />
+                    </UniformGrid>
+                </Grid>
+            </Border>
+
+            <!-- Right Panel: Discovered Services Grid & Activity Log -->
+            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Filter & Quick Select Bar -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Select:"
+                                       FontSize="11.5"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,6,0" />
+                            <Button Content="All" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,4,0" Command="{Binding SelectAllVisibleCommand}" />
+                            <Button Content="None" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,4,0" Command="{Binding ClearSelectionCommand}" />
+                            <Button Content="Stopped" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,4,0" Command="{Binding SelectStoppedCommand}" />
+                            <Button Content="SQL" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Command="{Binding SelectSqlCommand}" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox Width="220"
+                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource ModernTextBoxStyle}"
+                                     ToolTip="Filter by server, service name, account, or state"
+                                     Margin="0,0,12,0" />
+                            <CheckBox Content="Stopped Auto Alerts Only"
+                                      IsChecked="{Binding FilterStoppedAlertsOnly}"
+                                      VerticalAlignment="Center"
+                                      FontSize="12"
+                                      Margin="0,0,12,0" />
+                            <CheckBox Content="SQL Services Only"
+                                      IsChecked="{Binding FilterSqlOnly}"
+                                      VerticalAlignment="Center"
+                                      FontSize="12" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Services DataGrid -->
+                    <DataGrid Grid.Row="1"
+                              ItemsSource="{Binding FilteredServices}"
+                              Style="{StaticResource ModernDataGridStyle}">
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsStoppedAutoAlert}" Value="True">
+                                        <Setter Property="Background" Value="#FFF1F2" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.RowStyle>
+
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header=""
+                                                    Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}"
+                                                    Width="36" />
+
+                            <DataGridTextColumn Header="Server"
+                                                Binding="{Binding ServerName}"
+                                                IsReadOnly="True"
+                                                Width="165" />
+
+                            <DataGridTemplateColumn Header="Type" Width="155" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border CornerRadius="4"
+                                                Padding="7,2"
+                                                HorizontalAlignment="Left"
+                                                Background="{Binding Kind, Converter={StaticResource KindToBg}}">
+                                            <TextBlock Text="{Binding KindLabel}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{Binding Kind, Converter={StaticResource KindToFg}}" />
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <DataGridTextColumn Header="Service Name"
+                                                Binding="{Binding ServiceName}"
+                                                IsReadOnly="True"
+                                                Width="140" />
+
+                            <DataGridTextColumn Header="Display Name"
+                                                Binding="{Binding DisplayName}"
+                                                IsReadOnly="True"
+                                                Width="200" />
+
+                            <DataGridTextColumn Header="Startup"
+                                                Binding="{Binding StartMode}"
+                                                IsReadOnly="True"
+                                                Width="88" />
+
+                            <DataGridTemplateColumn Header="Status" Width="92" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border CornerRadius="10"
+                                                Padding="9,2"
+                                                HorizontalAlignment="Left"
+                                                Background="{Binding State, Converter={StaticResource StateToBg}}">
+                                            <TextBlock Text="{Binding State}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{Binding State, Converter={StaticResource StateToFg}}" />
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <DataGridTextColumn Header="Log On Account"
+                                                Binding="{Binding AccountName}"
+                                                IsReadOnly="True"
+                                                Width="165" />
+
+                            <DataGridTextColumn Header="gMSA Hint"
+                                                Binding="{Binding GmsaMigrationHint}"
+                                                IsReadOnly="True"
+                                                Width="150" />
+
+                            <DataGridTextColumn Header="Dependents"
+                                                Binding="{Binding DependentSummary}"
+                                                IsReadOnly="True"
+                                                Width="120" />
+
+                            <DataGridTextColumn Header="Last Action / Result"
+                                                Binding="{Binding LastActionResult}"
+                                                IsReadOnly="True"
+                                                Width="260" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- Compact Activity Log -->
+                    <Expander Grid.Row="2"
+                              Header="Activity Log"
+                              IsExpanded="True"
+                              Margin="0,8,0,0"
+                              FontSize="12"
+                              FontWeight="SemiBold"
+                              Foreground="{StaticResource TextSecondaryBrush}">
+                        <ListBox Height="86"
+                                 ItemsSource="{Binding ActivityLog}"
+                                 FontFamily="Consolas"
+                                 FontSize="11.5"
+                                 FontWeight="Normal"
+                                 Background="#0F172A"
+                                 Foreground="#CBD5E1"
+                                 BorderThickness="0"
+                                 Margin="0,4,0,0" />
+                    </Expander>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- 6. Bottom Batch Actions Bar -->
+        <Border Grid.Row="5"
+                Margin="14,0,14,8"
+                Style="{StaticResource CardBorderStyle}"
+                Padding="12,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SelectedCount}"
+                               FontSize="15"
+                               FontWeight="Bold"
+                               Foreground="{StaticResource PrimaryBrush}"
+                               Margin="0,0,6,0" />
+                    <TextBlock Text="service(s) selected for batch action"
+                               FontSize="12.5"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Export Scan CSV"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding ExportScanCsvCommand}"
+                            Margin="0,0,8,0" />
+                    <Button Content="Open Audit Logs"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding OpenAuditFolderCommand}"
+                            Margin="0,0,14,0" />
+                    <Button Content="Dry-Run Preview"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Click="OnDryRunSelectedClick"
+                            Margin="0,0,8,0" />
+                    <Button Content="Update Selected in One Batch..."
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="OnBatchUpdateClick" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 7. Footer Status Bar -->
+        <Border Grid.Row="6"
+                Background="#E2E8F0"
+                Padding="14,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0"
+                           Text="{Binding StatusMessage}"
+                           FontSize="12"
+                           Foreground="#334155"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <ProgressBar Grid.Column="1"
+                             Width="140"
+                             Height="10"
+                             IsIndeterminate="True"
+                             Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"
+                             Margin="12,0,0,0" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

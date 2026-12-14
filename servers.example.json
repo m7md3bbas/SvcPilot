@@ -1,0 +1,20 @@
+[
+  {
+    "hostname": "SQL-SRV-01.contoso.local",
+    "displayName": "Primary SQL & BI Server",
+    "environmentTag": "Production",
+    "enabled": true
+  },
+  {
+    "hostname": "BI-APP-01.contoso.local",
+    "displayName": "BI Application Server",
+    "environmentTag": "Production",
+    "enabled": true
+  },
+  {
+    "hostname": "ETL-SRV-02.contoso.local",
+    "displayName": "ETL & Integration Node",
+    "environmentTag": "Staging",
+    "enabled": true
+  }
+]

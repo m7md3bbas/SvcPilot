@@ -1,0 +1,32 @@
+# Build artifacts
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+TestResults/
+coverage/
+publish/
+artifacts/
+
+# Local / sensitive operational files (NEVER commit real servers or audit logs!)
+servers.json
+servers.local.json
+settings.json
+settings.local.json
+*.local.json
+exports/
+audit-logs/
+*.csv
+*.log
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

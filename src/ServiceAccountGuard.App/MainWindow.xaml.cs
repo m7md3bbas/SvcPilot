@@ -1,0 +1,143 @@
+﻿using System.Windows;
+using Microsoft.Win32;
+using ServiceAccountGuard.App.ViewModels;
+using ServiceAccountGuard.App.Views;
+
+namespace ServiceAccountGuard.App;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _viewModel;
+    private readonly bool _launchedAtStartup;
+
+    public MainWindow() : this(false)
+    {
+    }
+
+    public MainWindow(bool launchedAtStartup)
+    {
+        InitializeComponent();
+        _launchedAtStartup = launchedAtStartup;
+        _viewModel = new MainViewModel();
+        DataContext = _viewModel;
+
+        _viewModel.StartupAlertRaised += (_, alertText) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                Activate();
+                MessageBox.Show(
+                    this,
+                    alertText,
+                    "ServiceAccountGuard — Startup Alert",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            });
+        };
+
+        Loaded += OnWindowLoaded;
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        await _viewModel.InitializeAsync(_launchedAtStartup);
+    }
+
+    private void OnAddServerClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AddServerDialog { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.CreatedServer is not null)
+        {
+            _viewModel.AddServer(dialog.CreatedServer);
+        }
+    }
+
+    private void OnImportServersClick(object sender, RoutedEventArgs e)
+    {
+        var ofd = new OpenFileDialog
+        {
+            Title = "Import Server Inventory",
+            Filter = "Server Lists (*.json;*.csv;*.txt)|*.json;*.csv;*.txt|All Files (*.*)|*.*"
+        };
+
+        if (ofd.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var added = _viewModel.ImportServersFromFile(ofd.FileName);
+            MessageBox.Show(
+                this,
+                $"Imported {added} new server(s).",
+                "Server Import",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                $"Failed to import servers:\n\n{ex.Message}",
+                "Import Error",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
+    private async void OnBatchUpdateClick(object sender, RoutedEventArgs e)
+    {
+        await OpenBatchDialogAsync(defaultDryRun: false);
+    }
+
+    private async void OnDryRunSelectedClick(object sender, RoutedEventArgs e)
+    {
+        await OpenBatchDialogAsync(defaultDryRun: true);
+    }
+
+    private async Task OpenBatchDialogAsync(bool defaultDryRun)
+    {
+        var selected = _viewModel.GetSelectedServiceItems();
+        if (selected.Count == 0)
+        {
+            MessageBox.Show(
+                this,
+                "Please check at least one service in the table first.",
+                "No Services Selected",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var dialog = new BatchUpdateDialog(selected, _viewModel.IsDemoMode, defaultDryRun)
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() != true || dialog.BuiltRequest is null)
+        {
+            return;
+        }
+
+        var report = await _viewModel.RunBatchUpdateAsync(dialog.BuiltRequest);
+
+        var summary =
+            $"{(report.WasDryRun ? "Dry-Run Preview" : "Batch Update")} Complete\n\n" +
+            $"Targeted: {report.TotalTargeted}\n" +
+            $"Succeeded: {report.SucceededCount}\n" +
+            $"Failed: {report.FailedCount}\n" +
+            $"State Regressions (Running -> Not Running): {report.RegressionCount}" +
+            (report.AdValidationPerformed ? $"\nAD Pre-Check: {report.AdValidationMessage}" : string.Empty) +
+            (!string.IsNullOrWhiteSpace(_viewModel.LastAuditFilePath)
+                ? $"\n\nAudit CSV saved to:\n{_viewModel.LastAuditFilePath}"
+                : string.Empty);
+
+        MessageBox.Show(
+            this,
+            summary,
+            report.WasDryRun ? "Dry-Run Summary" : "Batch Update Summary",
+            MessageBoxButton.OK,
+            report.FailedCount > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    }
+}

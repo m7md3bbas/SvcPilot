@@ -1,0 +1,117 @@
+using ServiceAccountGuard.Core.Models;
+
+namespace ServiceAccountGuard.App.ViewModels;
+
+public sealed class ServerRowViewModel : ViewModelBase
+{
+    private bool _enabled;
+    private string _scanStatus = "Not scanned";
+    private bool _hasError;
+    private int _matchedCount;
+
+    public ServerRowViewModel(TargetServer model)
+    {
+        Model = model;
+        _enabled = model.Enabled;
+    }
+
+    public TargetServer Model { get; }
+
+    public string Hostname => Model.Hostname;
+    public string DisplayName => Model.DisplayName;
+    public string EnvironmentTag => Model.EnvironmentTag;
+    public string EffectiveLabel => Model.EffectiveLabel;
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (SetProperty(ref _enabled, value))
+            {
+                Model.Enabled = value;
+            }
+        }
+    }
+
+    public string ScanStatus
+    {
+        get => _scanStatus;
+        set => SetProperty(ref _scanStatus, value);
+    }
+
+    public bool HasError
+    {
+        get => _hasError;
+        set => SetProperty(ref _hasError, value);
+    }
+
+    public int MatchedCount
+    {
+        get => _matchedCount;
+        set => SetProperty(ref _matchedCount, value);
+    }
+}
+
+public sealed class ServiceRowViewModel : ViewModelBase
+{
+    private bool _isSelected;
+    private string _state;
+    private string _lastActionResult = string.Empty;
+    private bool? _lastActionSuccess;
+
+    public ServiceRowViewModel(ServiceItem model)
+    {
+        Model = model;
+        _state = model.State;
+    }
+
+    public ServiceItem Model { get; }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+
+    public string ServerName => Model.ServerName;
+    public string ServiceName => Model.ServiceName;
+    public string DisplayName => Model.DisplayName;
+    public string AccountName => Model.AccountName;
+    public string StartMode => Model.StartMode;
+    public ServiceKind Kind => Model.Kind;
+    public string KindLabel => Model.KindLabel;
+    public string GmsaMigrationHint => Model.GmsaMigrationHint;
+    public string DependentSummary => Model.DependentSummary;
+    public string UpdateStrategyLabel => Model.UpdateStrategyLabel;
+    public bool IsAutomatic => Model.IsAutomatic;
+    public bool IsGmsaAccount => Model.IsGmsaAccount;
+
+    public string State
+    {
+        get => _state;
+        set
+        {
+            if (SetProperty(ref _state, value))
+            {
+                Model.State = value;
+                OnPropertyChanged(nameof(IsStoppedAutoAlert));
+            }
+        }
+    }
+
+    public bool IsStoppedAutoAlert =>
+        Model.IsAutomatic && !State.Equals("Running", StringComparison.OrdinalIgnoreCase);
+
+    public string LastActionResult
+    {
+        get => _lastActionResult;
+        set => SetProperty(ref _lastActionResult, value);
+    }
+
+    public bool? LastActionSuccess
+    {
+        get => _lastActionSuccess;
+        set => SetProperty(ref _lastActionSuccess, value);
+    }
+}
