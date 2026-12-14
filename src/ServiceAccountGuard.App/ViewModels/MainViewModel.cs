@@ -69,6 +69,7 @@ public sealed class MainViewModel : ViewModelBase
     public ObservableCollection<string> ActivityLog { get; }
 
     public bool IsElevated { get; }
+    public bool IsNotElevated => !IsElevated;
     public string ElevationLabel => IsElevated ? "Administrator" : "Standard User";
 
     public AsyncRelayCommand ScanCommand { get; }
@@ -93,15 +94,23 @@ public sealed class MainViewModel : ViewModelBase
             }
 
             _settings.IsDemoMode = value;
-            if (value && string.IsNullOrWhiteSpace(_settings.TargetAccount))
+            if (value)
             {
-                _settings.TargetAccount = @"CONTOSO\svc_bi_prod";
-                OnPropertyChanged(nameof(TargetAccount));
+                if (string.IsNullOrWhiteSpace(_settings.TargetAccount))
+                {
+                    _settings.TargetAccount = @"CONTOSO\svc_bi_prod";
+                    OnPropertyChanged(nameof(TargetAccount));
+                }
+
+                _settings.ScanAllCustomDomainAccounts = false;
+                OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
             }
-            else if (!value && _settings.TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
+            else if (_settings.TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
             {
                 _settings.TargetAccount = string.Empty;
                 OnPropertyChanged(nameof(TargetAccount));
+                _settings.ScanAllCustomDomainAccounts = true;
+                OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
             }
 
             SaveSettings();
@@ -116,7 +125,7 @@ public sealed class MainViewModel : ViewModelBase
         }
     }
 
-    public string ModeBadgeText => IsDemoMode ? "DEMO / SIMULATION MODE" : "LIVE WINDOWS & AD MODE";
+    public string ModeBadgeText => IsDemoMode ? "Demo Mode (Simulated)" : "Live Mode (Real Windows / AD)";
 
     public string TargetAccount
     {

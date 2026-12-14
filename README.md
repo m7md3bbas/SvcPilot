@@ -70,27 +70,24 @@ ServiceAccountGuard/
 
 ## Quick Start
 
-### 1. Build & Test
+### Option A — Download Pre-Built Release (No .NET Install Required)
+1. Download `ServiceAccountGuard-v1.0.0-win-x64.zip` (or the standalone `.exe`) from the **GitHub Releases** page.
+2. Verify the download hash against `SHA256SUMS.txt`.
+3. Run `ServiceAccountGuard.exe` (click **Restart as Admin** in the top bar for live remote WMI & service updates).
+
+### Option B — Build & Run From Source
 ```powershell
 dotnet build ServiceAccountGuard.sln -c Release
 dotnet test ServiceAccountGuard.sln -c Release
-```
-
-### 2. Run Locally
-```powershell
 dotnet run --project src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj
 ```
 
-On first launch, **Demo / Simulation Mode** is enabled by default so you can explore the scanner, AD health banner, Stopped Automatic Service alerts, Dry-Run preview, and Batch Update dialog safely.
+### Live Mode & Demo Mode
+- **Live Mode (Default):** Connects directly to your Windows/SQL servers and Active Directory. Add your target servers in the **Server Inventory** sidebar (or click **Import** with a `.json`, `.csv`, or `.txt` list — see `servers.example.json`), enter your target account (or check **Audit all custom domain accounts**), and click **Scan Servers**.
+- **Demo Mode (Optional):** Check **Demo Mode (Simulated)** in the top-right header anytime to explore workflows safely with simulated `CONTOSO` servers without touching real infrastructure.
+- Always run **Dry-Run Preview** first, then consider **Canary Mode** (first server only) for production rollouts.
 
-### 3. Switch to Live Mode
-1. Uncheck **DEMO / SIMULATION MODE** in the top-right header.
-2. Add your target servers in the **Server Inventory** sidebar (or click **Import** with a `.json`, `.csv`, or `.txt` list — see `servers.example.json` for format).
-3. Enter your target domain account (e.g., `YOURDOMAIN\svc_account`) or check **Audit all custom domain accounts**.
-4. Click **Scan Servers**.
-5. Always run **Dry-Run Preview** first, then consider **Canary Mode** for production rollouts.
-
-### 4. Publish as a Single Portable `.exe`
+### Publish a Portable Single-File `.exe` Locally
 ```powershell
 dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
   -c Release `
@@ -98,8 +95,14 @@ dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
   --self-contained true `
   -p:PublishSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true `
+  -p:DebugType=none `
+  -p:DebugSymbols=false `
   -o publish/win-x64
 ```
+
+### Automated GitHub Releases
+Pushing a semantic version tag (`v1.0.0`, `v1.1.0`, etc.) triggers `.github/workflows/release.yml`, which automatically runs all tests, compiles the self-contained single-file `ServiceAccountGuard.exe`, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
 
 ---
 
@@ -108,6 +111,15 @@ dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
 - **v1.0 (Current):** Windows Services + SQL Server WMI scanner & batch updater, AD health & pre-validation, Dry-Run, Canary mode, Demo Mode, Startup auto-scan alerts, CSV audit logs.
 - **v1.1:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import.
 - **v1.2:** System Tray background monitor, Teams/Slack webhook alerts, CLI mode (`ServiceAccountGuard.Cli`) for scheduled audits.
+
+---
+
+## Contributing
+
+Forks, issues, and pull requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
+
+- Report bugs or suggest features using the GitHub Issue templates (please sanitize all internal server/domain names first).
+- See [SECURITY.md](SECURITY.md) for credential-handling guarantees and vulnerability reporting.
 
 ---
 

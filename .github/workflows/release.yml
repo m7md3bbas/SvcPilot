@@ -1,0 +1,95 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g., v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "${{ github.ref_name }}"
+          }
+          $ver = $tag.TrimStart('v')
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "ver=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Restore & Test
+        run: |
+          dotnet restore ServiceAccountGuard.sln
+          dotnet test ServiceAccountGuard.sln -c Release --verbosity normal
+
+      - name: Publish Single-File Portable Executable (win-x64)
+        run: |
+          dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=${{ steps.version.outputs.ver }} `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o dist/win-x64
+
+      - name: Package Release Bundle & Checksums
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $staging = "dist/bundle"
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+
+          Copy-Item "dist/win-x64/ServiceAccountGuard.exe" "$staging/ServiceAccountGuard.exe"
+          Copy-Item "README.md" "$staging/README.md"
+          Copy-Item "SECURITY.md" "$staging/SECURITY.md"
+          Copy-Item "LICENSE" "$staging/LICENSE"
+          Copy-Item "servers.example.json" "$staging/servers.example.json"
+
+          $zipName = "ServiceAccountGuard-$tag-win-x64.zip"
+          Compress-Archive -Path "$staging/*" -DestinationPath "dist/$zipName" -Force
+
+          $exeStandalone = "dist/ServiceAccountGuard-$tag-win-x64.exe"
+          Copy-Item "dist/win-x64/ServiceAccountGuard.exe" $exeStandalone
+
+          $hashes = @(
+            "$( (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower() )  $zipName"
+            "$( (Get-FileHash $exeStandalone -Algorithm SHA256).Hash.ToLower() )  ServiceAccountGuard-$tag-win-x64.exe"
+          )
+          $hashes | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ServiceAccountGuard ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/ServiceAccountGuard-${{ steps.version.outputs.tag }}-win-x64.zip
+            dist/ServiceAccountGuard-${{ steps.version.outputs.tag }}-win-x64.exe
+            dist/SHA256SUMS.txt

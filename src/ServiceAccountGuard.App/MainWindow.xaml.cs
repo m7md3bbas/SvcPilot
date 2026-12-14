@@ -1,4 +1,6 @@
-﻿using System.Windows;
+﻿using System.ComponentModel;
+using System.Diagnostics;
+using System.Windows;
 using Microsoft.Win32;
 using ServiceAccountGuard.App.ViewModels;
 using ServiceAccountGuard.App.Views;
@@ -41,6 +43,45 @@ public partial class MainWindow : Window
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         await _viewModel.InitializeAsync(_launchedAtStartup);
+    }
+
+    private void OnRestartAsAdminClick(object sender, RoutedEventArgs e)
+    {
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            MessageBox.Show(
+                this,
+                "Could not determine the application executable path.",
+                "Restart as Administrator",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            Application.Current.Shutdown();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // User canceled the UAC elevation prompt
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                $"Unable to restart as Administrator:\n\n{ex.Message}",
+                "Restart as Administrator",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
     }
 
     private void OnAddServerClick(object sender, RoutedEventArgs e)

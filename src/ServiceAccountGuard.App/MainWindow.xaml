@@ -73,16 +73,26 @@
                     <Border CornerRadius="6"
                             Padding="10,4"
                             Margin="0,0,10,0"
-                            Background="#1E293B"
-                            BorderBrush="#334155"
                             BorderThickness="1">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="#064E3B" />
+                                <Setter Property="BorderBrush" Value="#10B981" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsDemoMode}" Value="True">
+                                        <Setter Property="Background" Value="#1E3A8A" />
+                                        <Setter Property="BorderBrush" Value="#60A5FA" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <CheckBox Content="{Binding ModeBadgeText}"
                                   IsChecked="{Binding IsDemoMode}"
-                                  Foreground="#93C5FD"
+                                  Foreground="White"
                                   FontWeight="SemiBold"
                                   FontSize="11.5"
                                   VerticalAlignment="Center"
-                                  ToolTip="Uncheck to switch from safe Demo Simulation to Live Windows/SQL/AD management." />
+                                  ToolTip="Live Mode manages real Windows/SQL servers &amp; AD. Check to switch to safe Demo Simulation mode." />
                     </Border>
 
                     <Border CornerRadius="6"
@@ -95,6 +105,15 @@
                                    FontSize="11.5"
                                    FontWeight="SemiBold" />
                     </Border>
+
+                    <Button Content="Restart as Admin"
+                            Visibility="{Binding IsNotElevated, Converter={StaticResource BoolToVisibility}}"
+                            Click="OnRestartAsAdminClick"
+                            Margin="8,0,0,0"
+                            Padding="10,5"
+                            FontSize="11.5"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            ToolTip="Relaunches ServiceAccountGuard with Windows Administrator privileges for remote WMI &amp; service updates." />
                 </StackPanel>
             </Grid>
         </Border>

@@ -2,9 +2,9 @@ namespace ServiceAccountGuard.Core.Models;
 
 public sealed class AppSettings
 {
-    public string TargetAccount { get; set; } = @"CONTOSO\svc_bi_prod";
-    public bool ScanAllCustomDomainAccounts { get; set; }
-    public bool IsDemoMode { get; set; } = true;
+    public string TargetAccount { get; set; } = string.Empty;
+    public bool ScanAllCustomDomainAccounts { get; set; } = true;
+    public bool IsDemoMode { get; set; } = false;
     public bool AutoScanOnStartup { get; set; } = true;
     public bool RunAtWindowsStartup { get; set; }
     public bool AlertOnStoppedAutoServices { get; set; } = true;

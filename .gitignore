@@ -12,6 +12,7 @@
 .idea/
 TestResults/
 coverage/
+dist/
 publish/
 artifacts/
 
