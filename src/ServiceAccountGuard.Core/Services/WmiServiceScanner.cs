@@ -242,11 +242,20 @@ public sealed class WmiServiceScanner : IServiceScanner
         return map;
     }
 
-    internal static ManagementScope CreateScope(string host, string wmiNamespace)
+    internal static ManagementScope CreateScope(
+        string host,
+        string wmiNamespace,
+        string? remoteAuthAccount = null,
+        string? remoteAuthPassword = null)
     {
         var path = IsLocalHost(host)
             ? $@"\\.\{wmiNamespace}"
             : $@"\\{host}\{wmiNamespace}";
+
+        if (IsLocalHost(host))
+        {
+            return new ManagementScope(path);
+        }
 
         var options = new ConnectionOptions
         {
@@ -256,9 +265,13 @@ public sealed class WmiServiceScanner : IServiceScanner
             Timeout = TimeSpan.FromSeconds(15)
         };
 
-        return IsLocalHost(host)
-            ? new ManagementScope(path)
-            : new ManagementScope(path, options);
+        if (!string.IsNullOrWhiteSpace(remoteAuthAccount) && !string.IsNullOrEmpty(remoteAuthPassword))
+        {
+            options.Username = remoteAuthAccount;
+            options.Password = remoteAuthPassword;
+        }
+
+        return new ManagementScope(path, options);
     }
 
     internal static bool IsLocalHost(string host)

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Update Service Credentials"
         Icon="pack://application:,,,/Assets/app.ico"
-        Width="580"
+        Width="590"
         SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
@@ -29,7 +29,7 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="14,10"
-                Margin="0,0,0,14">
+                Margin="0,0,0,12">
             <StackPanel>
                 <TextBlock x:Name="ScopeSummaryText"
                            FontSize="13"
@@ -51,7 +51,43 @@
             </StackPanel>
         </Border>
 
-        <!-- Password Fields -->
+        <!-- 1-Step AD Password Change Option -->
+        <Border Background="#F0F7FF"
+                BorderBrush="#BFDBFE"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14,10"
+                Margin="0,0,0,12">
+            <StackPanel>
+                <CheckBox x:Name="ChangeAdPasswordCheck"
+                          Content="Also change Active Directory password first (1-step rotation — no Domain Admin needed)"
+                          FontSize="12.5"
+                          FontWeight="SemiBold"
+                          Foreground="#005A9E"
+                          Checked="OnChangeAdPasswordChanged"
+                          Unchecked="OnChangeAdPasswordChanged" />
+                <TextBlock Text="Checks that all selected servers are online and validates the current password BEFORE changing AD, then updates every selected service automatically."
+                           FontSize="11.5"
+                           Foreground="#1E40AF"
+                           TextWrapping="Wrap"
+                           Margin="22,4,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Current (Old) Password (shown only when Change AD Password is checked) -->
+        <StackPanel x:Name="CurrentPasswordPanel"
+                    Visibility="Collapsed"
+                    Margin="0,0,0,12">
+            <TextBlock Text="Current (old) password *"
+                       FontSize="12"
+                       FontWeight="Medium"
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       Margin="0,0,0,5" />
+            <PasswordBox x:Name="CurrentPasswordBox"
+                         Style="{StaticResource ModernPasswordBoxStyle}" />
+        </StackPanel>
+
+        <!-- New Password Fields -->
         <Grid Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -70,7 +106,7 @@
             </StackPanel>
 
             <StackPanel Grid.Column="2">
-                <TextBlock Text="Confirm password *"
+                <TextBlock Text="Confirm new password *"
                            FontSize="12"
                            FontWeight="Medium"
                            Foreground="{StaticResource TextSecondaryBrush}"
@@ -81,7 +117,7 @@
         </Grid>
 
         <!-- Optional Account Override -->
-        <StackPanel Margin="0,0,0,14">
+        <StackPanel Margin="0,0,0,12">
             <TextBlock Text="Account override (optional — leave blank to keep each service's current Log On account)"
                        FontSize="12"
                        FontWeight="Medium"
@@ -114,14 +150,14 @@
                           Margin="0,0,0,7" />
 
                 <CheckBox x:Name="DryRunCheck"
-                          Content="Dry-Run preview only (do not modify services; export audit plan)"
+                          Content="Dry-Run preview only (do not modify AD or services; export audit plan)"
                           FontSize="12.5"
                           Margin="0,0,0,7"
-                          Checked="OnDryRunChanged"
-                          Unchecked="OnDryRunChanged" />
+                          Checked="OnOptionChanged"
+                          Unchecked="OnOptionChanged" />
 
                 <CheckBox x:Name="RestartCheck"
-                          Content="Restart services after update (dependency-aware)"
+                          Content="Restart services after update (leave unchecked during business hours if users are active)"
                           FontSize="12.5"
                           Margin="0,0,0,7" />
 
@@ -148,7 +184,7 @@
             <Button x:Name="ExecuteButton"
                     Content="Apply Batch Update"
                     Style="{StaticResource PrimaryButtonStyle}"
-                    MinWidth="150"
+                    MinWidth="170"
                     IsDefault="True"
                     Click="OnExecuteClick" />
         </StackPanel>

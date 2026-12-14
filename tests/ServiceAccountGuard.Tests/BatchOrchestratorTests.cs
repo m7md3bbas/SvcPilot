@@ -105,12 +105,146 @@ public sealed class BatchOrchestratorTests
     [Fact]
     public void BatchUpdateRequest_Dispose_ClearsPasswordBuffer()
     {
-        var buffer = "SuperSecret123!".ToCharArray();
-        var request = new BatchUpdateRequest { PasswordChars = buffer };
+        var oldBuffer = "OldSecret123!".ToCharArray();
+        var newBuffer = "SuperSecret123!".ToCharArray();
+        var request = new BatchUpdateRequest
+        {
+            CurrentPasswordChars = oldBuffer,
+            PasswordChars = newBuffer
+        };
 
         request.Dispose();
 
-        Assert.All(buffer, ch => Assert.Equal('\0', ch));
+        Assert.All(oldBuffer, ch => Assert.Equal('\0', ch));
+        Assert.All(newBuffer, ch => Assert.Equal('\0', ch));
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_AbortsBeforeChangingAd_WhenServerUnreachable()
+    {
+        var demo = new DemoBackendProvider();
+        var servers = DemoBackendProvider.CreateDemoServers();
+        var allServices = new List<ServiceItem>();
+        foreach (var s in servers)
+        {
+            var res = await demo.ScanServerAsync(s, @"CONTOSO\svc_bi_prod", false);
+            allServices.AddRange(res.Services);
+        }
+
+        // Simulate one server going offline before rotation starts
+        demo.SetSimulatedServerOffline(servers[1].Hostname, offline: true);
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = allServices,
+            CurrentPasswordChars = "CurrentValidP@ss!".ToCharArray(),
+            PasswordChars = "BrandNewP@ss2026!".ToCharArray(),
+            ChangeAdPasswordFirst = true,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.True(report.PreFlightReachabilityChecked);
+        Assert.False(report.PreFlightReachabilityPassed);
+        Assert.False(report.AdPasswordChangePerformed);
+        Assert.Equal(0, report.SucceededCount);
+        Assert.Equal(allServices.Count, report.FailedCount);
+        Assert.Contains("unreachable", report.AdPasswordChangeMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_AbortsBeforeChangingAd_WhenOldPasswordInvalid()
+    {
+        var demo = new DemoBackendProvider();
+        var scan = await demo.ScanServerAsync(
+            DemoBackendProvider.CreateDemoServers()[0],
+            @"CONTOSO\svc_bi_prod",
+            false);
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = scan.Services,
+            CurrentPasswordChars = "wrongold".ToCharArray(),
+            PasswordChars = "BrandNewP@ss2026!".ToCharArray(),
+            ChangeAdPasswordFirst = true,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.True(report.AdValidationPerformed);
+        Assert.False(report.AdValidationPassed);
+        Assert.False(report.AdPasswordChangePerformed);
+        Assert.Equal(0, report.SucceededCount);
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_Aborts_WhenMultipleAccountsSelected()
+    {
+        var demo = new DemoBackendProvider();
+        var servers = DemoBackendProvider.CreateDemoServers();
+        var mixed = new List<ServiceItem>();
+        foreach (var s in servers)
+        {
+            var res = await demo.ScanServerAsync(s, null, scanAllCustomDomainAccounts: true);
+            mixed.AddRange(res.Services);
+        }
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = mixed,
+            CurrentPasswordChars = "CurrentValidP@ss!".ToCharArray(),
+            PasswordChars = "BrandNewP@ss2026!".ToCharArray(),
+            ChangeAdPasswordFirst = true,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.False(report.AdPasswordChangePerformed);
+        Assert.Equal(0, report.SucceededCount);
+        Assert.Contains("different accounts", report.AdPasswordChangeMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_RotatesAdAndUpdatesAllServices_WhenValid()
+    {
+        var demo = new DemoBackendProvider();
+        var servers = DemoBackendProvider.CreateDemoServers();
+        var allServices = new List<ServiceItem>();
+        foreach (var s in servers)
+        {
+            var res = await demo.ScanServerAsync(s, @"CONTOSO\svc_bi_prod", false);
+            allServices.AddRange(res.Services);
+        }
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = allServices,
+            CurrentPasswordChars = "CurrentValidP@ss!".ToCharArray(),
+            PasswordChars = "BrandNewP@ss2026!".ToCharArray(),
+            ChangeAdPasswordFirst = true,
+            DryRun = false,
+            RestartAffectedServices = false,
+            InitiatedBy = @"CONTOSO\svc_bi_prod"
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.True(report.PreFlightReachabilityChecked);
+        Assert.True(report.PreFlightReachabilityPassed);
+        Assert.True(report.AdPasswordChangePerformed);
+        Assert.True(report.AdPasswordChangeSucceeded);
+        Assert.Equal(allServices.Count, report.SucceededCount);
+        Assert.Equal(0, report.FailedCount);
+
+        var updatedHealth = await demo.GetAccountHealthAsync(@"CONTOSO\svc_bi_prod");
+        Assert.True(updatedHealth.DaysUntilPasswordExpires >= 40);
     }
 
     [Fact]

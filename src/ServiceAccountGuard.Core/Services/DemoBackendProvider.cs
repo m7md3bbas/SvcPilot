@@ -14,11 +14,40 @@ public sealed class DemoBackendProvider :
     private readonly object _sync = new();
     private readonly List<ServiceItem> _simulatedServices;
     private readonly Dictionary<string, AccountHealthInfo> _simulatedAccounts;
+    private readonly HashSet<string> _offlineServers = new(StringComparer.OrdinalIgnoreCase);
 
     public DemoBackendProvider()
     {
         _simulatedServices = BuildInitialServices();
         _simulatedAccounts = BuildInitialAccounts();
+    }
+
+    public void SetSimulatedServerOffline(string serverName, bool offline)
+    {
+        lock (_sync)
+        {
+            if (offline)
+            {
+                _offlineServers.Add(serverName);
+            }
+            else
+            {
+                _offlineServers.Remove(serverName);
+            }
+        }
+    }
+
+    public async Task<(bool Reachable, string Message)> CheckServerReachableAsync(
+        string serverName,
+        CancellationToken cancellationToken = default)
+    {
+        await Task.Delay(50, cancellationToken);
+        lock (_sync)
+        {
+            return _offlineServers.Contains(serverName)
+                ? (false, $"[DEMO] Server '{serverName}' is offline / unreachable via WMI.")
+                : (true, $"[DEMO] Server '{serverName}' is reachable.");
+        }
     }
 
     public static List<TargetServer> CreateDemoServers() =>
@@ -147,12 +176,62 @@ public sealed class DemoBackendProvider :
         }
 
         var pwd = new string(password.Span);
-        if (pwd.Equals("wrongpass", StringComparison.OrdinalIgnoreCase) || pwd.Length < 4)
+        if (pwd.Equals("wrongpass", StringComparison.OrdinalIgnoreCase) ||
+            pwd.Equals("wrongold", StringComparison.OrdinalIgnoreCase) ||
+            pwd.Length < 4)
         {
-            return (false, $"Demo AD pre-check FAILED for '{accountName}' (tip: enter any 4+ character password other than 'wrongpass' in Demo Mode).");
+            return (false, $"Demo AD pre-check FAILED for '{accountName}' (tip: enter any 4+ character password other than 'wrongpass'/'wrongold' in Demo Mode).");
         }
 
         return (true, $"Demo AD pre-check passed for '{accountName}'.");
+    }
+
+    public async Task<(bool Success, string Message)> ChangePasswordAsync(
+        string accountName,
+        ReadOnlyMemory<char> currentPassword,
+        ReadOnlyMemory<char> newPassword,
+        CancellationToken cancellationToken = default)
+    {
+        await Task.Delay(120, cancellationToken);
+
+        if (AccountMatcher.IsGmsaAccount(accountName))
+        {
+            return (false, "[DEMO] gMSA passwords are managed automatically by Active Directory.");
+        }
+
+        var oldPwd = new string(currentPassword.Span);
+        var newPwd = new string(newPassword.Span);
+
+        if (oldPwd.Equals("wrongold", StringComparison.OrdinalIgnoreCase) || oldPwd.Length < 4)
+        {
+            return (false, $"[DEMO] AD rejected current password for '{accountName}'.");
+        }
+
+        if (newPwd.Length < 6)
+        {
+            return (false, $"[DEMO] AD policy rejected new password for '{accountName}' (minimum 6 characters in Demo Mode).");
+        }
+
+        if (oldPwd.Equals(newPwd, StringComparison.Ordinal))
+        {
+            return (false, "[DEMO] New password must be different from current password.");
+        }
+
+        lock (_sync)
+        {
+            foreach (var entry in _simulatedAccounts.Values)
+            {
+                if (AccountMatcher.Matches(entry.AccountInput, accountName))
+                {
+                    entry.PasswordLastSet = DateTime.Now;
+                    entry.PasswordExpiresOn = DateTime.Now.AddDays(42);
+                    entry.BadLogonCount = 0;
+                    entry.StatusMessage = $"Healthy (Demo): Password rotated today — expires on {entry.PasswordExpiresOn:yyyy-MM-dd} (42d left).";
+                }
+            }
+        }
+
+        return (true, $"[DEMO] Active Directory password changed successfully for '{accountName}'.");
     }
 
     public async Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
@@ -160,6 +239,8 @@ public sealed class DemoBackendProvider :
         string accountName,
         ReadOnlyMemory<char> password,
         bool restartService,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(180, cancellationToken);

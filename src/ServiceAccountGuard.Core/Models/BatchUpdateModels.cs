@@ -17,10 +17,17 @@ public sealed class BatchUpdateRequest : IDisposable
     public string? TargetAccountOverride { get; init; }
 
     /// <summary>
-    /// In-memory password buffer. Cleared on Dispose(). Never written to disk or logs.
+    /// In-memory new password buffer. Cleared on Dispose(). Never written to disk or logs.
     /// </summary>
     public char[] PasswordChars { get; init; } = Array.Empty<char>();
 
+    /// <summary>
+    /// Optional in-memory current (old) password buffer when rotating AD first.
+    /// Cleared on Dispose(). Never written to disk or logs.
+    /// </summary>
+    public char[] CurrentPasswordChars { get; init; } = Array.Empty<char>();
+
+    public bool ChangeAdPasswordFirst { get; init; }
     public bool ValidateWithAdFirst { get; init; } = true;
     public bool DryRun { get; init; }
     public bool RestartAffectedServices { get; init; }
@@ -38,6 +45,11 @@ public sealed class BatchUpdateRequest : IDisposable
         if (PasswordChars.Length > 0)
         {
             Array.Clear(PasswordChars, 0, PasswordChars.Length);
+        }
+
+        if (CurrentPasswordChars.Length > 0)
+        {
+            Array.Clear(CurrentPasswordChars, 0, CurrentPasswordChars.Length);
         }
 
         _disposed = true;
@@ -74,6 +86,11 @@ public sealed class BatchUpdateReport
     public bool AdValidationPerformed { get; set; }
     public bool AdValidationPassed { get; set; } = true;
     public string AdValidationMessage { get; set; } = string.Empty;
+    public bool PreFlightReachabilityChecked { get; set; }
+    public bool PreFlightReachabilityPassed { get; set; } = true;
+    public bool AdPasswordChangePerformed { get; set; }
+    public bool AdPasswordChangeSucceeded { get; set; }
+    public string AdPasswordChangeMessage { get; set; } = string.Empty;
     public string? CanaryServerApplied { get; set; }
     public List<ServiceUpdateOutcome> Outcomes { get; set; } = new();
 

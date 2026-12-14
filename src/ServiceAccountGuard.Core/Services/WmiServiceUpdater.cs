@@ -10,15 +10,31 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 {
     private static readonly TimeSpan ServiceOperationTimeout = TimeSpan.FromSeconds(60);
 
+    public Task<(bool Reachable, string Message)> CheckServerReachableAsync(
+        string serverName,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() => CheckServerReachableCore(serverName), cancellationToken);
+    }
+
     public Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
         ServiceItem service,
         string accountName,
         ReadOnlyMemory<char> password,
         bool restartService,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(
-            () => UpdateServiceCredentialsCore(service, accountName, password, restartService, cancellationToken),
+            () => UpdateServiceCredentialsCore(
+                service,
+                accountName,
+                password,
+                restartService,
+                remoteAuthAccount,
+                remoteAuthPassword,
+                cancellationToken),
             cancellationToken);
     }
 
@@ -29,11 +45,27 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         return Task.Run(() => StartServiceCore(service), cancellationToken);
     }
 
+    private static (bool Reachable, string Message) CheckServerReachableCore(string serverName)
+    {
+        try
+        {
+            var scope = WmiServiceScanner.CreateScope(serverName, @"root\cimv2");
+            scope.Connect();
+            return (true, $"Server '{serverName}' is reachable via WMI.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Server '{serverName}' is unreachable via WMI: {ex.Message}");
+        }
+    }
+
     private static (bool Success, string AfterState, string Message) UpdateServiceCredentialsCore(
         ServiceItem service,
         string accountName,
         ReadOnlyMemory<char> password,
         bool restartService,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -43,31 +75,37 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             return (false, service.State, "Skipped: gMSA passwords are managed automatically by Active Directory.");
         }
 
+        var remotePwdText = remoteAuthPassword.IsEmpty ? null : new string(remoteAuthPassword.Span);
+
         try
         {
             var passwordText = new string(password.Span);
             (bool updated, string updateMsg) = service.Kind == ServiceKind.SqlServerService &&
                                                !string.IsNullOrWhiteSpace(service.SqlWmiNamespace)
-                ? UpdateViaSqlWmi(service, accountName, passwordText)
-                : UpdateViaWin32ServiceWmi(service, accountName, passwordText);
+                ? UpdateViaSqlWmi(service, accountName, passwordText, remoteAuthAccount, remotePwdText)
+                : UpdateViaWin32ServiceWmi(service, accountName, passwordText, remoteAuthAccount, remotePwdText);
 
             if (!updated)
             {
-                return (false, QueryLiveState(service.ServerName, service.ServiceName, service.State), updateMsg);
+                return (false, QueryLiveState(service.ServerName, service.ServiceName, service.State, remoteAuthAccount, remotePwdText), updateMsg);
             }
 
             if (!restartService)
             {
-                var currentState = QueryLiveState(service.ServerName, service.ServiceName, service.State);
+                var currentState = QueryLiveState(service.ServerName, service.ServiceName, service.State, remoteAuthAccount, remotePwdText);
                 return (true, currentState, $"{updateMsg} Restart not requested (new password takes effect on next restart).");
             }
 
-            var (restarted, afterState, restartMsg) = RestartWithDependencies(service.ServerName, service.ServiceName);
+            var (restarted, afterState, restartMsg) = RestartWithDependencies(
+                service.ServerName,
+                service.ServiceName,
+                remoteAuthAccount,
+                remotePwdText);
             return (restarted, afterState, $"{updateMsg} {restartMsg}");
         }
         catch (Exception ex)
         {
-            var liveState = QueryLiveState(service.ServerName, service.ServiceName, service.State);
+            var liveState = QueryLiveState(service.ServerName, service.ServiceName, service.State, remoteAuthAccount, remotePwdText);
             return (false, liveState, $"Update failed: {ex.Message}");
         }
     }
@@ -75,9 +113,15 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
     private static (bool Success, string Message) UpdateViaSqlWmi(
         ServiceItem service,
         string accountName,
-        string passwordText)
+        string passwordText,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
-        var scope = WmiServiceScanner.CreateScope(service.ServerName, service.SqlWmiNamespace!);
+        var scope = WmiServiceScanner.CreateScope(
+            service.ServerName,
+            service.SqlWmiNamespace!,
+            remoteAuthAccount,
+            remoteAuthPassword);
         scope.Connect();
 
         var escapedName = EscapeWql(service.ServiceName);
@@ -111,9 +155,15 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
     private static (bool Success, string Message) UpdateViaWin32ServiceWmi(
         ServiceItem service,
         string accountName,
-        string passwordText)
+        string passwordText,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
-        var scope = WmiServiceScanner.CreateScope(service.ServerName, @"root\cimv2");
+        var scope = WmiServiceScanner.CreateScope(
+            service.ServerName,
+            @"root\cimv2",
+            remoteAuthAccount,
+            remoteAuthPassword);
         scope.Connect();
 
         var escapedName = EscapeWql(service.ServiceName);
@@ -146,8 +196,19 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 
     private static (bool Success, string AfterState, string Message) RestartWithDependencies(
         string serverName,
-        string serviceName)
+        string serviceName,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
+        // When explicit remote credentials are in use (e.g. just rotated our own logged-in AD account),
+        // use authenticated WMI StopService/StartService so remote restart works without stale session tickets.
+        if (!WmiServiceScanner.IsLocalHost(serverName) &&
+            !string.IsNullOrWhiteSpace(remoteAuthAccount) &&
+            !string.IsNullOrEmpty(remoteAuthPassword))
+        {
+            return RestartViaAuthenticatedWmi(serverName, serviceName, remoteAuthAccount, remoteAuthPassword);
+        }
+
         try
         {
             using var sc = CreateController(serverName, serviceName);
@@ -205,8 +266,85 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         }
         catch (Exception ex)
         {
-            var liveState = QueryLiveState(serverName, serviceName, "Unknown");
+            var liveState = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
             return (false, liveState, $"Restart failed: {ex.Message}");
+        }
+    }
+
+    private static (bool Success, string AfterState, string Message) RestartViaAuthenticatedWmi(
+        string serverName,
+        string serviceName,
+        string remoteAuthAccount,
+        string remoteAuthPassword)
+    {
+        try
+        {
+            var scope = WmiServiceScanner.CreateScope(serverName, @"root\cimv2", remoteAuthAccount, remoteAuthPassword);
+            scope.Connect();
+
+            var escaped = EscapeWql(serviceName);
+            using var searcher = new ManagementObjectSearcher(
+                scope,
+                new ObjectQuery($"SELECT * FROM Win32_Service WHERE Name = '{escaped}'"));
+            using var results = searcher.Get();
+
+            foreach (ManagementObject svc in results)
+            {
+                using (svc)
+                {
+                    var currentState = svc["State"]?.ToString() ?? string.Empty;
+                    if (!currentState.Equals("Stopped", StringComparison.OrdinalIgnoreCase))
+                    {
+                        svc.InvokeMethod("StopService", null);
+                        WaitForWmiServiceState(scope, serviceName, "Stopped", ServiceOperationTimeout);
+                    }
+
+                    var startCode = Convert.ToUInt32(svc.InvokeMethod("StartService", null));
+                    if (startCode != 0 && startCode != 10)
+                    {
+                        var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
+                        return (false, st, $"Remote WMI StartService failed: {DescribeWin32ServiceCode(startCode)} (code {startCode}).");
+                    }
+
+                    WaitForWmiServiceState(scope, serviceName, "Running", ServiceOperationTimeout);
+                    var afterState = QueryLiveState(serverName, serviceName, "Running", remoteAuthAccount, remoteAuthPassword);
+                    return (afterState.Equals("Running", StringComparison.OrdinalIgnoreCase), afterState, "Service restarted cleanly via authenticated remote WMI.");
+                }
+            }
+
+            return (false, "Unknown", $"Service '{serviceName}' not found on '{serverName}'.");
+        }
+        catch (Exception ex)
+        {
+            var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
+            return (false, st, $"Remote restart failed: {ex.Message}");
+        }
+    }
+
+    private static void WaitForWmiServiceState(ManagementScope scope, string serviceName, string desiredState, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var escaped = EscapeWql(serviceName);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            using var searcher = new ManagementObjectSearcher(
+                scope,
+                new ObjectQuery($"SELECT State FROM Win32_Service WHERE Name = '{escaped}'"));
+            using var results = searcher.Get();
+            foreach (ManagementObject obj in results)
+            {
+                using (obj)
+                {
+                    var state = obj["State"]?.ToString() ?? string.Empty;
+                    if (state.Equals(desiredState, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+            }
+
+            Thread.Sleep(500);
         }
     }
 
@@ -234,7 +372,7 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         }
         catch (Exception ex)
         {
-            var liveState = QueryLiveState(service.ServerName, service.ServiceName, service.State);
+            var liveState = QueryLiveState(service.ServerName, service.ServiceName, service.State, null, null);
             return (false, liveState, $"Start failed: {ex.Message}");
         }
     }
@@ -246,8 +384,40 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             : new ServiceController(serviceName, serverName);
     }
 
-    private static string QueryLiveState(string serverName, string serviceName, string fallback)
+    private static string QueryLiveState(
+        string serverName,
+        string serviceName,
+        string fallback,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
+        if (!WmiServiceScanner.IsLocalHost(serverName) &&
+            !string.IsNullOrWhiteSpace(remoteAuthAccount) &&
+            !string.IsNullOrEmpty(remoteAuthPassword))
+        {
+            try
+            {
+                var scope = WmiServiceScanner.CreateScope(serverName, @"root\cimv2", remoteAuthAccount, remoteAuthPassword);
+                scope.Connect();
+                var escaped = EscapeWql(serviceName);
+                using var searcher = new ManagementObjectSearcher(
+                    scope,
+                    new ObjectQuery($"SELECT State FROM Win32_Service WHERE Name = '{escaped}'"));
+                using var results = searcher.Get();
+                foreach (ManagementObject obj in results)
+                {
+                    using (obj)
+                    {
+                        return obj["State"]?.ToString() ?? fallback;
+                    }
+                }
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
         try
         {
             using var sc = CreateController(serverName, serviceName);

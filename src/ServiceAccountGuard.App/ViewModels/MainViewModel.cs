@@ -620,6 +620,16 @@ public sealed class MainViewModel : ViewModelBase
                 LogActivity($"Warning: could not export audit CSV: {ex.Message}");
             }
 
+            // If AD password was rotated, refresh AD health pill immediately so new expiry date appears
+            if (report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded)
+            {
+                var rotatedAcct = report.Outcomes.FirstOrDefault()?.AccountUsed;
+                if (!string.IsNullOrWhiteSpace(rotatedAcct))
+                {
+                    AdHealth = await GetAdService().GetAccountHealthAsync(rotatedAcct);
+                }
+            }
+
             UpdateSummaryCounters();
             FilteredServices.Refresh();
             StatusMessage = report.WasDryRun

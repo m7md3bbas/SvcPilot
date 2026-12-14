@@ -23,6 +23,15 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
         return Task.Run(() => ValidateCredentialsCore(accountName, password), cancellationToken);
     }
 
+    public Task<(bool Success, string Message)> ChangePasswordAsync(
+        string accountName,
+        ReadOnlyMemory<char> currentPassword,
+        ReadOnlyMemory<char> newPassword,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() => ChangePasswordCore(accountName, currentPassword, newPassword), cancellationToken);
+    }
+
     private static AccountHealthInfo GetAccountHealthCore(string accountName)
     {
         var info = new AccountHealthInfo
@@ -163,6 +172,71 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
         catch (Exception ex)
         {
             return (false, $"AD pre-check error for '{accountName}': {ex.Message}");
+        }
+    }
+
+    private static (bool Success, string Message) ChangePasswordCore(
+        string accountName,
+        ReadOnlyMemory<char> currentPassword,
+        ReadOnlyMemory<char> newPassword)
+    {
+        if (string.IsNullOrWhiteSpace(accountName))
+        {
+            return (false, "Account name is required to change the Active Directory password.");
+        }
+
+        if (AccountMatcher.IsGmsaAccount(accountName))
+        {
+            return (false, "gMSA passwords are managed automatically by Active Directory and cannot be changed manually.");
+        }
+
+        if (currentPassword.IsEmpty || newPassword.IsEmpty)
+        {
+            return (false, "Both the current (old) password and new password are required.");
+        }
+
+        if (currentPassword.Span.SequenceEqual(newPassword.Span))
+        {
+            return (false, "New password must be different from the current password.");
+        }
+
+        var (domain, username) = AccountMatcher.ParseAccount(accountName);
+
+        try
+        {
+            using var context = CreateDomainContext(domain);
+            using var user = FindUserPrincipal(context, accountName, username);
+
+            if (user is null)
+            {
+                return (false, $"Active Directory account '{accountName}' was not found.");
+            }
+
+            if (user.IsAccountLockedOut())
+            {
+                return (false, $"AD password change aborted: '{accountName}' is currently LOCKED OUT.");
+            }
+
+            if (user.Enabled == false)
+            {
+                return (false, $"AD password change aborted: '{accountName}' is DISABLED.");
+            }
+
+            if (user.UserCannotChangePassword)
+            {
+                return (false, $"AD policy prevents '{accountName}' from changing its own password ('User cannot change password' is set). Ask IT to reset it.");
+            }
+
+            user.ChangePassword(new string(currentPassword.Span), new string(newPassword.Span));
+            return (true, $"Active Directory password changed successfully for '{accountName}'.");
+        }
+        catch (PasswordException ex)
+        {
+            return (false, $"Active Directory rejected the new password (check complexity, history, or minimum password age policy): {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Active Directory password change failed for '{accountName}': {ex.Message}");
         }
     }
 

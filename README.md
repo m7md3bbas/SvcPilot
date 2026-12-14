@@ -19,6 +19,10 @@ Designed for Windows System Administrators who manage legacy domain service acco
 - **Active Directory Account Health & Pre-Validation:**
   - Displays live AD status: **Password Expiration countdown**, **Locked Out** state, **Bad Logon Count**, and **Enabled** flag.
   - **Pre-validates the new password against Active Directory** before touching any service, preventing typos from causing domain-wide account lockouts.
+- **1-Step Active Directory Password Rotation + Multi-Server Propagation (v1.1):**
+  - Optionally check **"Also change Active Directory password first"** inside the batch dialog to rotate the AD account password (using Old + New password — **no Domain Admin rights required** when `User may change password = Yes`) and immediately update every selected service across all servers in one run.
+  - **Pre-Flight Reachability Guard:** Validates the current password and verifies every selected server is reachable via WMI **before** changing Active Directory, preventing partial rotations.
+  - **Session-Aware Remote WMI Auth:** Automatically supplies the fresh password to remote WMI connections when rotating the account currently running the app.
 - **One-Batch Credential Updates with Safety Guardrails:**
   - Checkbox selection across servers (with quick filters for **Stopped Auto Alerts** and **SQL Services**).
   - **Dry-Run Preview Mode** to review every planned action before making changes.
@@ -112,9 +116,9 @@ Pushing a semantic version tag (`v1.0.0`, `v1.1.0`, etc.) triggers `.github/work
 
 ## Roadmap
 
-- **v1.0 (Current):** Windows Services + SQL Server WMI scanner & batch updater, AD health & pre-validation, Dry-Run, Canary mode, Demo Mode, Startup auto-scan alerts, CSV audit logs.
-- **v1.1:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import.
-- **v1.2:** System Tray background monitor, Teams/Slack webhook alerts, CLI mode (`ServiceAccountGuard.Cli`) for scheduled audits.
+- **v1.0:** Windows Services + SQL Server WMI scanner & batch updater, AD health & pre-validation, Dry-Run, Canary mode, Demo Mode, Startup auto-scan alerts, CSV audit logs.
+- **v1.1 (Current):** Windows 11 Fluent UI redesign, custom multi-resolution app icon, **1-Step AD Password Change + Multi-Server Service Rotation** with pre-flight reachability guard and fresh-credential remote WMI auth.
+- **v1.2:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, CLI runner.
 
 ---
 

@@ -169,7 +169,15 @@ public partial class MainWindow : Window
             $"Succeeded: {report.SucceededCount}\n" +
             $"Failed: {report.FailedCount}\n" +
             $"State Regressions (Running -> Not Running): {report.RegressionCount}" +
-            (report.AdValidationPerformed ? $"\nAD Pre-Check: {report.AdValidationMessage}" : string.Empty) +
+            (report.PreFlightReachabilityChecked
+                ? $"\nPre-Flight Reachability: {(report.PreFlightReachabilityPassed ? "All servers online" : "Failed (AD untouched)")}"
+                : string.Empty) +
+            (!string.IsNullOrWhiteSpace(report.AdPasswordChangeMessage)
+                ? $"\nAD Password Change: {report.AdPasswordChangeMessage}"
+                : string.Empty) +
+            (report.AdValidationPerformed && string.IsNullOrWhiteSpace(report.AdPasswordChangeMessage)
+                ? $"\nAD Pre-Check: {report.AdValidationMessage}"
+                : string.Empty) +
             (!string.IsNullOrWhiteSpace(_viewModel.LastAuditFilePath)
                 ? $"\n\nAudit CSV saved to:\n{_viewModel.LastAuditFilePath}"
                 : string.Empty);

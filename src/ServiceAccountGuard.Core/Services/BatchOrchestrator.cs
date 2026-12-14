@@ -34,7 +34,7 @@ public sealed class BatchOrchestrator
         }
 
         IReadOnlyList<ServiceItem> targeted = request.SelectedServices;
-        if (request.CanaryFirstServerOnly)
+        if (request.CanaryFirstServerOnly && !request.ChangeAdPasswordFirst)
         {
             var firstServer = targeted[0].ServerName;
             report.CanaryServerApplied = firstServer;
@@ -44,15 +44,129 @@ public sealed class BatchOrchestrator
             progress?.Report($"Canary mode enabled: targeting only first server ({firstServer}) — {targeted.Count} service(s).");
         }
 
-        // Pre-validate against Active Directory before touching any service (live mode)
-        if (!request.DryRun && request.ValidateWithAdFirst)
+        // Handle 1-step Active Directory password change + multi-server update
+        if (request.ChangeAdPasswordFirst)
         {
-            report.AdValidationPerformed = true;
-            var distinctAccounts = targeted
-                .Select(s => ResolveAccountName(s, request.TargetAccountOverride))
-                .Where(a => !string.IsNullOrWhiteSpace(a))
+            var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
+            if (distinctAccounts.Count != 1)
+            {
+                var err = distinctAccounts.Count == 0
+                    ? "AD rotation aborted: no target account could be determined from selected services."
+                    : $"AD rotation aborted: selected services use {distinctAccounts.Count} different accounts ({string.Join(", ", distinctAccounts)}). Select services for one account at a time when changing the AD password.";
+
+                report.AdPasswordChangePerformed = false;
+                report.AdPasswordChangeSucceeded = false;
+                report.AdPasswordChangeMessage = err;
+                progress?.Report(err);
+                AddAbortedOutcomes(report, targeted, request, err);
+                report.CompletedAt = DateTime.Now;
+                return report;
+            }
+
+            var rotatedAccount = distinctAccounts[0];
+
+            if (AccountMatcher.IsGmsaAccount(rotatedAccount))
+            {
+                var err = $"AD rotation aborted: '{rotatedAccount}' is a gMSA account managed automatically by Active Directory.";
+                report.AdPasswordChangeMessage = err;
+                progress?.Report(err);
+                AddAbortedOutcomes(report, targeted, request, err);
+                report.CompletedAt = DateTime.Now;
+                return report;
+            }
+
+            var distinctServers = targeted
+                .Select(s => s.ServerName)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+
+            if (request.DryRun)
+            {
+                report.AdPasswordChangeMessage =
+                    $"DRY-RUN: Would verify old password, check reachability on {distinctServers.Count} server(s), change AD password for '{rotatedAccount}', and update {targeted.Count} service(s).";
+                progress?.Report(report.AdPasswordChangeMessage);
+            }
+            else
+            {
+                // Stage 1: Validate current (old) password against AD before touching anything
+                report.AdValidationPerformed = true;
+                progress?.Report($"[Stage 1/4] Validating current (old) password against Active Directory for '{rotatedAccount}'...");
+                var (oldValid, oldMsg) = await _adService.ValidateCredentialsAsync(
+                    rotatedAccount,
+                    request.CurrentPasswordChars,
+                    cancellationToken);
+
+                if (!oldValid)
+                {
+                    report.AdValidationPassed = false;
+                    report.AdValidationMessage = oldMsg;
+                    report.AdPasswordChangeMessage = $"Aborted before AD change: {oldMsg}";
+                    progress?.Report(report.AdPasswordChangeMessage);
+                    AddAbortedOutcomes(report, targeted, request, report.AdPasswordChangeMessage);
+                    report.CompletedAt = DateTime.Now;
+                    return report;
+                }
+
+                report.AdValidationPassed = true;
+                report.AdValidationMessage = $"Current password verified for '{rotatedAccount}'.";
+
+                // Stage 2: Pre-flight reachability check on ALL selected servers BEFORE touching AD
+                report.PreFlightReachabilityChecked = true;
+                progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) before changing AD...");
+
+                var unreachableMessages = new List<string>();
+                foreach (var srv in distinctServers)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (reachable, reachMsg) = await _updater.CheckServerReachableAsync(srv, cancellationToken);
+                    if (!reachable)
+                    {
+                        unreachableMessages.Add(reachMsg);
+                    }
+                }
+
+                if (unreachableMessages.Count > 0)
+                {
+                    report.PreFlightReachabilityPassed = false;
+                    var err = $"Pre-flight aborted BEFORE changing AD password — unreachable server(s): {string.Join(" | ", unreachableMessages)}";
+                    report.AdPasswordChangeMessage = err;
+                    progress?.Report(err);
+                    AddAbortedOutcomes(report, targeted, request, err);
+                    report.CompletedAt = DateTime.Now;
+                    return report;
+                }
+
+                report.PreFlightReachabilityPassed = true;
+                progress?.Report($"All {distinctServers.Count} server(s) reachable.");
+
+                // Stage 3: Change Active Directory password (Old + New — no Domain Admin required)
+                report.AdPasswordChangePerformed = true;
+                progress?.Report($"[Stage 3/4] Changing Active Directory password for '{rotatedAccount}'...");
+                var (changed, changeMsg) = await _adService.ChangePasswordAsync(
+                    rotatedAccount,
+                    request.CurrentPasswordChars,
+                    request.PasswordChars,
+                    cancellationToken);
+
+                report.AdPasswordChangeSucceeded = changed;
+                report.AdPasswordChangeMessage = changeMsg;
+                progress?.Report(changeMsg);
+
+                if (!changed)
+                {
+                    AddAbortedOutcomes(report, targeted, request, $"AD change failed: {changeMsg}");
+                    report.CompletedAt = DateTime.Now;
+                    return report;
+                }
+
+                progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s)...");
+            }
+        }
+        else if (!request.DryRun && request.ValidateWithAdFirst)
+        {
+            // Standard mode: pre-validate the new password against Active Directory first
+            report.AdValidationPerformed = true;
+            var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
 
             foreach (var account in distinctAccounts)
             {
@@ -68,27 +182,7 @@ public sealed class BatchOrchestrator
                     report.AdValidationPassed = false;
                     report.AdValidationMessage = message;
                     progress?.Report(message);
-
-                    foreach (var svc in targeted)
-                    {
-                        report.Outcomes.Add(new ServiceUpdateOutcome
-                        {
-                            Timestamp = DateTime.Now,
-                            ServerName = svc.ServerName,
-                            ServiceName = svc.ServiceName,
-                            DisplayName = svc.DisplayName,
-                            ServiceKind = svc.Kind,
-                            AccountUsed = ResolveAccountName(svc, request.TargetAccountOverride),
-                            UpdateMethod = svc.UpdateStrategyLabel,
-                            BeforeState = svc.State,
-                            AfterState = svc.State,
-                            WasDryRun = false,
-                            RestartRequested = request.RestartAffectedServices,
-                            Success = false,
-                            Message = $"Aborted: {message}"
-                        });
-                    }
-
+                    AddAbortedOutcomes(report, targeted, request, $"Aborted: {message}");
                     report.CompletedAt = DateTime.Now;
                     return report;
                 }
@@ -99,7 +193,7 @@ public sealed class BatchOrchestrator
             progress?.Report(report.AdValidationMessage);
         }
 
-        // Process services grouped by server; update SQL services before dependent services
+        // Process services grouped by server; update services with dependents before leaf services
         var orderedServices = targeted
             .OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
             .ThenByDescending(s => s.DependentServices.Count)
@@ -143,12 +237,18 @@ public sealed class BatchOrchestrator
                 continue;
             }
 
+            // If we are updating the same account we're logged in as, pass the fresh password to
+            // remote WMI connections so cached stale tickets don't cause remote Access Denied errors.
+            var useFreshRemoteAuth = AccountMatcher.Matches(request.InitiatedBy, accountToUse);
+
             var (success, afterState, msg) = await _updater.UpdateServiceCredentialsAsync(
                 svc,
                 accountToUse,
                 request.PasswordChars,
                 request.RestartAffectedServices,
-                cancellationToken);
+                remoteAuthAccount: useFreshRemoteAuth ? accountToUse : null,
+                remoteAuthPassword: useFreshRemoteAuth ? request.PasswordChars : ReadOnlyMemory<char>.Empty,
+                cancellationToken: cancellationToken);
 
             report.Outcomes.Add(new ServiceUpdateOutcome
             {
@@ -171,6 +271,55 @@ public sealed class BatchOrchestrator
         report.CompletedAt = DateTime.Now;
         progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
         return report;
+    }
+
+    private static List<string> GetDistinctCanonicalAccounts(
+        IReadOnlyList<ServiceItem> services,
+        string? accountOverride)
+    {
+        var distinct = new List<string>();
+        foreach (var svc in services)
+        {
+            var acct = ResolveAccountName(svc, accountOverride);
+            if (string.IsNullOrWhiteSpace(acct))
+            {
+                continue;
+            }
+
+            if (!distinct.Any(existing => AccountMatcher.Matches(existing, acct)))
+            {
+                distinct.Add(acct);
+            }
+        }
+
+        return distinct;
+    }
+
+    private static void AddAbortedOutcomes(
+        BatchUpdateReport report,
+        IReadOnlyList<ServiceItem> targeted,
+        BatchUpdateRequest request,
+        string message)
+    {
+        foreach (var svc in targeted)
+        {
+            report.Outcomes.Add(new ServiceUpdateOutcome
+            {
+                Timestamp = DateTime.Now,
+                ServerName = svc.ServerName,
+                ServiceName = svc.ServiceName,
+                DisplayName = svc.DisplayName,
+                ServiceKind = svc.Kind,
+                AccountUsed = ResolveAccountName(svc, request.TargetAccountOverride),
+                UpdateMethod = svc.UpdateStrategyLabel,
+                BeforeState = svc.State,
+                AfterState = svc.State,
+                WasDryRun = false,
+                RestartRequested = request.RestartAffectedServices,
+                Success = false,
+                Message = message
+            });
+        }
     }
 
     private static string ResolveAccountName(ServiceItem service, string? accountOverride)
