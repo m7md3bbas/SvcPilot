@@ -3,26 +3,15 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Update Service Credentials"
         Icon="pack://application:,,,/Assets/app.ico"
-        Width="560"
-        Height="560"
+        Width="580"
+        SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="White">
 
-    <Grid Margin="24,20,24,20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
+    <StackPanel Margin="24,20,24,22">
         <!-- Header -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,14">
+        <StackPanel Margin="0,0,0,14">
             <TextBlock Text="Update credentials in one batch"
                        FontSize="18"
                        FontWeight="SemiBold"
@@ -35,8 +24,7 @@
         </StackPanel>
 
         <!-- Scope Summary -->
-        <Border Grid.Row="1"
-                Background="#F8FAFC"
+        <Border Background="#F8FAFC"
                 BorderBrush="{StaticResource BorderBrushLight}"
                 BorderThickness="1"
                 CornerRadius="8"
@@ -64,7 +52,7 @@
         </Border>
 
         <!-- Password Fields -->
-        <Grid Grid.Row="2" Margin="0,0,0,12">
+        <Grid Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="12" />
@@ -93,11 +81,12 @@
         </Grid>
 
         <!-- Optional Account Override -->
-        <StackPanel Grid.Row="3" Margin="0,0,0,14">
+        <StackPanel Margin="0,0,0,14">
             <TextBlock Text="Account override (optional — leave blank to keep each service's current Log On account)"
                        FontSize="12"
                        FontWeight="Medium"
                        Foreground="{StaticResource TextSecondaryBrush}"
+                       TextWrapping="Wrap"
                        Margin="0,0,0,5" />
             <TextBox x:Name="AccountOverrideBox"
                      Style="{StaticResource ModernTextBoxStyle}"
@@ -105,8 +94,7 @@
         </StackPanel>
 
         <!-- Safety Options -->
-        <Border Grid.Row="4"
-                Background="{StaticResource SurfaceSubtleBrush}"
+        <Border Background="{StaticResource SurfaceSubtleBrush}"
                 BorderBrush="{StaticResource BorderBrushLight}"
                 BorderThickness="1"
                 CornerRadius="8"
@@ -144,17 +132,14 @@
         </Border>
 
         <!-- Mode Hint -->
-        <TextBlock Grid.Row="5"
-                   x:Name="ModeHintText"
+        <TextBlock x:Name="ModeHintText"
                    FontSize="11.5"
                    Foreground="{StaticResource TextMutedBrush}"
-                   TextWrapping="Wrap" />
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,16" />
 
         <!-- Footer -->
-        <StackPanel Grid.Row="7"
-                    Orientation="Horizontal"
-                    HorizontalAlignment="Right"
-                    Margin="0,12,0,0">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel"
                     Style="{StaticResource SecondaryButtonStyle}"
                     MinWidth="88"
@@ -167,5 +152,5 @@
                     IsDefault="True"
                     Click="OnExecuteClick" />
         </StackPanel>
-    </Grid>
+    </StackPanel>
 </Window>

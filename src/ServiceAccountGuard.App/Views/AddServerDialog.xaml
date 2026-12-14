@@ -3,23 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Add Server"
         Icon="pack://application:,,,/Assets/app.ico"
-        Width="440"
-        Height="340"
+        Width="460"
+        SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="White">
 
-    <Grid Margin="24,20,24,20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <StackPanel Grid.Row="0" Margin="0,0,0,18">
+    <StackPanel Margin="24,20,24,22">
+        <StackPanel Margin="0,0,0,18">
             <TextBlock Text="Add server"
                        FontSize="18"
                        FontWeight="SemiBold"
@@ -27,10 +18,11 @@
             <TextBlock Text="Connect via standard Windows WMI / RPC using your current credentials."
                        FontSize="12"
                        Foreground="{StaticResource TextMutedBrush}"
+                       TextWrapping="Wrap"
                        Margin="0,3,0,0" />
         </StackPanel>
 
-        <StackPanel Grid.Row="1" Margin="0,0,0,12">
+        <StackPanel Margin="0,0,0,12">
             <TextBlock Text="Hostname or FQDN *"
                        FontSize="12"
                        FontWeight="Medium"
@@ -41,7 +33,7 @@
                      ToolTip="e.g., SQL-SRV-01.contoso.local or localhost" />
         </StackPanel>
 
-        <StackPanel Grid.Row="2" Margin="0,0,0,12">
+        <StackPanel Margin="0,0,0,12">
             <TextBlock Text="Friendly label (optional)"
                        FontSize="12"
                        FontWeight="Medium"
@@ -52,7 +44,7 @@
                      ToolTip="e.g., Primary BI Database Server" />
         </StackPanel>
 
-        <StackPanel Grid.Row="3">
+        <StackPanel Margin="0,0,0,20">
             <TextBlock Text="Environment"
                        FontSize="12"
                        FontWeight="Medium"
@@ -69,20 +61,17 @@
             </ComboBox>
         </StackPanel>
 
-        <StackPanel Grid.Row="5"
-                    Orientation="Horizontal"
-                    HorizontalAlignment="Right"
-                    Margin="0,14,0,0">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel"
                     Style="{StaticResource SecondaryButtonStyle}"
-                    MinWidth="84"
+                    MinWidth="88"
                     Margin="0,0,8,0"
                     IsCancel="True" />
             <Button Content="Add Server"
                     Style="{StaticResource PrimaryButtonStyle}"
-                    MinWidth="104"
+                    MinWidth="110"
                     IsDefault="True"
                     Click="OnAddClick" />
         </StackPanel>
-    </Grid>
+    </StackPanel>
 </Window>
