@@ -237,10 +237,13 @@ public sealed class BatchOrchestrator
             if (request.DryRun)
             {
                 var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
+                var isSqlBlocked = svc.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(svc.SqlWmiNamespace);
                 var dryMsg = isGmsa
                     ? "DRY-RUN: Would SKIP (gMSA account is managed automatically by AD)."
-                    : $"DRY-RUN: Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}" +
-                      (request.RestartAffectedServices ? " and restart service." : " (no restart).");
+                    : isSqlBlocked
+                        ? "DRY-RUN: BLOCKED for safety (SQL Server WMI namespace unavailable; will not fall back to Win32_Service)."
+                        : $"DRY-RUN: Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}" +
+                          (request.RestartAffectedServices ? " and restart service." : " (no restart).");
 
                 report.Outcomes.Add(new ServiceUpdateOutcome
                 {
@@ -255,7 +258,7 @@ public sealed class BatchOrchestrator
                     AfterState = beforeState,
                     WasDryRun = true,
                     RestartRequested = request.RestartAffectedServices,
-                    Success = !isGmsa,
+                    Success = !isGmsa && !isSqlBlocked,
                     Message = dryMsg
                 });
                 continue;

@@ -71,19 +71,19 @@ public static class ServiceMetrics
         return new ServiceSummary(total, running, sql, stoppedAuto, primaryAccount);
     }
 
-    public static bool MatchesFilter(ServiceItem item, string filterMode, string? searchQuery)
+    public static bool MatchesFilter(ServiceItem item, ServiceFilterMode filterMode, string? searchQuery)
     {
-        if (filterMode == "StoppedAlerts" && !item.IsStoppedAutoAlert)
+        if (filterMode == ServiceFilterMode.StoppedAlerts && !item.IsStoppedAutoAlert)
         {
             return false;
         }
 
-        if (filterMode == "Sql" && item.Kind != ServiceKind.SqlServerService)
+        if (filterMode == ServiceFilterMode.Sql && item.Kind != ServiceKind.SqlServerService)
         {
             return false;
         }
 
-        if (filterMode == "Running" && !item.IsRunning)
+        if (filterMode == ServiceFilterMode.Running && !item.IsRunning)
         {
             return false;
         }

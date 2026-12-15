@@ -1,0 +1,216 @@
+using ServiceAccountGuard.Core.Models;
+using ServiceAccountGuard.Core.Services;
+
+namespace ServiceAccountGuard.Tests;
+
+public sealed class SecurityAndReliabilityTests
+{
+    [Fact]
+    public void ProtectedCredentialStore_EncryptsWithDpapi_NeverStoresPlaintext_AndClearsCleanly()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"sag_dpapi_{Guid.NewGuid():N}.dpapi");
+        const string secretPassword = "UltraSecret_Dpapi_Test_99!";
+
+        try
+        {
+            var store = new ProtectedCredentialStore(tempFile);
+            Assert.False(store.HasSavedCredentials());
+
+            store.Save(@"CONTOSO\admin_user", secretPassword.AsSpan());
+
+            Assert.True(store.HasSavedCredentials());
+            var rawOnDisk = File.ReadAllText(tempFile);
+            Assert.DoesNotContain(secretPassword, rawOnDisk);
+            Assert.DoesNotContain("admin_user", rawOnDisk);
+
+            var loaded = store.TryLoad(out var user, out var pwdChars);
+            Assert.True(loaded);
+            Assert.Equal(@"CONTOSO\admin_user", user);
+            Assert.Equal(secretPassword, new string(pwdChars));
+            Array.Clear(pwdChars, 0, pwdChars.Length);
+
+            store.Clear();
+            Assert.False(store.HasSavedCredentials());
+            Assert.False(File.Exists(tempFile));
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("MSSQLSERVER", true, "SQL Server Engine")]
+    [InlineData("MSSQL$PROD01", true, "SQL Server Engine")]
+    [InlineData("SQLSERVERAGENT", true, "SQL Server Agent")]
+    [InlineData("SQLAgent$PROD01", true, "SQL Server Agent")]
+    [InlineData("MsDtsServer160", true, "SQL Server Integration Services (SSIS)")]
+    [InlineData("PowerBIReportServer", true, "SQL Server Reporting Services (SSRS)")]
+    [InlineData("AOS60$01", false, "")]
+    [InlineData("Spooler", false, "")]
+    public void SqlServiceNameClassifier_IdentifiesSqlServicesAsSafetyNet(
+        string serviceName,
+        bool expectedIsSql,
+        string expectedType)
+    {
+        Assert.Equal(expectedIsSql, SqlServiceNameClassifier.LooksLikeSqlService(serviceName));
+        if (expectedIsSql)
+        {
+            Assert.Equal(expectedType, SqlServiceNameClassifier.InferSqlTypeName(serviceName));
+        }
+    }
+
+    [Fact]
+    public async Task WmiServiceUpdater_BlocksSqlServiceUpdate_WhenSqlWmiNamespaceUnavailable()
+    {
+        var sqlWithoutWmi = new ServiceItem
+        {
+            ServerName = "SQL-SRV-01.contoso.local",
+            ServiceName = "MSSQLSERVER",
+            DisplayName = "SQL Server (MSSQLSERVER)",
+            AccountName = @"CONTOSO\svc_sql",
+            State = "Running",
+            StartMode = "Automatic",
+            Kind = ServiceKind.SqlServerService,
+            SqlWmiNamespace = null,
+            SqlWmiUnavailable = true
+        };
+
+        var updater = new WmiServiceUpdater();
+        var (success, _, message) = await updater.UpdateServiceCredentialsAsync(
+            sqlWithoutWmi,
+            @"CONTOSO\svc_sql",
+            "NewP@ss2026!".AsMemory(),
+            restartService: false);
+
+        Assert.False(success);
+        Assert.Contains("Blocked for safety", message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task BatchOrchestrator_DryRun_FlagsBlockedSqlServiceWhenWmiUnavailable()
+    {
+        var demo = new DemoBackendProvider();
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        var blockedSql = new ServiceItem
+        {
+            ServerName = "SQL-SRV-01.contoso.local",
+            ServiceName = "MSSQLSERVER",
+            DisplayName = "SQL Server (MSSQLSERVER)",
+            AccountName = @"CONTOSO\svc_sql",
+            State = "Running",
+            StartMode = "Automatic",
+            Kind = ServiceKind.SqlServerService,
+            SqlWmiNamespace = null,
+            SqlWmiUnavailable = true
+        };
+
+        using var req = new BatchUpdateRequest
+        {
+            SelectedServices = [blockedSql],
+            DryRun = true
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(req);
+
+        Assert.Equal(0, report.SucceededCount);
+        Assert.Equal(1, report.FailedCount);
+        Assert.Contains("BLOCKED for safety", report.Outcomes[0].Message);
+    }
+
+    [Fact]
+    public void ServerInventoryStore_Load_RecoversGracefullyFromCorruptJson()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sag_corrupt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var filePath = Path.Combine(tempDir, "servers.json");
+
+        try
+        {
+            File.WriteAllText(filePath, "{ this is broken truncated json [");
+            var store = new ServerInventoryStore(filePath);
+
+            var loaded = store.Load();
+
+            Assert.Empty(loaded);
+            Assert.NotEmpty(Directory.GetFiles(tempDir, "*.corrupt"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void WmiConnectionFactory_IsLocalHost_RecognizesLocalAliases()
+    {
+        Assert.True(WmiConnectionFactory.IsLocalHost("localhost"));
+        Assert.True(WmiConnectionFactory.IsLocalHost("127.0.0.1"));
+        Assert.True(WmiConnectionFactory.IsLocalHost("."));
+        Assert.True(WmiConnectionFactory.IsLocalHost(Environment.MachineName));
+        Assert.False(WmiConnectionFactory.IsLocalHost("198.51.100.42"));
+    }
+
+    [Fact]
+    public async Task AdHealthCacheService_CachesWithinTtlAndForcesRefreshWhenRequested()
+    {
+        var calls = 0;
+        var fakeAd = new CountingAdService(() => Interlocked.Increment(ref calls));
+        using var cache = new AdHealthCacheService(TimeSpan.FromMinutes(5));
+
+        var first = await cache.GetHealthAsync(fakeAd, @"CONTOSO\svc_app", null, default, forceLive: false);
+        var second = await cache.GetHealthAsync(fakeAd, @"CONTOSO\svc_app", null, default, forceLive: false);
+        var forced = await cache.GetHealthAsync(fakeAd, @"CONTOSO\svc_app", null, default, forceLive: true);
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.NotNull(forced);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class CountingAdService : IActiveDirectoryService
+    {
+        private readonly Func<int> _onCall;
+
+        public CountingAdService(Func<int> onCall) => _onCall = onCall;
+
+        public Task<AccountHealthInfo> GetAccountHealthAsync(
+            string accountName,
+            string? directoryAuthAccount = null,
+            ReadOnlyMemory<char> directoryAuthPassword = default,
+            CancellationToken cancellationToken = default)
+        {
+            _onCall();
+            return Task.FromResult(new AccountHealthInfo
+            {
+                AccountInput = accountName,
+                IsFound = true,
+                IsEnabled = true,
+                PasswordExpiresOn = DateTime.Now.AddDays(30)
+            });
+        }
+
+        public Task<(bool IsValid, string Message)> ValidateCredentialsAsync(
+            string accountName,
+            ReadOnlyMemory<char> password,
+            string? directoryAuthAccount = null,
+            ReadOnlyMemory<char> directoryAuthPassword = default,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult((true, "OK"));
+
+        public Task<(bool Success, string Message)> ChangePasswordAsync(
+            string accountName,
+            ReadOnlyMemory<char> currentPassword,
+            ReadOnlyMemory<char> newPassword,
+            string? directoryAuthAccount = null,
+            ReadOnlyMemory<char> directoryAuthPassword = default,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult((true, "OK"));
+    }
+}

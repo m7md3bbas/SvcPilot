@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Connect As (Remote Credentials)"
         Icon="pack://application:,,,/Assets/app.ico"
-        Width="470"
+        Width="480"
         SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
@@ -15,7 +15,7 @@
                        FontSize="18"
                        FontWeight="SemiBold"
                        Foreground="{StaticResource TextPrimaryBrush}" />
-            <TextBlock Text="Used to authenticate remote WMI, SQL Server WMI, and Active Directory connections during this session only. Kept strictly in memory and never saved to disk."
+            <TextBlock Text="Used to authenticate remote WMI, SQL Server WMI, and Active Directory connections. Local Machine always uses your local Windows token."
                        FontSize="12"
                        Foreground="{StaticResource TextMutedBrush}"
                        TextWrapping="Wrap"
@@ -43,16 +43,25 @@
                          Style="{StaticResource ModernPasswordBoxStyle}" />
         </StackPanel>
 
+        <!-- Opt-in DPAPI Remember Me -->
         <Border Background="#F8FAFC"
                 BorderBrush="{StaticResource BorderBrushLight}"
                 BorderThickness="1"
                 CornerRadius="6"
-                Padding="12,9"
+                Padding="12,10"
                 Margin="0,0,0,18">
-            <TextBlock Text="Tip: Local Machine always uses your local Windows token. These credentials apply automatically to all remote servers and Active Directory queries."
-                       FontSize="11.5"
-                       Foreground="{StaticResource TextSecondaryBrush}"
-                       TextWrapping="Wrap" />
+            <StackPanel>
+                <CheckBox x:Name="RememberMeCheck"
+                          Content="Remember me on this PC"
+                          FontSize="12.5"
+                          FontWeight="SemiBold"
+                          Foreground="{StaticResource TextPrimaryBrush}" />
+                <TextBlock Text="Encrypted with Windows DPAPI (CurrentUser scope) in %LocalAppData% — only your Windows account on this PC can decrypt it. Never saved in plaintext; click 'Use Windows Login' anytime to delete it."
+                           FontSize="11.5"
+                           Foreground="{StaticResource TextMutedBrush}"
+                           TextWrapping="Wrap"
+                           Margin="22,4,0,0" />
+            </StackPanel>
         </Border>
 
         <DockPanel>
@@ -61,7 +70,7 @@
                     Content="Use Windows Login"
                     Style="{StaticResource GhostButtonStyle}"
                     Click="OnClearClick"
-                    ToolTip="Clear session credentials and revert to your current Windows login" />
+                    ToolTip="Clear credentials (and delete any remembered DPAPI file) and revert to your current Windows login" />
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Cancel"
@@ -69,9 +78,9 @@
                         MinWidth="84"
                         Margin="0,0,8,0"
                         IsCancel="True" />
-                <Button Content="Apply for Session"
+                <Button Content="Apply"
                         Style="{StaticResource PrimaryButtonStyle}"
-                        MinWidth="130"
+                        MinWidth="112"
                         IsDefault="True"
                         Click="OnApplyClick" />
             </StackPanel>

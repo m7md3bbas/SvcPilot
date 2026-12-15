@@ -115,7 +115,7 @@ public sealed class ServerInventoryMerger
         var keys = new List<string>(4) { hostname.Trim() };
 
         // Normalize local aliases to local machine identity
-        if (WmiServiceScanner.IsLocalHost(hostname))
+        if (WmiConnectionFactory.IsLocalHost(hostname))
         {
             keys.Add(Environment.MachineName);
             keys.Add("127.0.0.1");
@@ -196,9 +196,9 @@ public sealed class ServerInventoryMerger
                             if (dot > 0) results.Add(entry.HostName[..dot]);
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Reverse DNS PTR record is optional
+                        AppDiagnostics.Info(nameof(ServerInventoryMerger), $"Reverse DNS lookup skipped for '{host}': {ex.Message}");
                     }
 
                     return results;
@@ -216,9 +216,9 @@ public sealed class ServerInventoryMerger
                 keys.AddRange(task.Result);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore DNS resolution errors gracefully
+            AppDiagnostics.Info(nameof(ServerInventoryMerger), $"DNS alias lookup skipped for '{host}': {ex.Message}");
         }
 
         return keys;

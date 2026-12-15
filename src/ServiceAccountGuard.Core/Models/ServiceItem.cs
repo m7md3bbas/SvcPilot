@@ -20,6 +20,7 @@ public sealed class ServiceItem
     public ServiceKind Kind { get; set; } = ServiceKind.WindowsService;
     public string? SqlWmiNamespace { get; set; }
     public string? SqlServiceTypeName { get; set; }
+    public bool SqlWmiUnavailable { get; set; }
     public List<string> DependentServices { get; set; } = new();
     public bool IsGmsaAccount { get; set; }
     public string GmsaMigrationHint { get; set; } = string.Empty;
@@ -59,7 +60,9 @@ public sealed class ServiceItem
     }
 
     public string UpdateStrategyLabel => Kind == ServiceKind.SqlServerService
-        ? "SQL WMI (SetServiceAccount)"
+        ? (string.IsNullOrWhiteSpace(SqlWmiNamespace)
+            ? "SQL WMI Unavailable (Update Blocked)"
+            : "SQL WMI (SetServiceAccount)")
         : "Windows WMI (Win32_Service)";
 
     public string DependentSummary => DependentServices.Count == 0
@@ -85,5 +88,8 @@ public sealed class ServiceItem
         }
     }
 
-    public string UniqueKey => $"{ServerName}|{ServiceName}".ToUpperInvariant();
+    public static string BuildUniqueKey(string serverName, string serviceName) =>
+        $"{serverName}|{serviceName}".ToUpperInvariant();
+
+    public string UniqueKey => BuildUniqueKey(ServerName, ServiceName);
 }

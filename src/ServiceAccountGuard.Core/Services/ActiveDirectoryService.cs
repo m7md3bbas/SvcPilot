@@ -317,8 +317,9 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 
             return DateTime.FromFileTime(fileTime);
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(ActiveDirectoryService), "Could not read msDS-UserPasswordExpiryTimeComputed", ex);
             return null;
         }
     }

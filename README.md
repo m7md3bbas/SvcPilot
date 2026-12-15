@@ -19,9 +19,9 @@ Designed for Windows System Administrators who manage legacy domain service acco
 - **Active Directory Account Health & Pre-Validation:**
   - Displays live AD status: **Password Expiration countdown**, **Locked Out** state, **Bad Logon Count**, and **Enabled** flag.
   - **Pre-validates the new password against Active Directory** before touching any service, preventing typos from causing domain-wide account lockouts.
-- **Session-Only "Connect As" Remote Credentials (v1.2):**
-  - Run from your standard workstation and authenticate remote WMI, SQL Server WMI, and Active Directory connections as a domain/server administrator account — without RDPing into servers or saving passwords to disk.
-  - Credentials stay strictly in memory (`RemoteCredentialSession`), auto-refresh if you rotate that account in 1-step mode, and zero immediately on **Use Windows Login** or app exit.
+- **Connect As Remote Credentials with Opt-In Windows DPAPI Remember Me (v1.2–v1.4):**
+  - Run from your standard workstation and authenticate remote WMI, SQL Server WMI, and Active Directory connections as a domain/server administrator account — without RDPing into servers.
+  - Defaults to in-memory session-only; optionally check **"Remember me on this PC"** to store encrypted per-user credentials via **Windows DPAPI (`DataProtectionScope.CurrentUser`)** (automatically refreshed after 1-step AD rotations and deleted immediately via **Use Windows Login**).
 - **1-Step Active Directory Password Rotation + Multi-Server Propagation (v1.1):**
   - Optionally check **"Also change Active Directory password first"** inside the batch dialog to rotate the AD account password (using Old + New password — **no Domain Admin rights required** when `User may change password = Yes`) and immediately update every selected service across all servers in one run.
   - **Pre-Flight Reachability Guard:** Validates the current password and verifies every selected server is reachable via WMI **before** changing Active Directory, preventing partial rotations.
@@ -121,8 +121,10 @@ Pushing a semantic version tag (`v1.0.0`, `v1.1.0`, etc.) triggers `.github/work
 
 - **v1.0:** Windows Services + SQL Server WMI scanner & batch updater, AD health & pre-validation, Dry-Run, Canary mode, Demo Mode, Startup auto-scan alerts, CSV audit logs.
 - **v1.1:** Windows 11 Fluent UI redesign, custom multi-resolution app icon, **1-Step AD Password Change + Multi-Server Service Rotation** with pre-flight reachability guard and fresh-credential remote WMI auth.
-- **v1.2 (Current):** Built-in session-only **Connect As (Remote Credentials)** for remote WMI, SQL Server WMI, WMI dependent-service discovery, and cross-domain Active Directory lookups from any workstation.
-- **v1.3:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, CLI runner.
+- **v1.2:** Built-in **Connect As (Remote Credentials)** for remote WMI, SQL Server WMI, WMI dependent-service discovery, and cross-domain Active Directory lookups.
+- **v1.3:** Smooth pixel virtualization & frozen-brush rendering, `O(1)` lookup indexing & debounced search, Dashboard **Server Label + IP** display, smart AD expiry pill, and Replace/Merge server import with IP↔hostname alias deduplication.
+- **v1.4 (Current):** Opt-in Windows DPAPI **"Remember me"** for Connect As, strict SQL WMI safety guard (never falls back to `Win32_Service`), dependency-aware remote WMI restarts, atomic file writes, corrupt `servers.json` recovery, bounded WMI query timeouts, rotating diagnostics log, and clean ViewModel DI.
+- **v1.5:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, CLI runner.
 
 ---
 

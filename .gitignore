@@ -22,6 +22,9 @@ servers.local.json
 settings.json
 settings.local.json
 *.local.json
+*.dpapi
+*.tmp
+*.corrupt
 exports/
 audit-logs/
 *.csv

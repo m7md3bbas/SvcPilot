@@ -13,33 +13,33 @@ namespace ServiceAccountGuard.App.ViewModels;
 public sealed class MainViewModel : ViewModelBase, IDisposable
 {
     private const int MaxConcurrentServerScans = 6;
-    private static readonly TimeSpan AdHealthCacheTtl = TimeSpan.FromMinutes(2);
 
-    private readonly SettingsStore _settingsStore = new();
-    private readonly ServerInventoryStore _inventoryStore = new();
-    private readonly ServerInventoryMerger _serverMerger = new();
-    private readonly StartupRegistrationService _startupService = new();
+    private readonly IServiceScanner _liveScanner;
+    private readonly IServiceCredentialUpdater _liveUpdater;
+    private readonly IActiveDirectoryService _liveAd;
+    private readonly DemoBackendProvider _demoBackend;
+    private readonly SettingsStore _settingsStore;
+    private readonly ServerInventoryStore _inventoryStore;
+    private readonly ServerInventoryMerger _serverMerger;
+    private readonly StartupRegistrationService _startupService;
+    private readonly IProtectedCredentialStore _credentialStore;
     private readonly RemoteCredentialSession _remoteSession = new();
-
-    private readonly DemoBackendProvider _demoBackend = new();
-    private readonly WmiServiceScanner _liveScanner = new();
-    private readonly WmiServiceUpdater _liveUpdater = new();
-    private readonly ActiveDirectoryService _liveAd = new();
+    private readonly AdHealthCacheService _adHealthCache = new();
 
     private readonly Dictionary<string, ServiceRowViewModel> _serviceIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _serverHostIndex = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (AccountHealthInfo Info, DateTime CachedAt)> _adHealthCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly DispatcherTimer _searchDebounceTimer;
+    private readonly DispatcherTimer? _searchDebounceTimer;
 
     private AppSettings _settings;
     private CancellationTokenSource? _scanCts;
     private bool _suppressSelectionCallbacks;
     private bool _isBusy;
+    private bool _isRemoteCredentialRemembered;
     private string _statusMessage = "Ready.";
     private string _searchText = string.Empty;
     private string _appliedSearchText = string.Empty;
-    private string _activeNavSection = "Services";
-    private string _activeServiceFilter = "All";
+    private NavSection _activeNavSection = NavSection.Services;
+    private ServiceFilterMode _activeServiceFilter = ServiceFilterMode.All;
     private ServerRowViewModel? _selectedServer;
     private ServiceRowViewModel? _selectedService;
     private string? _lastAuditFilePath;
@@ -57,7 +57,42 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     };
 
     public MainViewModel()
+        : this(
+            new WmiServiceScanner(),
+            new WmiServiceUpdater(),
+            new ActiveDirectoryService(),
+            new DemoBackendProvider(),
+            new SettingsStore(),
+            new ServerInventoryStore(),
+            new ServerInventoryMerger(),
+            new StartupRegistrationService(),
+            new ProtectedCredentialStore(),
+            useDebounceTimer: true)
     {
+    }
+
+    public MainViewModel(
+        IServiceScanner liveScanner,
+        IServiceCredentialUpdater liveUpdater,
+        IActiveDirectoryService liveAd,
+        DemoBackendProvider demoBackend,
+        SettingsStore settingsStore,
+        ServerInventoryStore inventoryStore,
+        ServerInventoryMerger serverMerger,
+        StartupRegistrationService startupService,
+        IProtectedCredentialStore credentialStore,
+        bool useDebounceTimer = false)
+    {
+        _liveScanner = liveScanner;
+        _liveUpdater = liveUpdater;
+        _liveAd = liveAd;
+        _demoBackend = demoBackend;
+        _settingsStore = settingsStore;
+        _inventoryStore = inventoryStore;
+        _serverMerger = serverMerger;
+        _startupService = startupService;
+        _credentialStore = credentialStore;
+
         _settings = _settingsStore.Load();
         _settings.RunAtWindowsStartup = _startupService.IsEnabled();
 
@@ -68,19 +103,30 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         FilteredServices = CollectionViewSource.GetDefaultView(Services);
         FilteredServices.Filter = FilterServiceRow;
 
-        _searchDebounceTimer = new DispatcherTimer
+        if (useDebounceTimer)
         {
-            Interval = TimeSpan.FromMilliseconds(150)
-        };
-        _searchDebounceTimer.Tick += (_, _) =>
-        {
-            _searchDebounceTimer.Stop();
-            _appliedSearchText = _searchText;
-            FilteredServices.Refresh();
-            OnPropertyChanged(nameof(AllVisibleSelected));
-        };
+            _searchDebounceTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(150)
+            };
+            _searchDebounceTimer.Tick += (_, _) =>
+            {
+                _searchDebounceTimer.Stop();
+                _appliedSearchText = _searchText;
+                FilteredServices.Refresh();
+                OnPropertyChanged(nameof(AllVisibleSelected));
+            };
+        }
 
         IsElevated = CheckIsElevated();
+
+        // Restore opt-in Windows DPAPI remembered Connect As credentials if present
+        if (_credentialStore.TryLoad(out var savedUser, out var savedPwd))
+        {
+            _remoteSession.Set(savedUser, savedPwd);
+            _isRemoteCredentialRemembered = true;
+            LogActivity($"Loaded remembered Connect As credentials for '{savedUser}' (Windows DPAPI).");
+        }
 
         ScanCommand = new AsyncRelayCommand(ScanAllAsync, () => !IsBusy);
         RefreshAdHealthCommand = new AsyncRelayCommand(() => RefreshAdHealthAsync(forceLive: true), () => !IsBusy);
@@ -92,18 +138,27 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         SelectSqlCommand = new RelayCommand(SelectSqlServices, () => !IsBusy);
         ExportScanCsvCommand = new RelayCommand(ExportScanCsv, () => Services.Count > 0);
         OpenAuditFolderCommand = new RelayCommand(OpenAuditFolder);
+        OpenDiagnosticsLogCommand = new RelayCommand(OpenDiagnosticsLog);
         NavigateCommand = new RelayCommand(param =>
         {
-            if (param is string section)
+            if (param is NavSection section)
             {
                 ActiveNavSection = section;
+            }
+            else if (param is string s && Enum.TryParse<NavSection>(s, ignoreCase: true, out var parsed))
+            {
+                ActiveNavSection = parsed;
             }
         });
         SetServiceFilterCommand = new RelayCommand(param =>
         {
-            if (param is string filter)
+            if (param is ServiceFilterMode mode)
             {
-                ActiveServiceFilter = filter;
+                ActiveServiceFilter = mode;
+            }
+            else if (param is string s && Enum.TryParse<ServiceFilterMode>(s, ignoreCase: true, out var parsed))
+            {
+                ActiveServiceFilter = parsed;
             }
         });
         ToggleDemoModeCommand = new RelayCommand(() => IsDemoMode = !IsDemoMode, () => !IsBusy);
@@ -124,10 +179,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public RemoteCredentialSession RemoteSession => _remoteSession;
     public bool HasRemoteCredentials => _remoteSession.HasCredentials;
+    public bool IsRemoteCredentialRemembered => _isRemoteCredentialRemembered;
     public string ConnectAsLabel => _remoteSession.HasCredentials ? _remoteSession.Username : "Windows Login";
-    public string ConnectAsSubtitle => _remoteSession.HasCredentials
-        ? "Session-only remote auth"
-        : "Click to Connect As...";
+    public string ConnectAsSubtitle => !_remoteSession.HasCredentials
+        ? "Click to Connect As..."
+        : _isRemoteCredentialRemembered
+            ? "Remembered (DPAPI encrypted)"
+            : "Session-only remote auth";
 
     public AsyncRelayCommand ScanCommand { get; }
     public AsyncRelayCommand RefreshAdHealthCommand { get; }
@@ -139,11 +197,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public RelayCommand SelectSqlCommand { get; }
     public RelayCommand ExportScanCsvCommand { get; }
     public RelayCommand OpenAuditFolderCommand { get; }
+    public RelayCommand OpenDiagnosticsLogCommand { get; }
     public RelayCommand NavigateCommand { get; }
     public RelayCommand SetServiceFilterCommand { get; }
     public RelayCommand ToggleDemoModeCommand { get; }
 
-    public string ActiveNavSection
+    public NavSection ActiveNavSection
     {
         get => _activeNavSection;
         set
@@ -158,12 +217,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public bool IsServicesView => ActiveNavSection == "Services";
-    public bool IsServersView => ActiveNavSection == "Servers";
-    public bool IsActivityView => ActiveNavSection == "Activity";
-    public bool IsSettingsView => ActiveNavSection == "Settings";
+    public bool IsServicesView => _activeNavSection == NavSection.Services;
+    public bool IsServersView => _activeNavSection == NavSection.Servers;
+    public bool IsActivityView => _activeNavSection == NavSection.Activity;
+    public bool IsSettingsView => _activeNavSection == NavSection.Settings;
 
-    public string ActiveServiceFilter
+    public ServiceFilterMode ActiveServiceFilter
     {
         get => _activeServiceFilter;
         set
@@ -180,10 +239,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public bool IsFilterAll => ActiveServiceFilter == "All";
-    public bool IsFilterStopped => ActiveServiceFilter == "StoppedAlerts";
-    public bool IsFilterSql => ActiveServiceFilter == "Sql";
-    public bool IsFilterRunning => ActiveServiceFilter == "Running";
+    public bool IsFilterAll => _activeServiceFilter == ServiceFilterMode.All;
+    public bool IsFilterStopped => _activeServiceFilter == ServiceFilterMode.StoppedAlerts;
+    public bool IsFilterSql => _activeServiceFilter == ServiceFilterMode.Sql;
+    public bool IsFilterRunning => _activeServiceFilter == ServiceFilterMode.Running;
 
     public string AuditLogDirectory => _settings.AuditLogDirectory;
     public int ServersCount => Servers.Count;
@@ -255,7 +314,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             LogActivity(value
                 ? "Switched to DEMO MODE (safe simulated lab data — no real servers are touched)."
                 : "Switched to LIVE MODE (connects to real Windows/SQL servers & Active Directory).");
-            _ = ScanAllAsync();
+            RunSafeAsync(ScanAllAsync, "ModeSwitchScan");
         }
     }
 
@@ -332,6 +391,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
             catch (Exception ex)
             {
+                AppDiagnostics.Warn(nameof(MainViewModel), "Failed toggling Windows startup registration", ex);
                 StatusMessage = $"Could not update Windows Startup registry key: {ex.Message}";
                 LogActivity(StatusMessage);
             }
@@ -345,11 +405,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _isBusy, value))
             {
+                OnPropertyChanged(nameof(IsNotBusy));
                 OnPropertyChanged(nameof(HasNoServices));
                 RaiseAllCommandStates();
             }
         }
     }
+
+    public bool IsNotBusy => !IsBusy;
 
     public string StatusMessage
     {
@@ -364,9 +427,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _searchText, value))
             {
-                // Debounce rapid keystrokes for smooth UI response across large inventories
-                _searchDebounceTimer.Stop();
-                _searchDebounceTimer.Start();
+                if (_searchDebounceTimer is not null)
+                {
+                    _searchDebounceTimer.Stop();
+                    _searchDebounceTimer.Start();
+                }
+                else
+                {
+                    _appliedSearchText = _searchText;
+                    FilteredServices.Refresh();
+                    OnPropertyChanged(nameof(AllVisibleSelected));
+                }
             }
         }
     }
@@ -393,7 +464,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 !string.IsNullOrWhiteSpace(value.AccountName) &&
                 !AccountMatcher.Matches(AdHealth.AccountInput, value.AccountName))
             {
-                _ = InspectAccountHealthAsync(value.AccountName, forceLive: false);
+                var acct = value.AccountName;
+                RunSafeAsync(() => InspectAccountHealthAsync(acct, forceLive: false), "InspectRowAccount");
             }
         }
     }
@@ -456,19 +528,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var (_, shortUser) = AccountMatcher.ParseAccount(AdHealth.AccountInput);
             var label = string.IsNullOrWhiteSpace(shortUser) ? AdHealth.AccountInput : shortUser;
 
-            if (!AdHealth.IsFound)
-            {
-                return $"AD ({label}): Unavailable";
-            }
-
+            if (!AdHealth.IsFound) return $"AD ({label}): Unavailable";
             if (AdHealth.IsLockedOut) return $"AD ({label}): LOCKED OUT";
             if (!AdHealth.IsEnabled) return $"AD ({label}): DISABLED";
             if (AdHealth.IsGmsa) return $"AD ({label}): Managed (gMSA)";
-
-            if (AdHealth.PasswordNeverExpires)
-            {
-                return $"AD ({label}): Never expires";
-            }
+            if (AdHealth.PasswordNeverExpires) return $"AD ({label}): Never expires";
 
             if (AdHealth.PasswordExpiresOn is DateTime exp && AdHealth.DaysUntilPasswordExpires is int days)
             {
@@ -491,10 +555,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public bool HasStoppedAutoAlerts => _stoppedAutoAlertCount > 0;
     public int SelectedCount => _selectedCount;
 
-    public string StoppedAlertBannerText => _stoppedAutoAlertCount == 1
-        ? "1 Automatic service is currently STOPPED. Check credentials before restarting to avoid AD account lockout."
-        : $"{_stoppedAutoAlertCount} Automatic services are currently STOPPED. Check credentials before restarting to avoid AD account lockout.";
-
     public string? LastAuditFilePath
     {
         get => _lastAuditFilePath;
@@ -515,28 +575,58 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         return selected;
     }
 
-    public void SetRemoteCredentials(string username, char[] passwordChars)
+    public void SetRemoteCredentials(string username, char[] passwordChars, bool rememberMe, bool autoScan = true)
     {
         _remoteSession.Set(username, passwordChars);
         _adHealthCache.Clear();
+
+        if (rememberMe)
+        {
+            try
+            {
+                _credentialStore.Save(_remoteSession.Username, _remoteSession.Password.Span);
+                _isRemoteCredentialRemembered = true;
+            }
+            catch (Exception ex)
+            {
+                _isRemoteCredentialRemembered = false;
+                AppDiagnostics.Warn(nameof(MainViewModel), "Failed saving DPAPI remembered credentials", ex);
+                LogActivity($"Warning: could not persist DPAPI credentials (kept in memory for session only): {ex.Message}");
+            }
+        }
+        else
+        {
+            _credentialStore.Clear();
+            _isRemoteCredentialRemembered = false;
+        }
+
         NotifyRemoteCredentialProperties();
-        LogActivity($"Remote connection credentials set to '{_remoteSession.Username}' (in-memory session only).");
-        _ = ScanAllAsync();
+        LogActivity(_isRemoteCredentialRemembered
+            ? $"Remote connection credentials set to '{_remoteSession.Username}' (remembered via Windows DPAPI)."
+            : $"Remote connection credentials set to '{_remoteSession.Username}' (in-memory session only).");
+
+        if (autoScan)
+        {
+            RunSafeAsync(ScanAllAsync, "ConnectAsAutoScan");
+        }
     }
 
     public void ClearRemoteCredentials()
     {
         _remoteSession.Clear();
+        _credentialStore.Clear();
+        _isRemoteCredentialRemembered = false;
         _adHealthCache.Clear();
         NotifyRemoteCredentialProperties();
-        LogActivity("Cleared remote connection credentials; reverted to current Windows login.");
+        LogActivity("Cleared remote connection credentials (and any saved DPAPI file); reverted to Windows login.");
     }
 
     public void Dispose()
     {
-        _searchDebounceTimer.Stop();
+        _searchDebounceTimer?.Stop();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
+        _adHealthCache.Dispose();
         ClearServices();
         _remoteSession.Dispose();
     }
@@ -657,13 +747,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            // Single bulk UI Reset notification for silky-smooth rendering
             Services.ReplaceAll(newRows);
             RecomputeSummaryCounters();
             FilteredServices.Refresh();
 
-            // Smart AD Health check: inspect explicit TargetAccount, or automatically inspect
-            // the primary discovered domain account when "All domain accounts" is enabled.
             var adAccountToInspect = !ScanAllCustomDomainAccounts && !string.IsNullOrWhiteSpace(TargetAccount)
                 ? TargetAccount
                 : _primaryDiscoveredAccount;
@@ -731,10 +818,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 report = await orchestrator.ExecuteBatchAsync(request, progress);
             }
 
-            // O(1) dictionary lookup per outcome instead of O(M * N) linear search
             foreach (var outcome in report.Outcomes)
             {
-                var key = $"{outcome.ServerName}|{outcome.ServiceName}".ToUpperInvariant();
+                var key = ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName);
                 if (_serviceIndex.TryGetValue(key, out var row))
                 {
                     row.State = outcome.AfterState;
@@ -745,7 +831,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            // Export audit log (never includes passwords)
             try
             {
                 LastAuditFilePath = AuditLogger.ExportBatchReportCsv(report, _settings.AuditLogDirectory);
@@ -753,16 +838,31 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
             catch (Exception ex)
             {
+                AppDiagnostics.Warn(nameof(MainViewModel), "Failed exporting batch audit CSV", ex);
                 LogActivity($"Warning: could not export audit CSV: {ex.Message}");
             }
 
-            // If AD password was rotated, bust cache and refresh AD expiry pill immediately
             if (report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded)
             {
                 _adHealthCache.Clear();
                 var rotatedAcct = report.Outcomes.FirstOrDefault()?.AccountUsed;
                 if (!string.IsNullOrWhiteSpace(rotatedAcct))
                 {
+                    // Re-encrypt remembered DPAPI credential if the rotated account is our remembered login
+                    if (_isRemoteCredentialRemembered &&
+                        _remoteSession.HasCredentials &&
+                        AccountMatcher.Matches(_remoteSession.Username, rotatedAcct))
+                    {
+                        try
+                        {
+                            _credentialStore.Save(_remoteSession.Username, _remoteSession.Password.Span);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppDiagnostics.Warn(nameof(MainViewModel), "Could not refresh saved DPAPI credential after rotation", ex);
+                        }
+                    }
+
                     await InspectAccountHealthAsync(rotatedAcct, forceLive: true);
                 }
 
@@ -837,7 +937,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public async Task AddServerAsync(TargetServer server)
     {
-        if (string.IsNullOrWhiteSpace(server.Hostname))
+        if (string.IsNullOrWhiteSpace(server.Hostname) || IsBusy)
         {
             return;
         }
@@ -959,39 +1059,44 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         bool forceLive,
         CancellationToken cancellationToken = default)
     {
-        var normalized = accountName.Trim();
-        if (string.IsNullOrWhiteSpace(normalized))
-        {
-            return;
-        }
-
-        if (!forceLive &&
-            _adHealthCache.TryGetValue(normalized, out var cached) &&
-            (DateTime.UtcNow - cached.CachedAt) < AdHealthCacheTtl)
-        {
-            AdHealth = cached.Info;
-            return;
-        }
-
         var dirUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
         var dirPwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
 
-        var health = await GetAdService().GetAccountHealthAsync(normalized, dirUser, dirPwd, cancellationToken);
-        _adHealthCache[normalized] = (health, DateTime.UtcNow);
-        AdHealth = health;
-        LogActivity($"[AD HEALTH] {health.AccountInput}: {health.StatusMessage}");
+        var health = await _adHealthCache.GetHealthAsync(
+            GetAdService(),
+            accountName,
+            dirUser,
+            dirPwd,
+            forceLive,
+            cancellationToken);
+
+        if (health is not null)
+        {
+            AdHealth = health;
+            LogActivity($"[AD HEALTH] {health.AccountInput}: {health.StatusMessage}");
+        }
+    }
+
+    private async void RunSafeAsync(Func<Task> action, string context)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected cancellation
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Error(nameof(MainViewModel), $"Unhandled async error in {context}", ex);
+            StatusMessage = $"Operation error ({context}): {ex.Message}";
+            LogActivity(StatusMessage);
+        }
     }
 
     private void LoadServersForCurrentMode()
     {
-        foreach (var existing in Servers)
-        {
-            existing.PropertyChanged -= OnServerRowPropertyChanged;
-        }
-
-        Servers.Clear();
-        _serverHostIndex.Clear();
-
         var source = IsDemoMode
             ? DemoBackendProvider.CreateDemoServers()
             : _inventoryStore.Load();
@@ -1007,19 +1112,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             });
         }
 
-        foreach (var srv in source)
-        {
-            if (!_serverHostIndex.Add(srv.Hostname.Trim()))
-            {
-                continue;
-            }
-
-            var row = new ServerRowViewModel(srv);
-            row.PropertyChanged += OnServerRowPropertyChanged;
-            Servers.Add(row);
-        }
-
-        NotifyServerCounters();
+        ApplyServerList(source);
     }
 
     private void ClearServices()
@@ -1063,10 +1156,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         if (e.PropertyName == nameof(ServiceRowViewModel.IsSelected) && sender is ServiceRowViewModel row)
         {
             _selectedCount += row.IsSelected ? 1 : -1;
-            if (_selectedCount < 0)
-            {
-                _selectedCount = 0;
-            }
+            if (_selectedCount < 0) _selectedCount = 0;
 
             OnPropertyChanged(nameof(SelectedCount));
             OnPropertyChanged(nameof(HasSelection));
@@ -1196,6 +1286,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Failed exporting scan CSV", ex);
             StatusMessage = $"Export failed: {ex.Message}";
         }
     }
@@ -1213,7 +1304,30 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Could not open audit directory", ex);
             StatusMessage = $"Could not open folder: {ex.Message}";
+        }
+    }
+
+    private void OpenDiagnosticsLog()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(AppDiagnostics.LogFilePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = File.Exists(AppDiagnostics.LogFilePath) ? AppDiagnostics.LogFilePath : dir!,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Could not open diagnostics log: {ex.Message}";
         }
     }
 
@@ -1231,7 +1345,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SqlServicesCount));
         OnPropertyChanged(nameof(StoppedAutoAlertCount));
         OnPropertyChanged(nameof(HasStoppedAutoAlerts));
-        OnPropertyChanged(nameof(StoppedAlertBannerText));
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(HasNoServices));
@@ -1249,6 +1362,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void NotifyRemoteCredentialProperties()
     {
         OnPropertyChanged(nameof(HasRemoteCredentials));
+        OnPropertyChanged(nameof(IsRemoteCredentialRemembered));
         OnPropertyChanged(nameof(ConnectAsLabel));
         OnPropertyChanged(nameof(ConnectAsSubtitle));
     }
@@ -1288,8 +1402,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var principal = new WindowsPrincipal(identity);
             return principal.IsInRole(WindowsBuiltInRole.Administrator);
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Could not determine Windows elevation state", ex);
             return false;
         }
     }

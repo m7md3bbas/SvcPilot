@@ -40,7 +40,7 @@ public static class AuditLogger
                 Csv(o.Message)));
         }
 
-        File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        AtomicFileWriter.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         return filePath;
     }
 
@@ -73,7 +73,7 @@ public static class AuditLogger
                 Csv(s.SqlWmiNamespace ?? string.Empty)));
         }
 
-        File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        AtomicFileWriter.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         return filePath;
     }
 

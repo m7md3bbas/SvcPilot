@@ -33,21 +33,16 @@ public sealed class SettingsStore
             var json = File.ReadAllText(FilePath);
             return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(SettingsStore), $"Could not load settings from '{FilePath}'; using defaults", ex);
             return new AppSettings();
         }
     }
 
     public void Save(AppSettings settings)
     {
-        var dir = Path.GetDirectoryName(FilePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         var json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(FilePath, json);
+        AtomicFileWriter.WriteAllText(FilePath, json);
     }
 }

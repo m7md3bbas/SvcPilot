@@ -88,11 +88,16 @@ public partial class MainWindow : Window
 
     private void OnConnectAsClick(object sender, RoutedEventArgs e)
     {
+        if (_viewModel.IsBusy) return;
+
         var suggested = _viewModel.HasRemoteCredentials
             ? _viewModel.RemoteSession.Username
             : _viewModel.TargetAccount;
 
-        var dialog = new ConnectAsDialog(suggested, _viewModel.HasRemoteCredentials)
+        var dialog = new ConnectAsDialog(
+            suggested,
+            _viewModel.HasRemoteCredentials,
+            _viewModel.IsRemoteCredentialRemembered)
         {
             Owner = this
         };
@@ -108,12 +113,39 @@ public partial class MainWindow : Window
         }
         else if (!string.IsNullOrWhiteSpace(dialog.ResultUsername) && dialog.ResultPasswordChars.Length > 0)
         {
-            _viewModel.SetRemoteCredentials(dialog.ResultUsername, dialog.ResultPasswordChars);
+            _viewModel.SetRemoteCredentials(dialog.ResultUsername, dialog.ResultPasswordChars, dialog.RememberMe);
         }
+    }
+
+    private async void OnStartStoppedClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsBusy || _viewModel.StoppedAutoAlertCount == 0)
+        {
+            return;
+        }
+
+        if (!_viewModel.IsDemoMode)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"Start {_viewModel.StoppedAutoAlertCount} stopped Automatic service(s) across your scanned servers?\n\n" +
+                "Manual and Disabled services will NOT be touched. If the account is locked out in AD, starting will be blocked.",
+                "Confirm Start Stopped Services",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (confirm != MessageBoxResult.Yes)
+            {
+                return;
+            }
+        }
+
+        await _viewModel.StartStoppedAutoServicesAsync();
     }
 
     private async void OnAddServerClick(object sender, RoutedEventArgs e)
     {
+        if (_viewModel.IsBusy) return;
         var dialog = new AddServerDialog { Owner = this };
         if (dialog.ShowDialog() == true && dialog.CreatedServer is not null)
         {
@@ -123,6 +155,7 @@ public partial class MainWindow : Window
 
     private async void OnImportServersClick(object sender, RoutedEventArgs e)
     {
+        if (_viewModel.IsBusy) return;
         var ofd = new OpenFileDialog
         {
             Title = "Import Server Inventory",
@@ -197,6 +230,8 @@ public partial class MainWindow : Window
 
     private async Task OpenBatchDialogAsync(bool defaultDryRun)
     {
+        if (_viewModel.IsBusy) return;
+
         var selected = _viewModel.GetSelectedServiceItems();
         if (selected.Count == 0)
         {

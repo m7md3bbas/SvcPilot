@@ -96,11 +96,11 @@ public sealed class ServiceMetricsTests
             Kind = ServiceKind.WindowsService
         };
 
-        Assert.True(ServiceMetrics.MatchesFilter(svc, "All", "Tax Engine"));
-        Assert.True(ServiceMetrics.MatchesFilter(svc, "All", "10.0.0.50"));
-        Assert.True(ServiceMetrics.MatchesFilter(svc, "StoppedAlerts", null));
-        Assert.False(ServiceMetrics.MatchesFilter(svc, "Sql", null));
-        Assert.False(ServiceMetrics.MatchesFilter(svc, "Running", null));
+        Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Tax Engine"));
+        Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "10.0.0.50"));
+        Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.StoppedAlerts, null));
+        Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.Sql, null));
+        Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.Running, null));
     }
 
     [Fact]

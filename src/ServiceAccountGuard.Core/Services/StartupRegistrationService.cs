@@ -21,8 +21,9 @@ public sealed class StartupRegistrationService
             var existing = key?.GetValue(AppValueName) as string;
             return !string.IsNullOrWhiteSpace(existing);
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnostics.Warn(nameof(StartupRegistrationService), "Could not read HKCU Run registry key", ex);
             return false;
         }
     }

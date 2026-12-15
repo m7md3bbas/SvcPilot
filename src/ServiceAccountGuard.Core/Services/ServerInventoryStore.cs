@@ -28,21 +28,37 @@ public sealed class ServerInventoryStore
             return new List<TargetServer>();
         }
 
-        var json = File.ReadAllText(FilePath);
-        return JsonSerializer.Deserialize<List<TargetServer>>(json, JsonOptions)
-            ?? new List<TargetServer>();
+        try
+        {
+            var json = File.ReadAllText(FilePath);
+            return JsonSerializer.Deserialize<List<TargetServer>>(json, JsonOptions)
+                ?? new List<TargetServer>();
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Error(nameof(ServerInventoryStore), $"Corrupted server inventory at '{FilePath}'; resetting to empty list", ex);
+            TryBackupCorruptFile();
+            return new List<TargetServer>();
+        }
     }
 
     public void Save(IEnumerable<TargetServer> servers)
     {
-        var dir = Path.GetDirectoryName(FilePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         var json = JsonSerializer.Serialize(servers.ToList(), JsonOptions);
-        File.WriteAllText(FilePath, json);
+        AtomicFileWriter.WriteAllText(FilePath, json);
+    }
+
+    private void TryBackupCorruptFile()
+    {
+        try
+        {
+            var backup = $"{FilePath}.{DateTime.Now:yyyyMMdd_HHmmss}.corrupt";
+            File.Move(FilePath, backup, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(ServerInventoryStore), "Failed backing up corrupt servers.json", ex);
+        }
     }
 
     /// <summary>

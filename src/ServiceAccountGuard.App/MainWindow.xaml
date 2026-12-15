@@ -171,6 +171,7 @@
 
                         <!-- Connect As (Remote Identity) Card -->
                         <Button Click="OnConnectAsClick"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Cursor="Hand"
                                 Background="Transparent"
                                 BorderThickness="0"
@@ -323,9 +324,10 @@
                             </Border>
                         </Button>
 
-                        <!-- Contextual Start Stopped Auto Button (only visible if alerts exist) -->
+                        <!-- Contextual Start Stopped Auto Button (with confirmation) -->
                         <Button Style="{StaticResource DangerButtonStyle}"
-                                Command="{Binding StartStoppedAutoCommand}"
+                                Click="OnStartStoppedClick"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}"
                                 ToolTip="Safely start Automatic services that are currently stopped (never touches Manual/Disabled)">
                             <StackPanel Orientation="Horizontal">
@@ -582,10 +584,12 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Content="Dry-Run Preview"
                                     Style="{StaticResource SecondaryButtonStyle}"
+                                    IsEnabled="{Binding IsNotBusy}"
                                     Click="OnDryRunSelectedClick"
                                     Margin="0,0,8,0" />
                             <Button Content="Update Credentials..."
                                     Style="{StaticResource PrimaryButtonStyle}"
+                                    IsEnabled="{Binding IsNotBusy}"
                                     Click="OnBatchUpdateClick" />
                         </StackPanel>
 
@@ -618,11 +622,13 @@
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Content="Connect As..."
                                 Style="{StaticResource SecondaryButtonStyle}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Click="OnConnectAsClick"
                                 Margin="0,0,8,0"
-                                ToolTip="Authenticate remote servers with a domain administrator account (session-only, never saved)" />
+                                ToolTip="Authenticate remote servers with a domain administrator account (optional DPAPI Remember me)" />
                         <Button Content="Import CSV / JSON"
                                 Style="{StaticResource SecondaryButtonStyle}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Click="OnImportServersClick"
                                 Margin="0,0,8,0" />
                         <Button Content="Remove"
@@ -631,6 +637,7 @@
                                 Margin="0,0,8,0" />
                         <Button Content="+ Add Server"
                                 Style="{StaticResource PrimaryButtonStyle}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Click="OnAddServerClick" />
                     </StackPanel>
 
@@ -706,6 +713,10 @@
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Diagnostics Log"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding OpenDiagnosticsLogCommand}"
+                                Margin="0,0,8,0" />
                         <Button Content="Export Scan CSV"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 Command="{Binding ExportScanCsvCommand}"
@@ -853,6 +864,7 @@
                                     <Button DockPanel.Dock="Right"
                                             Content="Connect As..."
                                             Style="{StaticResource SecondaryButtonStyle}"
+                                            IsEnabled="{Binding IsNotBusy}"
                                             Click="OnConnectAsClick" />
                                     <StackPanel Margin="0,0,16,0">
                                         <TextBlock Text="Remote Connection Credentials"
@@ -862,7 +874,7 @@
                                         <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
                                             <Run Text="Active identity: " />
                                             <Run Text="{Binding ConnectAsLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                            <Run Text=" (session-only, never saved to disk)" />
+                                            <Run Text=" (" /><Run Text="{Binding ConnectAsSubtitle, Mode=OneWay}" /><Run Text=")" />
                                         </TextBlock>
                                     </StackPanel>
                                 </DockPanel>

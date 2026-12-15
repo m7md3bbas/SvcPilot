@@ -6,9 +6,13 @@ public partial class ConnectAsDialog : Window
 {
     public string ResultUsername { get; private set; } = string.Empty;
     public char[] ResultPasswordChars { get; private set; } = Array.Empty<char>();
+    public bool RememberMe { get; private set; }
     public bool ClearedToWindowsLogin { get; private set; }
 
-    public ConnectAsDialog(string? suggestedUsername, bool hasActiveCredentials)
+    public ConnectAsDialog(
+        string? suggestedUsername,
+        bool hasActiveCredentials,
+        bool isCurrentlyRemembered = false)
     {
         InitializeComponent();
 
@@ -17,7 +21,10 @@ public partial class ConnectAsDialog : Window
             UsernameBox.Text = suggestedUsername.Trim();
         }
 
-        ClearButton.Visibility = hasActiveCredentials ? Visibility.Visible : Visibility.Collapsed;
+        RememberMeCheck.IsChecked = isCurrentlyRemembered;
+        ClearButton.Visibility = (hasActiveCredentials || isCurrentlyRemembered)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         Loaded += (_, _) =>
         {
@@ -65,6 +72,7 @@ public partial class ConnectAsDialog : Window
 
         ResultUsername = user;
         ResultPasswordChars = pwd.ToCharArray();
+        RememberMe = RememberMeCheck.IsChecked == true;
         PasswordInputBox.Clear();
         DialogResult = true;
     }
