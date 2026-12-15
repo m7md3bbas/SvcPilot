@@ -98,6 +98,10 @@ public sealed class ServiceMetricsTests
 
         Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Tax Engine"));
         Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "10.0.0.50"));
+        Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Agent, TaxSync"));
+        Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Agent, SQL"));
+        Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Tax", serverFilter: "10.0.0.50"));
+        Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.All, "Tax", serverFilter: "10.0.0.99"));
         Assert.True(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.StoppedAlerts, null));
         Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.Sql, null));
         Assert.False(ServiceMetrics.MatchesFilter(svc, ServiceFilterMode.Running, null));

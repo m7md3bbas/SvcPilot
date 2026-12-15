@@ -294,99 +294,152 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- Unified Filter Pills + AD Health Chip + Recovery Action -->
-                <DockPanel Grid.Row="1" Margin="0,0,0,12">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <!-- Search Box -->
-                        <TextBox Width="185"
-                                 Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                 Style="{StaticResource ModernTextBoxStyle}"
-                                 ToolTip="Quick search by service, server, or account"
-                                 Margin="0,0,10,0" />
+                <!-- Unified Filter Pills + Server Dropdown + Search + AD Health Chip -->
+                <Grid Grid.Row="1" Margin="0,0,0,12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                        <!-- Compact AD Health Pill (Click to refresh, Hover for full AD details) -->
-                        <Button Command="{Binding RefreshAdHealthCommand}"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Padding="0"
-                                Cursor="Hand"
-                                ToolTip="{Binding AdHealthTooltip}"
-                                Margin="0,0,8,0">
-                            <Border CornerRadius="6"
-                                    Padding="10,6"
-                                    BorderThickness="1"
-                                    Background="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBg}}"
-                                    BorderBrush="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBorder}}">
-                                <TextBlock Text="{Binding AdHealthChipText}"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="{Binding AdHealthSeverity, Converter={StaticResource SeverityToFg}}" />
-                            </Border>
-                        </Button>
-
-                        <!-- Contextual Start Stopped Auto Button (with confirmation) -->
-                        <Button Style="{StaticResource DangerButtonStyle}"
-                                Click="OnStartStoppedClick"
-                                IsEnabled="{Binding IsNotBusy}"
-                                Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}"
-                                ToolTip="Safely start Automatic services that are currently stopped (never touches Manual/Disabled)">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Start Stopped (" />
-                                <TextBlock Text="{Binding StoppedAutoAlertCount}" />
-                                <TextBlock Text=")" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-
-                    <!-- Segmented Filter Tabs -->
-                    <Border Background="#F3F4F6"
-                            CornerRadius="8"
-                            Padding="3"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <Button Style="{StaticResource FilterPillButtonStyle}"
-                                    Tag="{Binding IsFilterAll}"
-                                    Command="{Binding SetServiceFilterCommand}"
-                                    CommandParameter="All">
-                                <TextBlock>
-                                    <Run Text="All (" /><Run Text="{Binding TotalServicesCount, Mode=OneWay}" /><Run Text=")" />
-                                </TextBlock>
+                    <!-- Row A: Segmented Filter Tabs + AD Health + Start Stopped -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- Compact AD Health Pill -->
+                            <Button Command="{Binding RefreshAdHealthCommand}"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="0"
+                                    Cursor="Hand"
+                                    ToolTip="{Binding AdHealthTooltip}"
+                                    Margin="0,0,8,0">
+                                <Border CornerRadius="6"
+                                        Padding="10,6"
+                                        BorderThickness="1"
+                                        Background="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBg}}"
+                                        BorderBrush="{Binding AdHealthSeverity, Converter={StaticResource SeverityToBorder}}">
+                                    <TextBlock Text="{Binding AdHealthChipText}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{Binding AdHealthSeverity, Converter={StaticResource SeverityToFg}}" />
+                                </Border>
                             </Button>
 
-                            <Button Style="{StaticResource FilterPillButtonStyle}"
-                                    Tag="{Binding IsFilterStopped}"
-                                    Command="{Binding SetServiceFilterCommand}"
-                                    CommandParameter="StoppedAlerts">
+                            <!-- Contextual Start Stopped Auto Button (with confirmation) -->
+                            <Button Style="{StaticResource DangerButtonStyle}"
+                                    Click="OnStartStoppedClick"
+                                    IsEnabled="{Binding IsNotBusy}"
+                                    Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}"
+                                    ToolTip="Safely start Automatic services that are currently stopped (never touches Manual/Disabled)">
                                 <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="7" Height="7" Fill="#DC2626" Margin="0,0,6,0" VerticalAlignment="Center"
-                                             Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}" />
-                                    <TextBlock>
-                                        <Run Text="Stopped (" /><Run Text="{Binding StoppedAutoAlertCount, Mode=OneWay}" /><Run Text=")" />
-                                    </TextBlock>
+                                    <TextBlock Text="Start Stopped (" />
+                                    <TextBlock Text="{Binding StoppedAutoAlertCount}" />
+                                    <TextBlock Text=")" />
                                 </StackPanel>
                             </Button>
-
-                            <Button Style="{StaticResource FilterPillButtonStyle}"
-                                    Tag="{Binding IsFilterSql}"
-                                    Command="{Binding SetServiceFilterCommand}"
-                                    CommandParameter="Sql">
-                                <TextBlock>
-                                    <Run Text="SQL Server (" /><Run Text="{Binding SqlServicesCount, Mode=OneWay}" /><Run Text=")" />
-                                </TextBlock>
-                            </Button>
-
-                            <Button Style="{StaticResource FilterPillButtonStyle}"
-                                    Tag="{Binding IsFilterRunning}"
-                                    Command="{Binding SetServiceFilterCommand}"
-                                    CommandParameter="Running">
-                                <TextBlock>
-                                    <Run Text="Running (" /><Run Text="{Binding RunningCount, Mode=OneWay}" /><Run Text=")" />
-                                </TextBlock>
-                            </Button>
                         </StackPanel>
-                    </Border>
-                </DockPanel>
+
+                        <!-- Segmented Filter Tabs -->
+                        <Border Background="#F3F4F6"
+                                CornerRadius="8"
+                                Padding="3"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{StaticResource FilterPillButtonStyle}"
+                                        Tag="{Binding IsFilterAll}"
+                                        Command="{Binding SetServiceFilterCommand}"
+                                        CommandParameter="All">
+                                    <TextBlock>
+                                        <Run Text="All (" /><Run Text="{Binding TotalServicesCount, Mode=OneWay}" /><Run Text=")" />
+                                    </TextBlock>
+                                </Button>
+
+                                <Button Style="{StaticResource FilterPillButtonStyle}"
+                                        Tag="{Binding IsFilterStopped}"
+                                        Command="{Binding SetServiceFilterCommand}"
+                                        CommandParameter="StoppedAlerts">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse Width="7" Height="7" Fill="#DC2626" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                 Visibility="{Binding HasStoppedAutoAlerts, Converter={StaticResource BoolToVisibility}}" />
+                                        <TextBlock>
+                                            <Run Text="Stopped (" /><Run Text="{Binding StoppedAutoAlertCount, Mode=OneWay}" /><Run Text=")" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Style="{StaticResource FilterPillButtonStyle}"
+                                        Tag="{Binding IsFilterSql}"
+                                        Command="{Binding SetServiceFilterCommand}"
+                                        CommandParameter="Sql">
+                                    <TextBlock>
+                                        <Run Text="SQL Server (" /><Run Text="{Binding SqlServicesCount, Mode=OneWay}" /><Run Text=")" />
+                                    </TextBlock>
+                                </Button>
+
+                                <Button Style="{StaticResource FilterPillButtonStyle}"
+                                        Tag="{Binding IsFilterRunning}"
+                                        Command="{Binding SetServiceFilterCommand}"
+                                        CommandParameter="Running">
+                                    <TextBlock>
+                                        <Run Text="Running (" /><Run Text="{Binding RunningCount, Mode=OneWay}" /><Run Text=")" />
+                                    </TextBlock>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </DockPanel>
+
+                    <!-- Row B: Service Name / Multi-Keyword Filter + Server Dropdown + Live Match Count -->
+                    <DockPanel Grid.Row="1">
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="{Binding FilterStatusText}"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0" />
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- Search box with inline placeholder and clear button -->
+                            <Grid Width="330" Margin="0,0,10,0">
+                                <TextBox x:Name="ServiceSearchBox"
+                                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Padding="10,6,28,6"
+                                         ToolTip="Filter by service name, server label, IP, or account. Use commas for multiple terms (e.g., AX, Agent)." />
+                                <TextBlock Text="Filter by service name, server, or IP (e.g. AX, Agent)..."
+                                           FontSize="12.5"
+                                           Foreground="#9CA3AF"
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="11,0,28,0"
+                                           Visibility="{Binding HasSearchText, Converter={StaticResource BoolToVisibility}, ConverterParameter=Inverse}" />
+                                <Button Content="✕"
+                                        Command="{Binding ClearSearchCommand}"
+                                        Visibility="{Binding HasSearchText, Converter={StaticResource BoolToVisibility}}"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,6,0"
+                                        Padding="4,1"
+                                        FontSize="11"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Foreground="#6B7280"
+                                        Cursor="Hand"
+                                        ToolTip="Clear search filter" />
+                            </Grid>
+
+                            <!-- Server Dropdown Filter -->
+                            <ComboBox Width="210"
+                                      ItemsSource="{Binding ServerFilterOptions}"
+                                      SelectedItem="{Binding SelectedServerFilter}"
+                                      DisplayMemberPath="Label"
+                                      Padding="8,5"
+                                      FontSize="12.5"
+                                      VerticalContentAlignment="Center"
+                                      ToolTip="Filter services by a specific server" />
+                        </StackPanel>
+                    </DockPanel>
+                </Grid>
 
                 <!-- Spacious Full-Width Services Table -->
                 <Grid Grid.Row="2">
@@ -428,7 +481,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Service (Display Name + Service Name stacked) -->
-                            <DataGridTemplateColumn Header="Service" Width="2.1*" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Service" SortMemberPath="DisplayName" Width="2.1*" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel VerticalAlignment="Center">
@@ -448,7 +501,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Server (Friendly Label + IP / Hostname) -->
-                            <DataGridTemplateColumn Header="Server" Width="1.3*" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Server" SortMemberPath="ServerDisplayPrimary" Width="1.3*" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel VerticalAlignment="Center" ToolTip="{Binding ServerName}">
@@ -468,7 +521,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Type Pill (Short, never clipped) -->
-                            <DataGridTemplateColumn Header="Type" Width="104" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Type" SortMemberPath="ShortKindLabel" Width="104" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Border CornerRadius="5"
@@ -486,7 +539,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Account -->
-                            <DataGridTemplateColumn Header="Log On Account" Width="1.4*" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Log On Account" SortMemberPath="AccountName" Width="1.4*" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding AccountName}"
@@ -500,7 +553,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Status + Startup Mode combined cleanly -->
-                            <DataGridTemplateColumn Header="Status" Width="116" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Status" SortMemberPath="State" Width="116" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel VerticalAlignment="Center">
@@ -524,7 +577,7 @@
                             </DataGridTemplateColumn>
 
                             <!-- Notes / Last Action -->
-                            <DataGridTemplateColumn Header="Notes &amp; Last Action" Width="1.8*" IsReadOnly="True">
+                            <DataGridTemplateColumn Header="Notes &amp; Last Action" SortMemberPath="SecondaryNote" Width="1.8*" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding SecondaryNote}"
@@ -842,22 +895,41 @@
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,14">
-                                <Button DockPanel.Dock="Right"
-                                        Content="Restart as Admin"
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Click="OnRestartAsAdminClick"
-                                        Visibility="{Binding IsNotElevated, Converter={StaticResource BoolToVisibility}}" />
-                                <StackPanel>
-                                    <TextBlock Text="Windows Privileges"
+                                <CheckBox DockPanel.Dock="Right"
+                                          Style="{StaticResource FluentToggleStyle}"
+                                          IsChecked="{Binding AlwaysRunAsAdministrator}" />
+                                <StackPanel Margin="0,0,20,0">
+                                    <TextBlock Text="Always run as Administrator on launch"
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
-                                        <Run Text="Current session: " />
-                                        <Run Text="{Binding ElevationLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    </TextBlock>
+                                    <TextBlock Text="Automatically requests Windows UAC elevation on manual launch. Skipped during --startup login scans so Windows Startup keeps working cleanly."
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource TextMutedBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0" />
                                 </StackPanel>
                             </DockPanel>
+
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Restart as Admin"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="OnRestartAsAdminClick"
+                                            Visibility="{Binding IsNotElevated, Converter={StaticResource BoolToVisibility}}" />
+                                    <StackPanel>
+                                        <TextBlock Text="Windows Privileges"
+                                                   FontSize="14"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
+                                            <Run Text="Current session: " />
+                                            <Run Text="{Binding ElevationLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
 
                             <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
                                 <DockPanel>
@@ -900,6 +972,28 @@
                                 </DockPanel>
                             </Border>
                         </StackPanel>
+                    </Border>
+
+                    <!-- About & Updates Card -->
+                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right"
+                                    Content="GitHub Releases"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding OpenGitHubReleasesCommand}"
+                                    VerticalAlignment="Center" />
+                            <StackPanel Margin="0,0,16,0">
+                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}">
+                                    <Run Text="ServiceAccountGuard " />
+                                    <Run Text="{Binding AppVersionLabel, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" />
+                                </TextBlock>
+                                <TextBlock Text="Open-source MIT Windows &amp; SQL Server Service Account Manager — check GitHub Releases for the latest version."
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,3,0,0" />
+                            </StackPanel>
+                        </DockPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>

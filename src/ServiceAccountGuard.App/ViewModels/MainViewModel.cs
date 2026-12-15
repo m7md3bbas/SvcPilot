@@ -38,6 +38,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private string _statusMessage = "Ready.";
     private string _searchText = string.Empty;
     private string _appliedSearchText = string.Empty;
+    private ServerFilterOption? _selectedServerFilter;
     private NavSection _activeNavSection = NavSection.Services;
     private ServiceFilterMode _activeServiceFilter = ServiceFilterMode.All;
     private ServerRowViewModel? _selectedServer;
@@ -97,6 +98,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _settings.RunAtWindowsStartup = _startupService.IsEnabled();
 
         Servers = new ObservableCollection<ServerRowViewModel>();
+        ServerFilterOptions = new ObservableCollection<ServerFilterOption>();
         Services = new BulkObservableCollection<ServiceRowViewModel>();
         ActivityLog = new ObservableCollection<string>();
 
@@ -113,8 +115,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             {
                 _searchDebounceTimer.Stop();
                 _appliedSearchText = _searchText;
-                FilteredServices.Refresh();
-                OnPropertyChanged(nameof(AllVisibleSelected));
+                RefreshFilteredView();
             };
         }
 
@@ -139,6 +140,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         ExportScanCsvCommand = new RelayCommand(ExportScanCsv, () => Services.Count > 0);
         OpenAuditFolderCommand = new RelayCommand(OpenAuditFolder);
         OpenDiagnosticsLogCommand = new RelayCommand(OpenDiagnosticsLog);
+        ClearSearchCommand = new RelayCommand(ClearAllFilters);
+        OpenGitHubReleasesCommand = new RelayCommand(OpenGitHubReleases);
         NavigateCommand = new RelayCommand(param =>
         {
             if (param is NavSection section)
@@ -169,9 +172,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public event EventHandler<string>? StartupAlertRaised;
 
     public ObservableCollection<ServerRowViewModel> Servers { get; }
+    public ObservableCollection<ServerFilterOption> ServerFilterOptions { get; }
     public BulkObservableCollection<ServiceRowViewModel> Services { get; }
     public ICollectionView FilteredServices { get; }
     public ObservableCollection<string> ActivityLog { get; }
+
+    public string AppVersionLabel { get; } =
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0"}";
 
     public bool IsElevated { get; }
     public bool IsNotElevated => !IsElevated;
@@ -198,6 +205,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public RelayCommand ExportScanCsvCommand { get; }
     public RelayCommand OpenAuditFolderCommand { get; }
     public RelayCommand OpenDiagnosticsLogCommand { get; }
+    public RelayCommand ClearSearchCommand { get; }
+    public RelayCommand OpenGitHubReleasesCommand { get; }
     public RelayCommand NavigateCommand { get; }
     public RelayCommand SetServiceFilterCommand { get; }
     public RelayCommand ToggleDemoModeCommand { get; }
@@ -233,11 +242,47 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsFilterStopped));
                 OnPropertyChanged(nameof(IsFilterSql));
                 OnPropertyChanged(nameof(IsFilterRunning));
-                FilteredServices.Refresh();
-                OnPropertyChanged(nameof(AllVisibleSelected));
+                RefreshFilteredView();
             }
         }
     }
+
+    public ServerFilterOption? SelectedServerFilter
+    {
+        get => _selectedServerFilter;
+        set
+        {
+            if (SetProperty(ref _selectedServerFilter, value))
+            {
+                RefreshFilteredView();
+            }
+        }
+    }
+
+    public bool HasSearchText => !string.IsNullOrWhiteSpace(_searchText);
+
+    public int VisibleServicesCount
+    {
+        get
+        {
+            var count = 0;
+            foreach (var _ in FilteredServices)
+            {
+                count++;
+            }
+
+            return count;
+        }
+    }
+
+    public bool IsFiltered =>
+        !string.IsNullOrWhiteSpace(_appliedSearchText) ||
+        _activeServiceFilter != ServiceFilterMode.All ||
+        !string.IsNullOrWhiteSpace(_selectedServerFilter?.Hostname);
+
+    public string FilterStatusText => Services.Count == 0 || !IsFiltered
+        ? string.Empty
+        : $"Showing {VisibleServicesCount} of {Services.Count}";
 
     public bool IsFilterAll => _activeServiceFilter == ServiceFilterMode.All;
     public bool IsFilterStopped => _activeServiceFilter == ServiceFilterMode.StoppedAlerts;
@@ -398,6 +443,25 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
+    public bool AlwaysRunAsAdministrator
+    {
+        get => _settings.AlwaysRunAsAdministrator;
+        set
+        {
+            if (_settings.AlwaysRunAsAdministrator == value)
+            {
+                return;
+            }
+
+            _settings.AlwaysRunAsAdministrator = value;
+            SaveSettings();
+            OnPropertyChanged();
+            LogActivity(value
+                ? "Enabled auto-elevation to Administrator on manual launch."
+                : "Disabled auto-elevation on launch.");
+        }
+    }
+
     public bool IsBusy
     {
         get => _isBusy;
@@ -427,6 +491,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _searchText, value))
             {
+                OnPropertyChanged(nameof(HasSearchText));
                 if (_searchDebounceTimer is not null)
                 {
                     _searchDebounceTimer.Stop();
@@ -435,8 +500,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 else
                 {
                     _appliedSearchText = _searchText;
-                    FilteredServices.Refresh();
-                    OnPropertyChanged(nameof(AllVisibleSelected));
+                    RefreshFilteredView();
                 }
             }
         }
@@ -748,8 +812,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             Services.ReplaceAll(newRows);
+            RebuildServerFilterOptions();
             RecomputeSummaryCounters();
-            FilteredServices.Refresh();
+            RefreshFilteredView();
 
             var adAccountToInspect = !ScanAllCustomDomainAccounts && !string.IsNullOrWhiteSpace(TargetAccount)
                 ? TargetAccount
@@ -1113,6 +1178,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
 
         ApplyServerList(source);
+        RebuildServerFilterOptions();
     }
 
     private void ClearServices()
@@ -1166,7 +1232,78 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private bool FilterServiceRow(object obj) =>
         obj is ServiceRowViewModel row &&
-        ServiceMetrics.MatchesFilter(row.Model, _activeServiceFilter, _appliedSearchText);
+        ServiceMetrics.MatchesFilter(
+            row.Model,
+            _activeServiceFilter,
+            _appliedSearchText,
+            _selectedServerFilter?.Hostname);
+
+    private void RefreshFilteredView()
+    {
+        FilteredServices.Refresh();
+        OnPropertyChanged(nameof(VisibleServicesCount));
+        OnPropertyChanged(nameof(IsFiltered));
+        OnPropertyChanged(nameof(FilterStatusText));
+        OnPropertyChanged(nameof(AllVisibleSelected));
+    }
+
+    private void ClearAllFilters()
+    {
+        _searchDebounceTimer?.Stop();
+        _searchText = string.Empty;
+        _appliedSearchText = string.Empty;
+        OnPropertyChanged(nameof(SearchText));
+        OnPropertyChanged(nameof(HasSearchText));
+        RefreshFilteredView();
+    }
+
+    private void RebuildServerFilterOptions()
+    {
+        var previousHost = _selectedServerFilter?.Hostname ?? string.Empty;
+        ServerFilterOptions.Clear();
+
+        var allOption = new ServerFilterOption(string.Empty, $"All servers ({ServersCount})");
+        ServerFilterOptions.Add(allOption);
+
+        var distinctServers = Services
+            .Select(s => (s.ServerName, s.ServerDisplayPrimary))
+            .DistinctBy(x => x.ServerName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x.ServerDisplayPrimary, StringComparer.OrdinalIgnoreCase);
+
+        ServerFilterOption? restored = null;
+        foreach (var (host, label) in distinctServers)
+        {
+            var display = label.Equals(host, StringComparison.OrdinalIgnoreCase)
+                ? host
+                : $"{label} ({host})";
+            var opt = new ServerFilterOption(host, display);
+            ServerFilterOptions.Add(opt);
+            if (!string.IsNullOrEmpty(previousHost) &&
+                host.Equals(previousHost, StringComparison.OrdinalIgnoreCase))
+            {
+                restored = opt;
+            }
+        }
+
+        _selectedServerFilter = restored ?? allOption;
+        OnPropertyChanged(nameof(SelectedServerFilter));
+    }
+
+    private void OpenGitHubReleases()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "https://github.com/m7md3bbas/ServiceAccountGuard/releases",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Could not open GitHub Releases URL", ex);
+        }
+    }
 
     private void SetSelectionOnVisible(bool selected)
     {
@@ -1349,6 +1486,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(HasNoServices));
         OnPropertyChanged(nameof(AllVisibleSelected));
+        OnPropertyChanged(nameof(VisibleServicesCount));
+        OnPropertyChanged(nameof(IsFiltered));
+        OnPropertyChanged(nameof(FilterStatusText));
         OnPropertyChanged(nameof(ModeSubtitle));
         RaiseAllCommandStates();
     }

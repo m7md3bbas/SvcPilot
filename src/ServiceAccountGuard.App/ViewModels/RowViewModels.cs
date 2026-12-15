@@ -2,6 +2,11 @@ using ServiceAccountGuard.Core.Models;
 
 namespace ServiceAccountGuard.App.ViewModels;
 
+public sealed record ServerFilterOption(string Hostname, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed class ServerRowViewModel : ViewModelBase
 {
     private bool _enabled;

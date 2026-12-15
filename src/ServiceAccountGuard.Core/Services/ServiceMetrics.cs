@@ -71,8 +71,18 @@ public static class ServiceMetrics
         return new ServiceSummary(total, running, sql, stoppedAuto, primaryAccount);
     }
 
-    public static bool MatchesFilter(ServiceItem item, ServiceFilterMode filterMode, string? searchQuery)
+    public static bool MatchesFilter(
+        ServiceItem item,
+        ServiceFilterMode filterMode,
+        string? searchQuery,
+        string? serverFilter = null)
     {
+        if (!string.IsNullOrWhiteSpace(serverFilter) &&
+            !item.ServerName.Equals(serverFilter.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         if (filterMode == ServiceFilterMode.StoppedAlerts && !item.IsStoppedAutoAlert)
         {
             return false;
@@ -93,13 +103,30 @@ public static class ServiceMetrics
             return true;
         }
 
-        var q = searchQuery.Trim();
-        return item.ServerLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.ServerName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.ServiceName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.AccountName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.ShortKindLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || item.State.Contains(q, StringComparison.OrdinalIgnoreCase);
+        // Support comma-separated multi-keyword filtering (e.g., "AX, Agent" matches either)
+        var terms = searchQuery.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (terms.Length == 0)
+        {
+            return true;
+        }
+
+        foreach (var term in terms)
+        {
+            if (MatchesSingleTerm(item, term))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
+
+    private static bool MatchesSingleTerm(ServiceItem item, string q) =>
+        item.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.ServiceName.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.ServerLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.ServerName.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.AccountName.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.ShortKindLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+        || item.State.Contains(q, StringComparison.OrdinalIgnoreCase);
 }

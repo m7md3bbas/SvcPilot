@@ -4,49 +4,75 @@
 
 # ServiceAccountGuard
 
-An open-source, **agentless Windows & SQL Server Service Account Auditor and Batch Credential Manager** built with **.NET 8 (WPF)**.
+[![Build & Test](https://github.com/m7md3bbas/ServiceAccountGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/m7md3bbas/ServiceAccountGuard/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/m7md3bbas/ServiceAccountGuard?color=0067C0)](https://github.com/m7md3bbas/ServiceAccountGuard/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server-0078D4)](https://github.com/m7md3bbas/ServiceAccountGuard/releases)
+[![.NET](https://img.shields.io/badge/.NET-8.0%20LTS-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Designed for Windows System Administrators who manage legacy domain service accounts across multiple servers — giving you one screen to discover where a service account is used, spot stopped `Automatic` services on startup, check Active Directory account health, and safely update credentials in one batch (including **SQL Server WMI compliance**).
+An open-source, **agentless Windows & SQL Server Service Account Manager** built with **.NET 8 (WPF)**.
 
-> **Best Practice Note:** Whenever your environment and applications support it, Microsoft recommends migrating services (including SQL Server) to **Group Managed Service Accounts (gMSA)** so Active Directory rotates passwords automatically. `ServiceAccountGuard` helps you safely manage existing accounts today **and** highlights gMSA migration candidates across your servers.
+Stop RDPing into 10+ servers every time a domain service account password rotates. `ServiceAccountGuard` gives Windows System Administrators **one clean desktop screen** to audit every server, spot stopped `Automatic` services on login, track Active Directory password expiration, and rotate credentials safely across Windows Services and SQL Server — with zero server agents and zero database setup.
+
+> **Best Practice Note:** Whenever your applications and servers support it, Microsoft recommends migrating services (including SQL Server) to **Group Managed Service Accounts (gMSA)** so Active Directory rotates passwords automatically. `ServiceAccountGuard` helps you safely manage existing accounts today **and** highlights gMSA migration candidates across your fleet.
+
+---
+
+## Why ServiceAccountGuard?
+
+| Manual Process (`services.msc` + SQL Config Manager) | With ServiceAccountGuard |
+| :--- | :--- |
+| RDP into every server one by one after a password change | Scan **all servers in parallel** from one workstation |
+| Easy to miss a service and trigger AD account lockouts | **AD pre-validation** + **pre-flight reachability check** before touching AD |
+| Risk accidentally editing SQL Server via `services.msc` | **Strict SQL Server WMI (`SetServiceAccount`)** — never silently falls back to `Win32_Service` |
+| Slow manual updates across 50+ services | **Hybrid batch engine**: up to 4 servers in parallel, strictly sequential per server |
+| No record of what changed or what was stopped before | **Before → After** state tracking + automatic **CSV audit log** |
 
 ---
 
 ## Key Features
 
-- **Agentless Multi-Server Scanning (WMI / CIM):** Discover all Windows Services and SQL Server Services running under a specific domain account (`DOMAIN\user` or `user@domain.local`) — or switch to **Audit All Custom Domain Accounts** mode to inventory every non-built-in service account across your servers.
-- **SQL Server WMI Compliance:** Automatically detects installed SQL Server WMI namespaces (`root\Microsoft\SqlServer\ComputerManagementXX`) and updates SQL Server services via `SqlService.SetServiceAccount` (matching SQL Server Configuration Manager) rather than generic `Win32_Service.Change`, preserving SQL encryption keys and ACLs.
-- **Active Directory Account Health & Pre-Validation:**
-  - Displays live AD status: **Password Expiration countdown**, **Locked Out** state, **Bad Logon Count**, and **Enabled** flag.
-  - **Pre-validates the new password against Active Directory** before touching any service, preventing typos from causing domain-wide account lockouts.
-- **Connect As Remote Credentials with Opt-In Windows DPAPI Remember Me (v1.2–v1.4):**
-  - Run from your standard workstation and authenticate remote WMI, SQL Server WMI, and Active Directory connections as a domain/server administrator account — without RDPing into servers.
-  - Defaults to in-memory session-only; optionally check **"Remember me on this PC"** to store encrypted per-user credentials via **Windows DPAPI (`DataProtectionScope.CurrentUser`)** (automatically refreshed after 1-step AD rotations and deleted immediately via **Use Windows Login**).
-- **1-Step Active Directory Password Rotation + Multi-Server Propagation (v1.1):**
-  - Optionally check **"Also change Active Directory password first"** inside the batch dialog to rotate the AD account password (using Old + New password — **no Domain Admin rights required** when `User may change password = Yes`) and immediately update every selected service across all servers in one run.
-  - **Pre-Flight Reachability Guard:** Validates the current password and verifies every selected server is reachable via WMI **before** changing Active Directory, preventing partial rotations.
-  - **Session-Aware Remote WMI Auth:** Automatically supplies the fresh password to remote WMI connections when rotating the account currently running the app.
-- **One-Batch Credential Updates with Safety Guardrails:**
-  - Checkbox selection across servers (with quick filters for **Stopped Auto Alerts** and **SQL Services**).
-  - **Dry-Run Preview Mode** to review every planned action before making changes.
-  - **Canary Mode** to apply to the first server only before rolling out to all servers.
-  - Optional **Dependency-Aware Restart** (cleanly stops and restarts dependent services such as SQL Server Agent).
-  - **Before → After** state tracking and automatic **CSV Audit Log** export.
-- **Startup Service Health Monitor (`--startup`):**
-  - Optional per-user Windows Startup registration (`HKCU\...\Run`) that scans on login and immediately alerts you if any `Automatic` service is currently `Stopped`.
-  - Safe one-click **"Start Stopped Auto Services"** action that skips `Manual`/`Disabled` services and blocks starting if the AD account is locked out.
-- **Built-in Demo / Simulation Mode:** Explore every workflow safely using sample `CONTOSO` lab servers without touching real infrastructure.
+- **Agentless Multi-Server Scanning (WMI / CIM):** Scan Windows Services and SQL Server Services across your fleet in parallel for a single account (`DOMAIN\user` or `user@domain.local`) or audit **all custom domain accounts**. Displays your friendly **Server Label** alongside the full IP/hostname.
+- **Fast Filtering & Sorting (Built for 50–1,000+ Services):** Smooth pixel-virtualized `DataGrid`, comma-separated multi-keyword service name filtering (e.g., `AX, Agent`), **Server filter dropdown**, live `Showing X of Y` count, and **click-to-sort** columns.
+- **Strict SQL Server WMI Compliance:** Auto-detects `root\Microsoft\SqlServer\ComputerManagementXX` and updates SQL services via `SqlService.SetServiceAccount`. If SQL WMI is unavailable, updates are **blocked for safety** rather than corrupting SQL keys via generic `Win32_Service.Change`.
+- **Connect As Remote Credentials (with Opt-In DPAPI Remember Me):** Run directly from your standard workstation and authenticate remote WMI, SQL WMI, and AD lookups as a server admin. Defaults to session-only RAM; optionally encrypt per-user with **Windows DPAPI (`DataProtectionScope.CurrentUser`)** and delete anytime via **Use Windows Login**.
+- **1-Step AD Password Rotation + Multi-Server Propagation:** Optionally check **"Also change Active Directory password first"** (uses Old + New password — **no Domain Admin login required** when `User may change password = Yes`), verifies all selected servers are online first, changes AD, and immediately propagates to all selected services across servers.
+- **Active Directory Health Pill:** Automatically displays the account name and exact password expiration date (`AD (svc_app): 40d left (2027-01-24)`), cached with a 2-minute TTL and updated live when clicking any service row.
+- **Startup Service Health Monitor (`--startup`):** Optional Windows login scan alerting on stopped `Automatic` services, plus an opt-in **"Always run as Administrator on launch"** toggle that safely skips UAC during `--startup`.
+- **Built-in Demo / Simulation Mode:** Explore every workflow safely with sample `CONTOSO` servers without touching real infrastructure.
 
 ---
 
 ## Security Guarantees
 
-See [SECURITY.md](SECURITY.md) for the full security policy. In summary:
+See [SECURITY.md](SECURITY.md) for the complete security policy:
 
-- **Zero password persistence:** Passwords are never saved to disk, config files, registry, or CSV audit logs.
-- **In-memory zeroing:** Password buffers (`char[]`) are cleared immediately (`Array.Clear`) after each batch run.
-- **Local inventory kept out of Git:** Your real server list (`servers.json`), settings (`settings.json`), and audit logs are stored under `%LocalAppData%\ServiceAccountGuard` and excluded via `.gitignore`.
-- **Zero telemetry:** All network traffic stays strictly within your local Windows domain.
+- **Zero plaintext password persistence:** Batch passwords are never saved; optional **Remember me** uses per-user **Windows DPAPI** (`%LocalAppData%\ServiceAccountGuard\connectas.dpapi`).
+- **In-memory zeroing:** Owned `char[]` and decrypted `byte[]` buffers are cleared (`Array.Clear`) immediately in `finally` / `Dispose()` blocks.
+- **Local operational files kept out of Git:** Server lists (`servers.json`), settings, DPAPI files, diagnostics logs, and CSV audit logs live in `%LocalAppData%\ServiceAccountGuard` and are excluded via `.gitignore`.
+- **Zero telemetry:** No outbound internet connections; all traffic stays strictly inside your local Windows domain.
+
+---
+
+## Quick Start
+
+### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
+1. Download `ServiceAccountGuard-v1.5.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/ServiceAccountGuard/releases/latest).
+2. Verify the download hash against `SHA256SUMS.txt`.
+3. Extract and run `ServiceAccountGuard.exe` (no installation needed).
+
+### Option B — Build & Test From Source
+Requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows:
+```powershell
+dotnet build ServiceAccountGuard.sln -c Release
+dotnet test ServiceAccountGuard.sln -c Release
+dotnet run --project src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj
+```
+
+### Live Mode & Demo Mode
+- **Live Mode (Default):** Open **Servers** → add servers (or **Import CSV / JSON** with Replace or Merge/Deduplicate — see [servers.example.json](servers.example.json)). If running from a workstation whose Windows user isn't a server admin, click **Connect As...**. Then click **Scan** on **Services**.
+- **Demo Mode (Optional):** Click the bottom-left **Live Mode** card (or toggle in **Settings**) anytime to practice safely with simulated `CONTOSO` servers.
+- Always run **Dry-Run Preview** first, and use **Canary Mode** when testing live rotations on a single server first.
 
 ---
 
@@ -55,76 +81,26 @@ See [SECURITY.md](SECURITY.md) for the full security policy. In summary:
 ```text
 ServiceAccountGuard/
 ├── src/
-│   ├── ServiceAccountGuard.Core/   # Reusable .NET 8 Windows class library
-│   │   ├── Models/                 # TargetServer, ServiceItem, AccountHealthInfo, BatchUpdateModels
-│   │   └── Services/               # WmiServiceScanner, WmiServiceUpdater, ActiveDirectoryService,
-│   │                               # BatchOrchestrator, DemoBackendProvider, AuditLogger, Stores
-│   └── ServiceAccountGuard.App/    # .NET 8 WPF Desktop UI (MVVM)
+│   ├── ServiceAccountGuard.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
+│   └── ServiceAccountGuard.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── ServiceAccountGuard.Tests/  # xUnit tests for matching, AD abort safety, dry-run, canary, CSV
+│   └── ServiceAccountGuard.Tests/  # 53+ xUnit tests (matching, concurrency, DPAPI, SQL safety, dedup)
+├── assets/icon-256.png             # App icon
 ├── servers.example.json            # Sample server inventory template
-├── SECURITY.md                     # Credential handling guarantees
+├── CHANGELOG.md                    # Release history
+├── SECURITY.md                     # Credential handling & security policy
+├── CONTRIBUTING.md                 # Contribution & PR guide
 └── LICENSE                         # MIT License
 ```
 
 ---
 
-## Prerequisites
-
-- **OS:** Windows 10 / Windows 11 / Windows Server 2016+
-- **SDK (to build from source):** [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- **Permissions (Live Mode):**
-  - Run as a domain account with **Local Administrator** and **Remote WMI/RPC** rights on target servers (TCP 135 + dynamic RPC ports).
-  - Read access to Active Directory (standard domain user is sufficient for health checks & `ValidateCredentials`).
-
----
-
-## Quick Start
-
-### Option A — Download Pre-Built Release (No .NET Install Required)
-1. Download `ServiceAccountGuard-v1.0.0-win-x64.zip` (or the standalone `.exe`) from the **GitHub Releases** page.
-2. Verify the download hash against `SHA256SUMS.txt`.
-3. Run `ServiceAccountGuard.exe` (click **Restart as Admin** in the top bar for live remote WMI & service updates).
-
-### Option B — Build & Run From Source
-```powershell
-dotnet build ServiceAccountGuard.sln -c Release
-dotnet test ServiceAccountGuard.sln -c Release
-dotnet run --project src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj
-```
-
-### Live Mode & Demo Mode
-- **Live Mode (Default):** Connects directly to your Windows/SQL servers and Active Directory. Add your target servers in the **Server Inventory** sidebar (or click **Import** with a `.json`, `.csv`, or `.txt` list — see `servers.example.json`), enter your target account (or check **Audit all custom domain accounts**), and click **Scan Servers**.
-- **Demo Mode (Optional):** Check **Demo Mode (Simulated)** in the top-right header anytime to explore workflows safely with simulated `CONTOSO` servers without touching real infrastructure.
-- Always run **Dry-Run Preview** first, then consider **Canary Mode** (first server only) for production rollouts.
-
-### Publish a Portable Single-File `.exe` Locally
-```powershell
-dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
-  -c Release `
-  -r win-x64 `
-  --self-contained true `
-  -p:PublishSingleFile=true `
-  -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true `
-  -p:DebugType=none `
-  -p:DebugSymbols=false `
-  -o publish/win-x64
-```
-
-### Automated GitHub Releases
-Pushing a semantic version tag (`v1.0.0`, `v1.1.0`, etc.) triggers `.github/workflows/release.yml`, which automatically runs all tests, compiles the self-contained single-file `ServiceAccountGuard.exe`, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
-
----
-
 ## Roadmap
 
-- **v1.0:** Windows Services + SQL Server WMI scanner & batch updater, AD health & pre-validation, Dry-Run, Canary mode, Demo Mode, Startup auto-scan alerts, CSV audit logs.
-- **v1.1:** Windows 11 Fluent UI redesign, custom multi-resolution app icon, **1-Step AD Password Change + Multi-Server Service Rotation** with pre-flight reachability guard and fresh-credential remote WMI auth.
-- **v1.2:** Built-in **Connect As (Remote Credentials)** for remote WMI, SQL Server WMI, WMI dependent-service discovery, and cross-domain Active Directory lookups.
-- **v1.3:** Smooth pixel virtualization & frozen-brush rendering, `O(1)` lookup indexing & debounced search, Dashboard **Server Label + IP** display, smart AD expiry pill, and Replace/Merge server import with IP↔hostname alias deduplication.
-- **v1.4 (Current):** Opt-in Windows DPAPI **"Remember me"** for Connect As, strict SQL WMI safety guard (never falls back to `Win32_Service`), dependency-aware remote WMI restarts, hybrid batch execution (parallel across up to 4 servers, strictly sequential per server with fault isolation), atomic file writes, corrupt `servers.json` recovery, bounded WMI query timeouts, rotating diagnostics log, and clean ViewModel DI.
-- **v1.5:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, CLI runner.
+See [CHANGELOG.md](CHANGELOG.md) for full release history.
+
+- **v1.5 (Current):** Multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, Settings About card, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
+- **v1.6 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`ServiceAccountGuard.Cli`).
 
 ---
 

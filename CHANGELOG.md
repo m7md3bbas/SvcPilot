@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to **ServiceAccountGuard** are documented in this file.
+
+## [1.5.0] - 2026-12-15
+### Added
+- **Multi-keyword service name filtering** (comma-separated terms such as `AX, Agent`), inline search placeholder, one-click clear (`✕`), and live `Showing X of Y` match counter.
+- **Server filter dropdown** on the Services dashboard (`All servers` or any individual scanned server).
+- **Click-to-sort column headers** (`Service`, `Server`, `Type`, `Log On Account`, `Status`, `Notes`).
+- **Opt-in "Always run as Administrator on launch"** toggle in Settings (with `--no-elevate` loop protection and automatic bypass during `--startup` login scans).
+- **About & Releases card** in Settings with direct link to GitHub Releases.
+
+## [1.4.1] - 2026-12-15
+### Changed
+- Upgraded `BatchOrchestrator` to a **hybrid execution engine**: parallel across up to **4 servers simultaneously**, strictly **sequential inside each server** to preserve dependency order and prevent SCM lock conflicts, with per-server fault isolation and parallel pre-flight reachability checks.
+
+## [1.4.0] - 2026-12-15
+### Added
+- **Opt-in "Remember me on this PC"** for **Connect As** remote credentials, encrypted per Windows user via **Windows DPAPI** (`ProtectedData`, `DataProtectionScope.CurrentUser`) and cleared immediately via **Use Windows Login**.
+- **Strict SQL Server WMI safety guard** (`SqlServiceNameClassifier`): blocks falling back to generic `Win32_Service.Change` if SQL Server WMI is unavailable.
+- **Dependency-aware remote WMI restarts** (`RestartViaAuthenticatedWmi`) with `StopService`/`StartService` return-code validation.
+- **Rotating diagnostics logger** (`AppDiagnostics`) accessible from Activity & Logs, atomic file writes (`AtomicFileWriter`), and corrupted `servers.json` backup recovery.
+- `WmiConnectionFactory` with 25-second `EnumerationOptions` query timeouts and local NIC LAN IP detection.
+- Confirmation prompt before `Start Stopped` and `IsBusy` guards on modal action buttons.
+
+## [1.3.1] - 2026-12-15
+### Added
+- **Replace All vs. Merge & Update Existing** prompt on server import with DNS-assisted **IP ↔ hostname alias deduplication** (`ServerInventoryMerger`).
+
+## [1.3.0] - 2026-12-15
+### Added
+- Smooth pixel-level WPF `DataGrid` virtualization, row container recycling, static frozen brushes, `BulkObservableCollection<T>`, `O(1)` lookup indices, incremental selection counters, 150ms debounced search, and bounded parallel server scanning (`SemaphoreSlim`).
+- **Dashboard Server Label + full IPv4 display** and smart Active Directory expiration pill with 2-minute TTL caching.
+
+## [1.2.0] - 2026-12-15
+### Added
+- Built-in **Connect As (Remote Credentials)** supporting remote WMI, SQL Server WMI, WMI `Win32_DependentService` lookup, remote starts/restarts, and cross-domain Active Directory queries from a standard workstation.
+
+## [1.1.0] - 2026-12-14
+### Added
+- **1-Step Active Directory Password Change + Multi-Server Service Rotation** (using Old + New password — no Domain Admin required when `User may change password = Yes`) with pre-flight server reachability guard and automatic fresh-credential remote WMI auth.
+
+## [1.0.2] - 2026-12-14
+### Fixed
+- Auto-sized `AddServerDialog` and `BatchUpdateDialog` (`SizeToContent="Height"`) so buttons never clip on high-DPI displays.
+
+## [1.0.1] - 2026-12-14
+### Changed
+- Redesigned UI to a calm Windows 11 Fluent desktop layout with navigation rail and added a custom multi-resolution Fluent shield app icon.
+
+## [1.0.0] - 2026-12-14
+### Added
+- Initial public release: agentless Windows & SQL Server WMI service account scanner, AD health & credential pre-validation, Dry-Run, Canary mode, CSV audit logs, Demo Mode, and automated GitHub Releases.
