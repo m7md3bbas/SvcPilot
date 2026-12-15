@@ -1,5 +1,5 @@
-<p align="left">
-  <img src="assets/icon-512.png" alt="SvcPilot Icon" width="72" />
+<p align="center">
+  <img src="assets/social-preview.jpg" alt="SvcPilot — Agentless Windows & SQL Server Service Account Manager" width="100%" />
 </p>
 
 # SvcPilot
@@ -11,9 +11,11 @@
 [![.NET](https://img.shields.io/badge/.NET-8.0%20LTS-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-An open-source, **agentless Windows & SQL Server Service Account Manager** built with **.NET 8 (WPF)**.
+An open-source, **100% offline, agentless Windows & SQL Server Service Account Manager** built with **.NET 8 (WPF)**.
 
-Stop RDPing into 10+ servers every time a domain service account password rotates. `SvcPilot` gives Windows System Administrators **one clean desktop screen** to audit every server, spot stopped `Automatic` services on login, track Active Directory password expiration, and rotate credentials safely across Windows Services and SQL Server — with zero server agents and zero database setup.
+Stop RDPing into 10+ servers every time a domain service account password rotates. `SvcPilot` gives Windows System Administrators **one clean desktop screen** to audit every server, spot stopped `Automatic` services on login, track Active Directory password expiration, and rotate credentials safely across Windows Services and SQL Server — with zero server agents, zero database setup, and zero outbound internet connections.
+
+> ⭐ **If SvcPilot saved you from RDPing into 10 servers, leave a star** — it helps other SysAdmins discover it. Questions or ideas? Start a thread in [**GitHub Discussions**](https://github.com/m7md3bbas/SvcPilot/discussions).
 
 > **Best Practice Note:** Whenever your applications and servers support it, Microsoft recommends migrating services (including SQL Server) to **Group Managed Service Accounts (gMSA)** so Active Directory rotates passwords automatically. `SvcPilot` helps you safely manage existing accounts today **and** highlights gMSA migration candidates across your fleet.
 
@@ -41,6 +43,7 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 - **1-Step AD Password Rotation + Multi-Server Propagation:** Optionally check **"Also change Active Directory password first"** (uses Old + New password — **no Domain Admin login required** when `User may change password = Yes`), verifies all selected servers are online first, changes AD, and immediately propagates to all selected services across servers.
 - **Team Distributed Locking (No File Share Required):** Always-on local workstation mutex plus optional multi-admin locking via **Server WMI Leases** (`HKLM\SOFTWARE\SvcPilot\Locks` over WMI/RPC + `Connect As`, with an optional Coordinator Server for AD-account-wide locking) or a **Windows SMB Shared Folder** (`FileMode.CreateNew`), complete with TTL auto-expiry, background heartbeat renewal, Dry-Run lock warnings, and an **Active Team Locks / Force Unlock** panel in Settings.
 - **Active Directory Health Pill:** Automatically displays the account name and exact password expiration date (`AD (svc_app): 40d left (2027-01-24)`), cached with a 2-minute TTL and updated live when clicking any service row.
+- **Single-Instance App Mode:** Launching `SvcPilot.exe` again in the same Windows user session restores and focuses your open window instead of spawning duplicates, while supporting multi-admin RDP sessions and clean elevation handovers.
 - **Startup Service Health Monitor (`--startup`):** Optional Windows login scan alerting on stopped `Automatic` services, plus an opt-in **"Always run as Administrator on launch"** toggle that safely skips UAC during `--startup`.
 - **Built-in Demo / Simulation Mode:** Explore every workflow safely with sample `CONTOSO` servers without touching real infrastructure.
 
@@ -87,8 +90,10 @@ SvcPilot/
 │   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
 │   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── SvcPilot.Tests/  # 64+ xUnit tests (matching, concurrency, team locks, DPAPI, SQL safety, dedup)
-├── assets/icon-512.png             # App icon
+│   └── SvcPilot.Tests/  # 67 xUnit tests (matching, concurrency, team locks, single-instance, DPAPI, SQL safety)
+├── assets/
+│   ├── icon-512.png                # App icon
+│   └── social-preview.jpg          # GitHub Social Preview banner (1280x640)
 ├── servers.example.json            # Sample server inventory template
 ├── CHANGELOG.md                    # Release history
 ├── SECURITY.md                     # Credential handling & security policy
@@ -102,7 +107,7 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v1.6 (Current):** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock).
+- **v1.6 (Current):** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock), Single-Instance App Mode, and GNU GPLv3 relicensing.
 - **v1.5:** Studio-grade HD SvcPilot branding, multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
 - **v1.7 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
 
