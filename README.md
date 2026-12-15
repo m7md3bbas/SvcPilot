@@ -1,4 +1,4 @@
-<p align="left">
+<p align="center">
   <img src="assets/icon-512.png" alt="SvcPilot Icon" width="72" />
 </p>
 
