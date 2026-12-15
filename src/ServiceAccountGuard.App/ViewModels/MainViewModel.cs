@@ -17,6 +17,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private readonly SettingsStore _settingsStore = new();
     private readonly ServerInventoryStore _inventoryStore = new();
+    private readonly ServerInventoryMerger _serverMerger = new();
     private readonly StartupRegistrationService _startupService = new();
     private readonly RemoteCredentialSession _remoteSession = new();
 
@@ -834,50 +835,86 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public void AddServer(TargetServer server)
+    public async Task AddServerAsync(TargetServer server)
     {
         if (string.IsNullOrWhiteSpace(server.Hostname))
         {
             return;
         }
 
-        server.Hostname = server.Hostname.Trim();
-        if (!_serverHostIndex.Add(server.Hostname))
+        IsBusy = true;
+        try
         {
-            StatusMessage = $"Server '{server.Hostname}' is already in the list.";
-            return;
-        }
+            var existingSnapshot = Servers.Select(s => s.Model).ToList();
+            var mergeResult = await Task.Run(() =>
+                _serverMerger.ApplyImport(existingSnapshot, [server], ServerImportMode.MergeAndUpdate));
 
-        var row = new ServerRowViewModel(server);
-        row.PropertyChanged += OnServerRowPropertyChanged;
-        Servers.Add(row);
-        SaveServersIfLiveMode();
-        NotifyServerCounters();
-        LogActivity($"Added server: {server.EffectiveLabel}");
+            ApplyServerList(mergeResult.ResultingServers);
+            SaveServersIfLiveMode();
+
+            StatusMessage = mergeResult.UpdatedCount > 0
+                ? $"Updated existing server entry: {server.EffectiveLabel}" +
+                  (mergeResult.DuplicateAliasesCollapsed > 0 ? " (merged IP/hostname alias)." : ".")
+                : $"Added server: {server.EffectiveLabel}";
+            LogActivity(StatusMessage);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
-    public int ImportServersFromFile(string filePath)
+    public async Task<ServerMergeResult> ImportServersFromFileAsync(string filePath, ServerImportMode mode)
     {
-        var imported = ServerInventoryStore.ImportFromFile(filePath);
-        var added = 0;
-        foreach (var server in imported)
+        IsBusy = true;
+        try
         {
-            if (!_serverHostIndex.Add(server.Hostname))
+            var imported = await Task.Run(() => ServerInventoryStore.ImportFromFile(filePath));
+            var existingSnapshot = Servers.Select(s => s.Model).ToList();
+            var mergeResult = await Task.Run(() =>
+                _serverMerger.ApplyImport(existingSnapshot, imported, mode));
+
+            ApplyServerList(mergeResult.ResultingServers);
+            SaveServersIfLiveMode();
+
+            StatusMessage = mode == ServerImportMode.ReplaceAll
+                ? $"Replaced server list with {mergeResult.ResultingServers.Count} unique server(s) from {Path.GetFileName(filePath)}."
+                : $"Imported from {Path.GetFileName(filePath)}: {mergeResult.AddedCount} added, {mergeResult.UpdatedCount} replaced/updated" +
+                  (mergeResult.DuplicateAliasesCollapsed > 0 ? $" ({mergeResult.DuplicateAliasesCollapsed} IP/hostname duplicate(s) collapsed)." : ".");
+
+            LogActivity(StatusMessage);
+            return mergeResult;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void ApplyServerList(IEnumerable<TargetServer> newServers)
+    {
+        foreach (var existing in Servers)
+        {
+            existing.PropertyChanged -= OnServerRowPropertyChanged;
+        }
+
+        Servers.Clear();
+        _serverHostIndex.Clear();
+
+        foreach (var srv in newServers)
+        {
+            if (!_serverHostIndex.Add(srv.Hostname.Trim()))
             {
                 continue;
             }
 
-            var row = new ServerRowViewModel(server);
+            var row = new ServerRowViewModel(srv);
             row.PropertyChanged += OnServerRowPropertyChanged;
             Servers.Add(row);
-            added++;
         }
 
-        SaveServersIfLiveMode();
+        SelectedServer = null;
         NotifyServerCounters();
-        StatusMessage = $"Imported {added} new server(s) from {Path.GetFileName(filePath)}.";
-        LogActivity(StatusMessage);
-        return added;
     }
 
     private void RemoveSelectedServer()

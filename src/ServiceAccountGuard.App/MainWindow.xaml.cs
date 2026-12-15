@@ -4,6 +4,7 @@ using System.Windows;
 using Microsoft.Win32;
 using ServiceAccountGuard.App.ViewModels;
 using ServiceAccountGuard.App.Views;
+using ServiceAccountGuard.Core.Services;
 
 namespace ServiceAccountGuard.App;
 
@@ -111,16 +112,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnAddServerClick(object sender, RoutedEventArgs e)
+    private async void OnAddServerClick(object sender, RoutedEventArgs e)
     {
         var dialog = new AddServerDialog { Owner = this };
         if (dialog.ShowDialog() == true && dialog.CreatedServer is not null)
         {
-            _viewModel.AddServer(dialog.CreatedServer);
+            await _viewModel.AddServerAsync(dialog.CreatedServer);
         }
     }
 
-    private void OnImportServersClick(object sender, RoutedEventArgs e)
+    private async void OnImportServersClick(object sender, RoutedEventArgs e)
     {
         var ofd = new OpenFileDialog
         {
@@ -133,12 +134,42 @@ public partial class MainWindow : Window
             return;
         }
 
+        var mode = ServerImportMode.ReplaceAll;
+        if (_viewModel.ServersCount > 0)
+        {
+            var choice = MessageBox.Show(
+                this,
+                "How would you like to import this server list?\n\n" +
+                "• Yes — Replace entire existing server list (clean list, zero leftovers)\n" +
+                "• No — Merge & update existing entries (replaces duplicates including IP/hostname matches)\n" +
+                "• Cancel — Abort import",
+                "Import Server Inventory",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question);
+
+            if (choice == MessageBoxResult.Cancel)
+            {
+                return;
+            }
+
+            mode = choice == MessageBoxResult.Yes
+                ? ServerImportMode.ReplaceAll
+                : ServerImportMode.MergeAndUpdate;
+        }
+
         try
         {
-            var added = _viewModel.ImportServersFromFile(ofd.FileName);
+            var result = await _viewModel.ImportServersFromFileAsync(ofd.FileName, mode);
+            var summary = mode == ServerImportMode.ReplaceAll
+                ? $"Replaced server list with {result.ResultingServers.Count} unique server(s)."
+                : $"Merge complete:\n• Added: {result.AddedCount}\n• Updated/Replaced: {result.UpdatedCount}" +
+                  (result.DuplicateAliasesCollapsed > 0
+                      ? $"\n• IP/Hostname duplicates collapsed: {result.DuplicateAliasesCollapsed}"
+                      : string.Empty);
+
             MessageBox.Show(
                 this,
-                $"Imported {added} new server(s).",
+                summary,
                 "Server Import",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);

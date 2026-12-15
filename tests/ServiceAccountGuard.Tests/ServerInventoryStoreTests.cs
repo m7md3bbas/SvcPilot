@@ -62,4 +62,63 @@ public sealed class ServerInventoryStoreTests
             }
         }
     }
+
+    [Fact]
+    public void Merger_MergeAndUpdate_CollapsesIpAndHostnameAliasAndReplacesLabel()
+    {
+        // Simulated DNS resolver mapping APP-SRV-01 <-> 10.0.0.25
+        var merger = new ServerInventoryMerger(host => host.ToUpperInvariant() switch
+        {
+            "APP-SRV-01" => ["10.0.0.25"],
+            "10.0.0.25" => ["APP-SRV-01"],
+            _ => Array.Empty<string>()
+        });
+
+        var existing = new List<TargetServer>
+        {
+            new() { Hostname = "10.0.0.25", DisplayName = "Old Label", EnvironmentTag = "Staging", Enabled = true },
+            new() { Hostname = "10.0.0.10", DisplayName = "SQL Node", EnvironmentTag = "Production", Enabled = true }
+        };
+
+        var incoming = new List<TargetServer>
+        {
+            new() { Hostname = "APP-SRV-01", DisplayName = "Primary App", EnvironmentTag = "Production", Enabled = true },
+            new() { Hostname = "10.0.0.10", DisplayName = "SQL Primary Updated", EnvironmentTag = "Production", Enabled = true },
+            new() { Hostname = "10.0.0.50", DisplayName = "Tax Server", EnvironmentTag = "Production", Enabled = true }
+        };
+
+        var result = merger.ApplyImport(existing, incoming, ServerImportMode.MergeAndUpdate);
+
+        Assert.Equal(3, result.ResultingServers.Count);
+        Assert.Equal(1, result.AddedCount);
+        Assert.Equal(2, result.UpdatedCount);
+        Assert.Equal(1, result.DuplicateAliasesCollapsed);
+        Assert.Equal("Primary App", result.ResultingServers[0].DisplayName);
+        Assert.Equal("SQL Primary Updated", result.ResultingServers[1].DisplayName);
+        Assert.Equal("Tax Server", result.ResultingServers[2].DisplayName);
+    }
+
+    [Fact]
+    public void Merger_ReplaceAll_ReplacesEntireListAndDeduplicatesIncoming()
+    {
+        var merger = new ServerInventoryMerger(_ => Array.Empty<string>());
+        var existing = new List<TargetServer>
+        {
+            new() { Hostname = "OLD-SRV-01", DisplayName = "Old Server", EnvironmentTag = "Production" }
+        };
+
+        var incoming = new List<TargetServer>
+        {
+            new() { Hostname = "10.0.0.1", DisplayName = "Node A", EnvironmentTag = "Production" },
+            new() { Hostname = "10.0.0.1", DisplayName = "Node A Renamed", EnvironmentTag = "Staging" },
+            new() { Hostname = "10.0.0.2", DisplayName = "Node B", EnvironmentTag = "Production" }
+        };
+
+        var result = merger.ApplyImport(existing, incoming, ServerImportMode.ReplaceAll);
+
+        Assert.Equal(2, result.ResultingServers.Count);
+        Assert.Equal("Node A Renamed", result.ResultingServers[0].DisplayName);
+        Assert.Equal("Staging", result.ResultingServers[0].EnvironmentTag);
+        Assert.DoesNotContain(result.ResultingServers, s => s.Hostname == "OLD-SRV-01");
+    }
 }
