@@ -39,6 +39,8 @@ public sealed class DemoBackendProvider :
 
     public async Task<(bool Reachable, string Message)> CheckServerReachableAsync(
         string serverName,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(50, cancellationToken);
@@ -79,6 +81,8 @@ public sealed class DemoBackendProvider :
         TargetServer server,
         string? targetAccount,
         bool scanAllCustomDomainAccounts,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(120, cancellationToken);
@@ -109,6 +113,8 @@ public sealed class DemoBackendProvider :
 
     public async Task<AccountHealthInfo> GetAccountHealthAsync(
         string accountName,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(80, cancellationToken);
@@ -166,6 +172,8 @@ public sealed class DemoBackendProvider :
     public async Task<(bool IsValid, string Message)> ValidateCredentialsAsync(
         string accountName,
         ReadOnlyMemory<char> password,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(100, cancellationToken);
@@ -190,6 +198,8 @@ public sealed class DemoBackendProvider :
         string accountName,
         ReadOnlyMemory<char> currentPassword,
         ReadOnlyMemory<char> newPassword,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(120, cancellationToken);
@@ -288,6 +298,8 @@ public sealed class DemoBackendProvider :
 
     public async Task<(bool Success, string AfterState, string Message)> StartServiceAsync(
         ServiceItem service,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         await Task.Delay(150, cancellationToken);

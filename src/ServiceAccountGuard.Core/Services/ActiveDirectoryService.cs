@@ -10,29 +10,41 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 {
     public Task<AccountHealthInfo> GetAccountHealthAsync(
         string accountName,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
-        return Task.Run(() => GetAccountHealthCore(accountName), cancellationToken);
+        var authPwd = directoryAuthPassword.IsEmpty ? null : new string(directoryAuthPassword.Span);
+        return Task.Run(() => GetAccountHealthCore(accountName, directoryAuthAccount, authPwd), cancellationToken);
     }
 
     public Task<(bool IsValid, string Message)> ValidateCredentialsAsync(
         string accountName,
         ReadOnlyMemory<char> password,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
-        return Task.Run(() => ValidateCredentialsCore(accountName, password), cancellationToken);
+        var authPwd = directoryAuthPassword.IsEmpty ? null : new string(directoryAuthPassword.Span);
+        return Task.Run(() => ValidateCredentialsCore(accountName, password, directoryAuthAccount, authPwd), cancellationToken);
     }
 
     public Task<(bool Success, string Message)> ChangePasswordAsync(
         string accountName,
         ReadOnlyMemory<char> currentPassword,
         ReadOnlyMemory<char> newPassword,
+        string? directoryAuthAccount = null,
+        ReadOnlyMemory<char> directoryAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
-        return Task.Run(() => ChangePasswordCore(accountName, currentPassword, newPassword), cancellationToken);
+        var authPwd = directoryAuthPassword.IsEmpty ? null : new string(directoryAuthPassword.Span);
+        return Task.Run(() => ChangePasswordCore(accountName, currentPassword, newPassword, directoryAuthAccount, authPwd), cancellationToken);
     }
 
-    private static AccountHealthInfo GetAccountHealthCore(string accountName)
+    private static AccountHealthInfo GetAccountHealthCore(
+        string accountName,
+        string? directoryAuthAccount,
+        string? directoryAuthPassword)
     {
         var info = new AccountHealthInfo
         {
@@ -62,7 +74,7 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 
         try
         {
-            using var context = CreateDomainContext(domain);
+            using var context = CreateDomainContext(domain, directoryAuthAccount, directoryAuthPassword);
             using var user = FindUserPrincipal(context, accountName, username);
 
             if (user is null)
@@ -120,7 +132,9 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 
     private static (bool IsValid, string Message) ValidateCredentialsCore(
         string accountName,
-        ReadOnlyMemory<char> password)
+        ReadOnlyMemory<char> password,
+        string? directoryAuthAccount,
+        string? directoryAuthPassword)
     {
         if (string.IsNullOrWhiteSpace(accountName))
         {
@@ -141,7 +155,7 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 
         try
         {
-            using var context = CreateDomainContext(domain);
+            using var context = CreateDomainContext(domain, directoryAuthAccount, directoryAuthPassword);
             using var user = FindUserPrincipal(context, accountName, username);
 
             if (user is null)
@@ -178,7 +192,9 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
     private static (bool Success, string Message) ChangePasswordCore(
         string accountName,
         ReadOnlyMemory<char> currentPassword,
-        ReadOnlyMemory<char> newPassword)
+        ReadOnlyMemory<char> newPassword,
+        string? directoryAuthAccount,
+        string? directoryAuthPassword)
     {
         if (string.IsNullOrWhiteSpace(accountName))
         {
@@ -204,7 +220,7 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
 
         try
         {
-            using var context = CreateDomainContext(domain);
+            using var context = CreateDomainContext(domain, directoryAuthAccount, directoryAuthPassword);
             using var user = FindUserPrincipal(context, accountName, username);
 
             if (user is null)
@@ -240,11 +256,25 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
         }
     }
 
-    private static PrincipalContext CreateDomainContext(string domain)
+    private static PrincipalContext CreateDomainContext(
+        string domain,
+        string? directoryAuthAccount = null,
+        string? directoryAuthPassword = null)
     {
-        return string.IsNullOrWhiteSpace(domain)
+        var effectiveDomain = string.IsNullOrWhiteSpace(domain) && !string.IsNullOrWhiteSpace(directoryAuthAccount)
+            ? AccountMatcher.ParseAccount(directoryAuthAccount).Domain
+            : domain;
+
+        if (!string.IsNullOrWhiteSpace(directoryAuthAccount) && !string.IsNullOrEmpty(directoryAuthPassword))
+        {
+            return string.IsNullOrWhiteSpace(effectiveDomain)
+                ? new PrincipalContext(ContextType.Domain, null, null, ContextOptions.Negotiate, directoryAuthAccount, directoryAuthPassword)
+                : new PrincipalContext(ContextType.Domain, effectiveDomain, null, ContextOptions.Negotiate, directoryAuthAccount, directoryAuthPassword);
+        }
+
+        return string.IsNullOrWhiteSpace(effectiveDomain)
             ? new PrincipalContext(ContextType.Domain)
-            : new PrincipalContext(ContextType.Domain, domain);
+            : new PrincipalContext(ContextType.Domain, effectiveDomain);
     }
 
     private static UserPrincipal? FindUserPrincipal(

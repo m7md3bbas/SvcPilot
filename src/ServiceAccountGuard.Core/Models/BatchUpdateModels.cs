@@ -27,6 +27,12 @@ public sealed class BatchUpdateRequest : IDisposable
     /// </summary>
     public char[] CurrentPasswordChars { get; init; } = Array.Empty<char>();
 
+    /// <summary>
+    /// Optional explicit remote admin credentials ("Connect As") used for remote WMI & AD calls.
+    /// Does NOT own/clear this reference — the session owner clears it on Clear()/exit.
+    /// </summary>
+    public RemoteCredentialSession? RemoteSession { get; init; }
+
     public bool ChangeAdPasswordFirst { get; init; }
     public bool ValidateWithAdFirst { get; init; } = true;
     public bool DryRun { get; init; }

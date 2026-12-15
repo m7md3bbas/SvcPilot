@@ -9,11 +9,12 @@ using ServiceAccountGuard.Core.Services;
 
 namespace ServiceAccountGuard.App.ViewModels;
 
-public sealed class MainViewModel : ViewModelBase
+public sealed class MainViewModel : ViewModelBase, IDisposable
 {
     private readonly SettingsStore _settingsStore = new();
     private readonly ServerInventoryStore _inventoryStore = new();
     private readonly StartupRegistrationService _startupService = new();
+    private readonly RemoteCredentialSession _remoteSession = new();
 
     private readonly DemoBackendProvider _demoBackend = new();
     private readonly WmiServiceScanner _liveScanner = new();
@@ -88,6 +89,37 @@ public sealed class MainViewModel : ViewModelBase
     public bool IsElevated { get; }
     public bool IsNotElevated => !IsElevated;
     public string ElevationLabel => IsElevated ? "Administrator" : "Standard User";
+
+    public RemoteCredentialSession RemoteSession => _remoteSession;
+    public bool HasRemoteCredentials => _remoteSession.HasCredentials;
+    public string ConnectAsLabel => _remoteSession.HasCredentials ? _remoteSession.Username : "Windows Login";
+    public string ConnectAsSubtitle => _remoteSession.HasCredentials
+        ? "Session-only remote auth"
+        : "Click to Connect As...";
+
+    public void SetRemoteCredentials(string username, char[] passwordChars)
+    {
+        _remoteSession.Set(username, passwordChars);
+        NotifyRemoteCredentialProperties();
+        LogActivity($"Remote connection credentials set to '{_remoteSession.Username}' (in-memory session only).");
+        _ = ScanAllAsync();
+    }
+
+    public void ClearRemoteCredentials()
+    {
+        _remoteSession.Clear();
+        NotifyRemoteCredentialProperties();
+        LogActivity("Cleared remote connection credentials; reverted to current Windows login.");
+    }
+
+    public void Dispose() => _remoteSession.Dispose();
+
+    private void NotifyRemoteCredentialProperties()
+    {
+        OnPropertyChanged(nameof(HasRemoteCredentials));
+        OnPropertyChanged(nameof(ConnectAsLabel));
+        OnPropertyChanged(nameof(ConnectAsSubtitle));
+    }
 
     public AsyncRelayCommand ScanCommand { get; }
     public AsyncRelayCommand RefreshAdHealthCommand { get; }
@@ -503,6 +535,9 @@ public sealed class MainViewModel : ViewModelBase
             }
 
             var scanner = GetScanner();
+            var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
+            var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
+
             var tasks = enabledServers.Select(async srvRow =>
             {
                 srvRow.ScanStatus = "Scanning...";
@@ -510,7 +545,9 @@ public sealed class MainViewModel : ViewModelBase
                 var result = await scanner.ScanServerAsync(
                     srvRow.Model,
                     TargetAccount,
-                    ScanAllCustomDomainAccounts);
+                    ScanAllCustomDomainAccounts,
+                    remoteUser,
+                    remotePwd);
                 return (srvRow, result);
             }).ToList();
 
@@ -626,8 +663,12 @@ public sealed class MainViewModel : ViewModelBase
                 var rotatedAcct = report.Outcomes.FirstOrDefault()?.AccountUsed;
                 if (!string.IsNullOrWhiteSpace(rotatedAcct))
                 {
-                    AdHealth = await GetAdService().GetAccountHealthAsync(rotatedAcct);
+                    var dirUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
+                    var dirPwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
+                    AdHealth = await GetAdService().GetAccountHealthAsync(rotatedAcct, dirUser, dirPwd);
                 }
+
+                NotifyRemoteCredentialProperties();
             }
 
             UpdateSummaryCounters();
@@ -669,13 +710,15 @@ public sealed class MainViewModel : ViewModelBase
         try
         {
             var updater = GetUpdater();
+            var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
+            var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
             var started = 0;
             var failed = 0;
 
             foreach (var row in stoppedAutos)
             {
                 StatusMessage = $"Starting {row.DisplayName} on {row.ServerName}...";
-                var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model);
+                var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model, remoteUser, remotePwd);
                 row.State = afterState;
                 row.LastActionSuccess = ok;
                 row.LastActionResult = msg;
@@ -771,7 +814,9 @@ public sealed class MainViewModel : ViewModelBase
             return;
         }
 
-        var health = await GetAdService().GetAccountHealthAsync(TargetAccount);
+        var dirUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
+        var dirPwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
+        var health = await GetAdService().GetAccountHealthAsync(TargetAccount, dirUser, dirPwd);
         AdHealth = health;
         LogActivity($"[AD HEALTH] {health.StatusMessage}");
     }

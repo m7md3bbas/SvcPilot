@@ -248,6 +248,53 @@ public sealed class BatchOrchestratorTests
     }
 
     [Fact]
+    public void RemoteCredentialSession_ClearAndDispose_ZerosPasswordBuffer()
+    {
+        var buffer = "RemoteAdminP@ss99".ToCharArray();
+        var session = new RemoteCredentialSession();
+        session.Set(@"CONTOSO\admin_user", buffer);
+
+        Assert.True(session.HasCredentials);
+        Assert.Equal(@"CONTOSO\admin_user", session.Username);
+
+        session.Dispose();
+
+        Assert.False(session.HasCredentials);
+        Assert.Equal(string.Empty, session.Username);
+        Assert.All(buffer, ch => Assert.Equal('\0', ch));
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_RefreshesMatchingRemoteSessionPassword()
+    {
+        var demo = new DemoBackendProvider();
+        var scan = await demo.ScanServerAsync(
+            DemoBackendProvider.CreateDemoServers()[0],
+            @"CONTOSO\svc_bi_prod",
+            false);
+
+        using var session = new RemoteCredentialSession();
+        session.Set(@"CONTOSO\svc_bi_prod", "OldValidP@ss!".ToCharArray());
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = scan.Services,
+            CurrentPasswordChars = "OldValidP@ss!".ToCharArray(),
+            PasswordChars = "RotatedNewP@ss2026!".ToCharArray(),
+            RemoteSession = session,
+            ChangeAdPasswordFirst = true,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.True(report.AdPasswordChangeSucceeded);
+        Assert.Equal(scan.Services.Count, report.SucceededCount);
+        Assert.Equal("RotatedNewP@ss2026!", new string(session.Password.Span));
+    }
+
+    [Fact]
     public async Task AuditLogger_ExportBatchReportCsv_NeverContainsPasswordAndGuardsCsvFormula()
     {
         var demo = new DemoBackendProvider();

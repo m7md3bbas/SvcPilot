@@ -13,14 +13,25 @@ public sealed class WmiServiceScanner : IServiceScanner
     private static readonly Regex SqlNamespaceRegex =
         new(@"^ComputerManagement(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex WmiServiceNameRegex =
+        new(@"Name=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public Task<ServerScanResult> ScanServerAsync(
         TargetServer server,
         string? targetAccount,
         bool scanAllCustomDomainAccounts,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(
-            () => ScanServerCore(server, targetAccount, scanAllCustomDomainAccounts, cancellationToken),
+            () => ScanServerCore(
+                server,
+                targetAccount,
+                scanAllCustomDomainAccounts,
+                remoteAuthAccount,
+                remoteAuthPassword,
+                cancellationToken),
             cancellationToken);
     }
 
@@ -28,6 +39,8 @@ public sealed class WmiServiceScanner : IServiceScanner
         TargetServer server,
         string? targetAccount,
         bool scanAllCustomDomainAccounts,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
         CancellationToken cancellationToken)
     {
         var sw = Stopwatch.StartNew();
@@ -37,16 +50,19 @@ public sealed class WmiServiceScanner : IServiceScanner
             ScannedAt = DateTime.Now
         };
 
+        var remotePwdText = remoteAuthPassword.IsEmpty ? null : new string(remoteAuthPassword.Span);
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var host = server.Hostname.Trim();
-            var sqlServices = DiscoverSqlServices(host);
-            var dependentMap = DiscoverDependentServices(host);
+            var sqlServices = DiscoverSqlServices(host, remoteAuthAccount, remotePwdText);
 
-            var cimScope = CreateScope(host, @"root\cimv2");
+            var cimScope = CreateScope(host, @"root\cimv2", remoteAuthAccount, remotePwdText);
             cimScope.Connect();
+
+            var dependentMap = DiscoverDependentServices(host, cimScope, remoteAuthAccount, remotePwdText);
 
             using var searcher = new ManagementObjectSearcher(
                 cimScope,
@@ -101,7 +117,7 @@ public sealed class WmiServiceScanner : IServiceScanner
         catch (UnauthorizedAccessException)
         {
             result.Reachable = false;
-            result.ErrorMessage = "Access Denied. Run as an administrator with WMI permissions on the target server.";
+            result.ErrorMessage = "Access Denied. Use 'Connect As' with a server administrator account or run as Administrator.";
         }
         catch (Exception ex)
         {
@@ -130,13 +146,16 @@ public sealed class WmiServiceScanner : IServiceScanner
         return AccountMatcher.Matches(startName, targetAccount);
     }
 
-    private static Dictionary<string, SqlServiceMetadata> DiscoverSqlServices(string host)
+    private static Dictionary<string, SqlServiceMetadata> DiscoverSqlServices(
+        string host,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
         var map = new Dictionary<string, SqlServiceMetadata>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
-            var sqlRootScope = CreateScope(host, @"root\Microsoft\SqlServer");
+            var sqlRootScope = CreateScope(host, @"root\Microsoft\SqlServer", remoteAuthAccount, remoteAuthPassword);
             sqlRootScope.Connect();
 
             var namespaces = new List<(int Version, string Name)>();
@@ -162,7 +181,7 @@ public sealed class WmiServiceScanner : IServiceScanner
                 var fullNamespace = $@"root\Microsoft\SqlServer\{nsName}";
                 try
                 {
-                    var cmScope = CreateScope(host, fullNamespace);
+                    var cmScope = CreateScope(host, fullNamespace, remoteAuthAccount, remoteAuthPassword);
                     cmScope.Connect();
 
                     using var sqlSearcher = new ManagementObjectSearcher(
@@ -201,9 +220,61 @@ public sealed class WmiServiceScanner : IServiceScanner
         return map;
     }
 
-    private static Dictionary<string, List<string>> DiscoverDependentServices(string host)
+    private static Dictionary<string, List<string>> DiscoverDependentServices(
+        string host,
+        ManagementScope connectedCimScope,
+        string? remoteAuthAccount,
+        string? remoteAuthPassword)
     {
         var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        // When explicit remote credentials are used, query Win32_DependentService over WMI
+        // so dependency detection works even when the local workstation user is not an admin on the server.
+        if (!IsLocalHost(host) &&
+            !string.IsNullOrWhiteSpace(remoteAuthAccount) &&
+            !string.IsNullOrEmpty(remoteAuthPassword))
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(
+                    connectedCimScope,
+                    new ObjectQuery("SELECT Antecedent, Dependent FROM Win32_DependentService"));
+                using var results = searcher.Get();
+                foreach (ManagementObject rel in results)
+                {
+                    using (rel)
+                    {
+                        var parentPath = rel["Antecedent"]?.ToString() ?? string.Empty;
+                        var childPath = rel["Dependent"]?.ToString() ?? string.Empty;
+                        var parentMatch = WmiServiceNameRegex.Match(parentPath);
+                        var childMatch = WmiServiceNameRegex.Match(childPath);
+                        if (!parentMatch.Success || !childMatch.Success)
+                        {
+                            continue;
+                        }
+
+                        var parentName = parentMatch.Groups[1].Value;
+                        var childName = childMatch.Groups[1].Value;
+                        if (!map.TryGetValue(parentName, out var list))
+                        {
+                            list = new List<string>();
+                            map[parentName] = list;
+                        }
+
+                        if (!list.Contains(childName, StringComparer.OrdinalIgnoreCase))
+                        {
+                            list.Add(childName);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Graceful fallback if Win32_DependentService is unavailable
+            }
+
+            return map;
+        }
 
         try
         {
@@ -318,7 +389,7 @@ public sealed class WmiServiceScanner : IServiceScanner
 
         if (ex.Message.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
         {
-            return "Access Denied — ensure your current account has Local Admin & Remote WMI rights on this server.";
+            return "Access Denied — use 'Connect As' with a server administrator account or ensure your user has Local Admin rights.";
         }
 
         return ex.Message;

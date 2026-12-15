@@ -169,6 +169,48 @@
                             </Border>
                         </Button>
 
+                        <!-- Connect As (Remote Identity) Card -->
+                        <Button Click="OnConnectAsClick"
+                                Cursor="Hand"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="0"
+                                Margin="0,8,0,0"
+                                ToolTip="Set optional session-only administrator credentials for connecting to remote servers &amp; Active Directory">
+                            <Border Background="White"
+                                    BorderBrush="{StaticResource BorderBrushLight}"
+                                    BorderThickness="1"
+                                    CornerRadius="7"
+                                    Padding="10,8">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="#9CA3AF" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasRemoteCredentials}" Value="True">
+                                                            <Setter Property="Fill" Value="#0067C0" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="{Binding ConnectAsLabel}"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding ConnectAsSubtitle}"
+                                               FontSize="11"
+                                               Foreground="{StaticResource TextMutedBrush}"
+                                               Margin="15,2,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </Button>
+
                         <!-- Elevation Status -->
                         <DockPanel Margin="4,10,4,0">
                             <Button DockPanel.Dock="Right"
@@ -572,6 +614,11 @@
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Connect As..."
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnConnectAsClick"
+                                Margin="0,0,8,0"
+                                ToolTip="Authenticate remote servers with a domain administrator account (session-only, never saved)" />
                         <Button Content="Import CSV / JSON"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 Click="OnImportServersClick"
@@ -795,6 +842,26 @@
                                     </TextBlock>
                                 </StackPanel>
                             </DockPanel>
+
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Connect As..."
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="OnConnectAsClick" />
+                                    <StackPanel Margin="0,0,16,0">
+                                        <TextBlock Text="Remote Connection Credentials"
+                                                   FontSize="14"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
+                                            <Run Text="Active identity: " />
+                                            <Run Text="{Binding ConnectAsLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                            <Run Text=" (session-only, never saved to disk)" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
 
                             <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
                                 <DockPanel>

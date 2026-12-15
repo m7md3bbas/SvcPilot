@@ -4,8 +4,8 @@
 
 `ServiceAccountGuard` is designed for Windows System Administrators managing privileged domain service accounts. Security and transparency are core design principles:
 
-1. **Zero Password Persistence:** Passwords entered for batch updates are never written to disk, configuration files, Windows Registry, event logs, or CSV audit exports.
-2. **In-Memory Clearing:** Both current (old) and new password buffers (`char[]`) are zeroed (`Array.Clear`) immediately in a `finally` / `Dispose()` block once a batch operation finishes or aborts.
+1. **Zero Password Persistence:** Passwords entered for batch updates or optional session-only **Connect As** remote credentials are never written to disk, configuration files, Windows Registry, event logs, or CSV audit exports.
+2. **In-Memory Clearing:** Current (old), new, and optional **Connect As** password buffers (`char[]`) are zeroed (`Array.Clear`) immediately in `finally` / `Dispose()` blocks once a batch finishes, when the user clears **Connect As**, or when the app exits.
 3. **Pre-Flight Safety Guards:** Before changing an Active Directory password in 1-step rotation mode, the app verifies the current password against AD and checks WMI reachability for every selected server so an offline server aborts the run before AD is touched. In standard batch mode, it validates the new password against AD (`PrincipalContext.ValidateCredentials`) to prevent typos from causing lockouts.
 4. **No Silent Retry Loops:** Startup monitoring detects stopped `Automatic` services and alerts the administrator rather than blindly retrying service starts in a loop (which could trigger Active Directory bad-password lockouts).
 5. **SQL Server WMI Compliance:** SQL Server services are updated through Microsoft's SQL Server Configuration Management WMI provider (`root\Microsoft\SqlServer\ComputerManagementXX` -> `SqlService.SetServiceAccount`), not generic `sc.exe` / `Win32_Service.Change`, preserving SQL encryption keys and ACLs.

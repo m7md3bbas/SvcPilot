@@ -8,6 +8,7 @@ public partial class BatchUpdateDialog : Window
 {
     private readonly IReadOnlyList<ServiceItem> _selectedServices;
     private readonly bool _isDemoMode;
+    private readonly RemoteCredentialSession? _remoteSession;
     private readonly int _serverCount;
 
     public BatchUpdateRequest? BuiltRequest { get; private set; }
@@ -15,11 +16,13 @@ public partial class BatchUpdateDialog : Window
     public BatchUpdateDialog(
         IReadOnlyList<ServiceItem> selectedServices,
         bool isDemoMode,
-        bool defaultDryRun = false)
+        bool defaultDryRun = false,
+        RemoteCredentialSession? remoteSession = null)
     {
         InitializeComponent();
         _selectedServices = selectedServices;
         _isDemoMode = isDemoMode;
+        _remoteSession = remoteSession;
 
         _serverCount = selectedServices
             .Select(s => s.ServerName)
@@ -240,6 +243,7 @@ public partial class BatchUpdateDialog : Window
             TargetAccountOverride = accountOverride,
             CurrentPasswordChars = currentPasswordChars,
             PasswordChars = passwordChars,
+            RemoteSession = _remoteSession,
             ChangeAdPasswordFirst = changeAd,
             ValidateWithAdFirst = ValidateAdCheck.IsChecked == true,
             DryRun = isDryRun,

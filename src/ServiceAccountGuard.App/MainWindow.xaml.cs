@@ -38,6 +38,7 @@ public partial class MainWindow : Window
         };
 
         Loaded += OnWindowLoaded;
+        Closed += (_, _) => _viewModel.Dispose();
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -81,6 +82,32 @@ public partial class MainWindow : Window
                 "Restart as Administrator",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+        }
+    }
+
+    private void OnConnectAsClick(object sender, RoutedEventArgs e)
+    {
+        var suggested = _viewModel.HasRemoteCredentials
+            ? _viewModel.RemoteSession.Username
+            : _viewModel.TargetAccount;
+
+        var dialog = new ConnectAsDialog(suggested, _viewModel.HasRemoteCredentials)
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        if (dialog.ClearedToWindowsLogin)
+        {
+            _viewModel.ClearRemoteCredentials();
+        }
+        else if (!string.IsNullOrWhiteSpace(dialog.ResultUsername) && dialog.ResultPasswordChars.Length > 0)
+        {
+            _viewModel.SetRemoteCredentials(dialog.ResultUsername, dialog.ResultPasswordChars);
         }
     }
 
@@ -151,7 +178,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var dialog = new BatchUpdateDialog(selected, _viewModel.IsDemoMode, defaultDryRun)
+        var dialog = new BatchUpdateDialog(selected, _viewModel.IsDemoMode, defaultDryRun, _viewModel.RemoteSession)
         {
             Owner = this
         };

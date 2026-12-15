@@ -89,11 +89,16 @@ public sealed class BatchOrchestrator
             else
             {
                 // Stage 1: Validate current (old) password against AD before touching anything
+                var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
+                var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
+
                 report.AdValidationPerformed = true;
                 progress?.Report($"[Stage 1/4] Validating current (old) password against Active Directory for '{rotatedAccount}'...");
                 var (oldValid, oldMsg) = await _adService.ValidateCredentialsAsync(
                     rotatedAccount,
                     request.CurrentPasswordChars,
+                    dirAuthUser,
+                    dirAuthPwd,
                     cancellationToken);
 
                 if (!oldValid)
@@ -118,7 +123,11 @@ public sealed class BatchOrchestrator
                 foreach (var srv in distinctServers)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var (reachable, reachMsg) = await _updater.CheckServerReachableAsync(srv, cancellationToken);
+                    var (reachable, reachMsg) = await _updater.CheckServerReachableAsync(
+                        srv,
+                        dirAuthUser,
+                        dirAuthPwd,
+                        cancellationToken);
                     if (!reachable)
                     {
                         unreachableMessages.Add(reachMsg);
@@ -146,6 +155,8 @@ public sealed class BatchOrchestrator
                     rotatedAccount,
                     request.CurrentPasswordChars,
                     request.PasswordChars,
+                    dirAuthUser,
+                    dirAuthPwd,
                     cancellationToken);
 
                 report.AdPasswordChangeSucceeded = changed;
@@ -159,6 +170,14 @@ public sealed class BatchOrchestrator
                     return report;
                 }
 
+                // If the active "Connect As" session uses the account we just rotated, refresh its in-memory
+                // password immediately so Stage 4 and subsequent scans keep authenticating cleanly.
+                if (request.RemoteSession?.HasCredentials == true &&
+                    AccountMatcher.Matches(request.RemoteSession.Username, rotatedAccount))
+                {
+                    request.RemoteSession.UpdatePassword(request.PasswordChars);
+                }
+
                 progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s)...");
             }
         }
@@ -168,6 +187,9 @@ public sealed class BatchOrchestrator
             report.AdValidationPerformed = true;
             var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
 
+            var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
+            var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
+
             foreach (var account in distinctAccounts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -175,6 +197,8 @@ public sealed class BatchOrchestrator
                 var (isValid, message) = await _adService.ValidateCredentialsAsync(
                     account,
                     request.PasswordChars,
+                    dirAuthUser,
+                    dirAuthPwd,
                     cancellationToken);
 
                 if (!isValid)
@@ -237,17 +261,38 @@ public sealed class BatchOrchestrator
                 continue;
             }
 
-            // If we are updating the same account we're logged in as, pass the fresh password to
-            // remote WMI connections so cached stale tickets don't cause remote Access Denied errors.
-            var useFreshRemoteAuth = AccountMatcher.Matches(request.InitiatedBy, accountToUse);
+            // Determine remote WMI authentication credentials:
+            // 1. If "Connect As" is active, use it (refreshing to new password if it matches the updated account).
+            // 2. Otherwise, if rotating the current Windows session user, use the fresh new password.
+            string? effectiveRemoteUser = null;
+            ReadOnlyMemory<char> effectiveRemotePwd = ReadOnlyMemory<char>.Empty;
+
+            if (request.RemoteSession?.HasCredentials == true)
+            {
+                if (AccountMatcher.Matches(request.RemoteSession.Username, accountToUse))
+                {
+                    effectiveRemoteUser = accountToUse;
+                    effectiveRemotePwd = request.PasswordChars;
+                }
+                else
+                {
+                    effectiveRemoteUser = request.RemoteSession.Username;
+                    effectiveRemotePwd = request.RemoteSession.Password;
+                }
+            }
+            else if (AccountMatcher.Matches(request.InitiatedBy, accountToUse))
+            {
+                effectiveRemoteUser = accountToUse;
+                effectiveRemotePwd = request.PasswordChars;
+            }
 
             var (success, afterState, msg) = await _updater.UpdateServiceCredentialsAsync(
                 svc,
                 accountToUse,
                 request.PasswordChars,
                 request.RestartAffectedServices,
-                remoteAuthAccount: useFreshRemoteAuth ? accountToUse : null,
-                remoteAuthPassword: useFreshRemoteAuth ? request.PasswordChars : ReadOnlyMemory<char>.Empty,
+                remoteAuthAccount: effectiveRemoteUser,
+                remoteAuthPassword: effectiveRemotePwd,
                 cancellationToken: cancellationToken);
 
             report.Outcomes.Add(new ServiceUpdateOutcome
