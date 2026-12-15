@@ -89,12 +89,13 @@ public sealed class DemoBackendProvider :
 
         lock (_sync)
         {
+            var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
             var matched = _simulatedServices
                 .Where(s => s.ServerName.Equals(server.Hostname, StringComparison.OrdinalIgnoreCase))
                 .Where(s => scanAllCustomDomainAccounts
                     ? AccountMatcher.IsCustomDomainAccount(s.AccountName)
                     : AccountMatcher.Matches(s.AccountName, targetAccount))
-                .Select(CloneService)
+                .Select(s => CloneService(s, serverLabel))
                 .OrderByDescending(s => s.IsStoppedAutoAlert)
                 .ThenByDescending(s => s.Kind == ServiceKind.SqlServerService)
                 .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -489,9 +490,10 @@ public sealed class DemoBackendProvider :
         }
     };
 
-    private static ServiceItem CloneService(ServiceItem s) => new()
+    private static ServiceItem CloneService(ServiceItem s, string serverLabel) => new()
     {
         ServerName = s.ServerName,
+        ServerLabel = string.IsNullOrWhiteSpace(serverLabel) ? s.ServerLabel : serverLabel,
         ServiceName = s.ServiceName,
         DisplayName = s.DisplayName,
         AccountName = s.AccountName,

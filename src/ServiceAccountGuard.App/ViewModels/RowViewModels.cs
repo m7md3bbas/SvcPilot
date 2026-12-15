@@ -75,6 +75,12 @@ public sealed class ServiceRowViewModel : ViewModelBase
     }
 
     public string ServerName => Model.ServerName;
+    public string ServerLabel => Model.ServerLabel;
+    public string ServerDisplayPrimary => Model.EffectiveServerTitle;
+    public bool HasDistinctServerLabel =>
+        !string.IsNullOrWhiteSpace(Model.ServerLabel) &&
+        !Model.ServerLabel.Equals(Model.ServerName, StringComparison.OrdinalIgnoreCase);
+
     public string ServiceName => Model.ServiceName;
     public string DisplayName => Model.DisplayName;
     public string AccountName => Model.AccountName;
@@ -88,15 +94,6 @@ public sealed class ServiceRowViewModel : ViewModelBase
     public string UpdateStrategyLabel => Model.UpdateStrategyLabel;
     public bool IsAutomatic => Model.IsAutomatic;
     public bool IsGmsaAccount => Model.IsGmsaAccount;
-
-    public string ShortServerName
-    {
-        get
-        {
-            var dot = ServerName.IndexOf('.');
-            return dot > 0 ? ServerName[..dot] : ServerName;
-        }
-    }
 
     public string SecondaryNote => !string.IsNullOrWhiteSpace(LastActionResult)
         ? LastActionResult

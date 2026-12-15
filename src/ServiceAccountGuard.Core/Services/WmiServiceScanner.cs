@@ -69,41 +69,46 @@ public sealed class WmiServiceScanner : IServiceScanner
                 new ObjectQuery("SELECT Name, DisplayName, StartName, State, StartMode FROM Win32_Service"));
 
             using var results = searcher.Get();
+            var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
             foreach (ManagementObject mo in results)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var serviceName = mo["Name"]?.ToString() ?? string.Empty;
-                var displayName = mo["DisplayName"]?.ToString() ?? serviceName;
-                var startName = mo["StartName"]?.ToString() ?? string.Empty;
-                var state = mo["State"]?.ToString() ?? "Unknown";
-                var startMode = NormalizeStartMode(mo["StartMode"]?.ToString());
-
-                if (!ShouldInclude(startName, targetAccount, scanAllCustomDomainAccounts))
+                using (mo)
                 {
-                    continue;
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var serviceName = mo["Name"]?.ToString() ?? string.Empty;
+                    var displayName = mo["DisplayName"]?.ToString() ?? serviceName;
+                    var startName = mo["StartName"]?.ToString() ?? string.Empty;
+                    var state = mo["State"]?.ToString() ?? "Unknown";
+                    var startMode = NormalizeStartMode(mo["StartMode"]?.ToString());
+
+                    if (!ShouldInclude(startName, targetAccount, scanAllCustomDomainAccounts))
+                    {
+                        continue;
+                    }
+
+                    var isSql = sqlServices.TryGetValue(serviceName, out var sqlInfo);
+                    var item = new ServiceItem
+                    {
+                        ServerName = host,
+                        ServerLabel = serverLabel,
+                        ServiceName = serviceName,
+                        DisplayName = displayName,
+                        AccountName = startName,
+                        State = state,
+                        StartMode = startMode,
+                        Kind = isSql ? ServiceKind.SqlServerService : ServiceKind.WindowsService,
+                        SqlWmiNamespace = isSql ? sqlInfo!.WmiNamespace : null,
+                        SqlServiceTypeName = isSql ? sqlInfo!.ServiceTypeName : null,
+                        DependentServices = dependentMap.TryGetValue(serviceName, out var deps)
+                            ? deps
+                            : new List<string>(),
+                        IsGmsaAccount = AccountMatcher.IsGmsaAccount(startName)
+                    };
+
+                    item.GmsaMigrationHint = AccountMatcher.GetGmsaMigrationHint(item);
+                    result.Services.Add(item);
                 }
-
-                var isSql = sqlServices.TryGetValue(serviceName, out var sqlInfo);
-                var item = new ServiceItem
-                {
-                    ServerName = host,
-                    ServiceName = serviceName,
-                    DisplayName = displayName,
-                    AccountName = startName,
-                    State = state,
-                    StartMode = startMode,
-                    Kind = isSql ? ServiceKind.SqlServerService : ServiceKind.WindowsService,
-                    SqlWmiNamespace = isSql ? sqlInfo!.WmiNamespace : null,
-                    SqlServiceTypeName = isSql ? sqlInfo!.ServiceTypeName : null,
-                    DependentServices = dependentMap.TryGetValue(serviceName, out var deps)
-                        ? deps
-                        : new List<string>(),
-                    IsGmsaAccount = AccountMatcher.IsGmsaAccount(startName)
-                };
-
-                item.GmsaMigrationHint = AccountMatcher.GetGmsaMigrationHint(item);
-                result.Services.Add(item);
             }
 
             result.Services = result.Services
@@ -166,11 +171,14 @@ public sealed class WmiServiceScanner : IServiceScanner
             {
                 foreach (ManagementObject ns in nsResults)
                 {
-                    var name = ns["Name"]?.ToString() ?? string.Empty;
-                    var match = SqlNamespaceRegex.Match(name);
-                    if (match.Success && int.TryParse(match.Groups[1].Value, out var version))
+                    using (ns)
                     {
-                        namespaces.Add((version, name));
+                        var name = ns["Name"]?.ToString() ?? string.Empty;
+                        var match = SqlNamespaceRegex.Match(name);
+                        if (match.Success && int.TryParse(match.Groups[1].Value, out var version))
+                        {
+                            namespaces.Add((version, name));
+                        }
                     }
                 }
             }
@@ -191,19 +199,22 @@ public sealed class WmiServiceScanner : IServiceScanner
 
                     foreach (ManagementObject sqlObj in sqlResults)
                     {
-                        var svcName = sqlObj["ServiceName"]?.ToString();
-                        if (string.IsNullOrWhiteSpace(svcName) || map.ContainsKey(svcName))
+                        using (sqlObj)
                         {
-                            continue;
+                            var svcName = sqlObj["ServiceName"]?.ToString();
+                            if (string.IsNullOrWhiteSpace(svcName) || map.ContainsKey(svcName))
+                            {
+                                continue;
+                            }
+
+                            var typeCode = sqlObj["SQLServiceType"] is not null
+                                ? Convert.ToUInt32(sqlObj["SQLServiceType"])
+                                : 0u;
+
+                            map[svcName] = new SqlServiceMetadata(
+                                fullNamespace,
+                                MapSqlServiceType(typeCode));
                         }
-
-                        var typeCode = sqlObj["SQLServiceType"] is not null
-                            ? Convert.ToUInt32(sqlObj["SQLServiceType"])
-                            : 0u;
-
-                        map[svcName] = new SqlServiceMetadata(
-                            fullNamespace,
-                            MapSqlServiceType(typeCode));
                     }
                 }
                 catch

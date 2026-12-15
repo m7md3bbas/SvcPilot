@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace ServiceAccountGuard.Core.Models;
 
 public enum ServiceKind
@@ -9,6 +11,7 @@ public enum ServiceKind
 public sealed class ServiceItem
 {
     public string ServerName { get; set; } = string.Empty;
+    public string ServerLabel { get; set; } = string.Empty;
     public string ServiceName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string AccountName { get; set; } = string.Empty;
@@ -62,6 +65,25 @@ public sealed class ServiceItem
     public string DependentSummary => DependentServices.Count == 0
         ? "None"
         : string.Join(", ", DependentServices);
+
+    public string EffectiveServerTitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(ServerLabel))
+            {
+                return ServerLabel.Trim();
+            }
+
+            if (IPAddress.TryParse(ServerName, out _))
+            {
+                return ServerName;
+            }
+
+            var dot = ServerName.IndexOf('.');
+            return dot > 0 ? ServerName[..dot] : ServerName;
+        }
+    }
 
     public string UniqueKey => $"{ServerName}|{ServiceName}".ToUpperInvariant();
 }

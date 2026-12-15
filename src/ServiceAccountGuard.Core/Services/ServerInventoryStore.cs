@@ -60,6 +60,7 @@ public sealed class ServerInventoryStore
         }
 
         var imported = new List<TargetServer>();
+        var seenHostnames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lines = content.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
 
         foreach (var rawLine in lines)
@@ -77,9 +78,9 @@ public sealed class ServerInventoryStore
                 continue;
             }
 
-            var parts = line.Split(',');
-            var hostname = parts[0].Trim().Trim('"');
-            if (string.IsNullOrWhiteSpace(hostname))
+            var parts = ParseCsvLine(line);
+            var hostname = parts.Count > 0 ? parts[0].Trim() : string.Empty;
+            if (string.IsNullOrWhiteSpace(hostname) || !seenHostnames.Add(hostname))
             {
                 continue;
             }
@@ -87,14 +88,50 @@ public sealed class ServerInventoryStore
             imported.Add(new TargetServer
             {
                 Hostname = hostname,
-                DisplayName = parts.Length > 1 ? parts[1].Trim().Trim('"') : string.Empty,
-                EnvironmentTag = parts.Length > 2 && !string.IsNullOrWhiteSpace(parts[2])
-                    ? parts[2].Trim().Trim('"')
+                DisplayName = parts.Count > 1 ? parts[1].Trim() : string.Empty,
+                EnvironmentTag = parts.Count > 2 && !string.IsNullOrWhiteSpace(parts[2])
+                    ? parts[2].Trim()
                     : "Production",
                 Enabled = true
             });
         }
 
         return imported;
+    }
+
+    private static List<string> ParseCsvLine(string line)
+    {
+        var fields = new List<string>(3);
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (c == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                {
+                    current.Append('"');
+                    i++;
+                }
+                else
+                {
+                    inQuotes = !inQuotes;
+                }
+            }
+            else if (c == ',' && !inQuotes)
+            {
+                fields.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        fields.Add(current.ToString());
+        return fields;
     }
 }

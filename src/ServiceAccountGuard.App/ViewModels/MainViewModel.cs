@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
 using System.Windows.Data;
+using System.Windows.Threading;
 using ServiceAccountGuard.Core.Models;
 using ServiceAccountGuard.Core.Services;
 
@@ -11,6 +12,9 @@ namespace ServiceAccountGuard.App.ViewModels;
 
 public sealed class MainViewModel : ViewModelBase, IDisposable
 {
+    private const int MaxConcurrentServerScans = 6;
+    private static readonly TimeSpan AdHealthCacheTtl = TimeSpan.FromMinutes(2);
+
     private readonly SettingsStore _settingsStore = new();
     private readonly ServerInventoryStore _inventoryStore = new();
     private readonly StartupRegistrationService _startupService = new();
@@ -21,20 +25,35 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private readonly WmiServiceUpdater _liveUpdater = new();
     private readonly ActiveDirectoryService _liveAd = new();
 
+    private readonly Dictionary<string, ServiceRowViewModel> _serviceIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _serverHostIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (AccountHealthInfo Info, DateTime CachedAt)> _adHealthCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _searchDebounceTimer;
+
     private AppSettings _settings;
+    private CancellationTokenSource? _scanCts;
+    private bool _suppressSelectionCallbacks;
     private bool _isBusy;
     private string _statusMessage = "Ready.";
     private string _searchText = string.Empty;
+    private string _appliedSearchText = string.Empty;
     private string _activeNavSection = "Services";
     private string _activeServiceFilter = "All";
-    private bool _filterStoppedAlertsOnly;
-    private bool _filterSqlOnly;
     private ServerRowViewModel? _selectedServer;
+    private ServiceRowViewModel? _selectedService;
+    private string? _lastAuditFilePath;
+
+    // O(1) cached summary counters
+    private int _runningCount;
+    private int _sqlServicesCount;
+    private int _stoppedAutoAlertCount;
+    private int _selectedCount;
+    private string? _primaryDiscoveredAccount;
+
     private AccountHealthInfo _adHealth = new()
     {
-        StatusMessage = "Click Scan to check Active Directory account health."
+        StatusMessage = "Click Scan to check Active Directory account health and password expiration."
     };
-    private string? _lastAuditFilePath;
 
     public MainViewModel()
     {
@@ -42,16 +61,28 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _settings.RunAtWindowsStartup = _startupService.IsEnabled();
 
         Servers = new ObservableCollection<ServerRowViewModel>();
-        Services = new ObservableCollection<ServiceRowViewModel>();
+        Services = new BulkObservableCollection<ServiceRowViewModel>();
         ActivityLog = new ObservableCollection<string>();
 
         FilteredServices = CollectionViewSource.GetDefaultView(Services);
         FilteredServices.Filter = FilterServiceRow;
 
+        _searchDebounceTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(150)
+        };
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            _appliedSearchText = _searchText;
+            FilteredServices.Refresh();
+            OnPropertyChanged(nameof(AllVisibleSelected));
+        };
+
         IsElevated = CheckIsElevated();
 
         ScanCommand = new AsyncRelayCommand(ScanAllAsync, () => !IsBusy);
-        RefreshAdHealthCommand = new AsyncRelayCommand(RefreshAdHealthAsync, () => !IsBusy);
+        RefreshAdHealthCommand = new AsyncRelayCommand(() => RefreshAdHealthAsync(forceLive: true), () => !IsBusy);
         StartStoppedAutoCommand = new AsyncRelayCommand(StartStoppedAutoServicesAsync, () => !IsBusy && StoppedAutoAlertCount > 0);
         RemoveServerCommand = new RelayCommand(RemoveSelectedServer, () => SelectedServer is not null && !IsBusy);
         SelectAllVisibleCommand = new RelayCommand(() => SetSelectionOnVisible(true), () => !IsBusy);
@@ -82,7 +113,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public event EventHandler<string>? StartupAlertRaised;
 
     public ObservableCollection<ServerRowViewModel> Servers { get; }
-    public ObservableCollection<ServiceRowViewModel> Services { get; }
+    public BulkObservableCollection<ServiceRowViewModel> Services { get; }
     public ICollectionView FilteredServices { get; }
     public ObservableCollection<string> ActivityLog { get; }
 
@@ -96,30 +127,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public string ConnectAsSubtitle => _remoteSession.HasCredentials
         ? "Session-only remote auth"
         : "Click to Connect As...";
-
-    public void SetRemoteCredentials(string username, char[] passwordChars)
-    {
-        _remoteSession.Set(username, passwordChars);
-        NotifyRemoteCredentialProperties();
-        LogActivity($"Remote connection credentials set to '{_remoteSession.Username}' (in-memory session only).");
-        _ = ScanAllAsync();
-    }
-
-    public void ClearRemoteCredentials()
-    {
-        _remoteSession.Clear();
-        NotifyRemoteCredentialProperties();
-        LogActivity("Cleared remote connection credentials; reverted to current Windows login.");
-    }
-
-    public void Dispose() => _remoteSession.Dispose();
-
-    private void NotifyRemoteCredentialProperties()
-    {
-        OnPropertyChanged(nameof(HasRemoteCredentials));
-        OnPropertyChanged(nameof(ConnectAsLabel));
-        OnPropertyChanged(nameof(ConnectAsSubtitle));
-    }
 
     public AsyncRelayCommand ScanCommand { get; }
     public AsyncRelayCommand RefreshAdHealthCommand { get; }
@@ -180,15 +187,24 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public string AuditLogDirectory => _settings.AuditLogDirectory;
     public int ServersCount => Servers.Count;
     public int EnabledServersCount => Servers.Count(s => s.Enabled);
-    public bool HasSelection => SelectedCount > 0;
+    public bool HasSelection => _selectedCount > 0;
     public bool HasNoServices => Services.Count == 0 && !IsBusy;
 
     public bool AllVisibleSelected
     {
         get
         {
-            var visible = FilteredServices.Cast<ServiceRowViewModel>().ToList();
-            return visible.Count > 0 && visible.All(v => v.IsSelected);
+            var hasAny = false;
+            foreach (ServiceRowViewModel row in FilteredServices)
+            {
+                hasAny = true;
+                if (!row.IsSelected)
+                {
+                    return false;
+                }
+            }
+
+            return hasAny;
         }
         set
         {
@@ -196,31 +212,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             OnPropertyChanged();
         }
     }
-
-    public string AdHealthChipText
-    {
-        get
-        {
-            if (!AdHealth.IsFound)
-            {
-                return string.IsNullOrWhiteSpace(TargetAccount)
-                    ? "AD: All accounts"
-                    : "AD: Not verified";
-            }
-
-            if (AdHealth.IsLockedOut) return "AD: LOCKED OUT";
-            if (!AdHealth.IsEnabled) return "AD: DISABLED";
-            if (AdHealth.IsGmsa) return "AD: gMSA (Auto)";
-            if (AdHealth.DaysUntilPasswordExpires is int days)
-            {
-                return days <= 0 ? "AD: Password expired" : $"AD: Expires in {days}d";
-            }
-
-            return "AD: Healthy";
-        }
-    }
-
-    public string AdHealthTooltip => $"{AdHealthHeadline}\n{AdHealthMeta}";
 
     public bool IsDemoMode
     {
@@ -253,16 +244,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             SaveSettings();
+            _adHealthCache.Clear();
             OnPropertyChanged();
             OnPropertyChanged(nameof(ModeBadgeText));
             OnPropertyChanged(nameof(ModeSubtitle));
             LoadServersForCurrentMode();
-            Services.Clear();
-            UpdateSummaryCounters();
-            _ = ScanAllAsync();
+            ClearServices();
+            RecomputeSummaryCounters();
             LogActivity(value
                 ? "Switched to DEMO MODE (safe simulated lab data — no real servers are touched)."
                 : "Switched to LIVE MODE (connects to real Windows/SQL servers & Active Directory).");
+            _ = ScanAllAsync();
         }
     }
 
@@ -371,31 +363,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _searchText, value))
             {
-                FilteredServices.Refresh();
-            }
-        }
-    }
-
-    public bool FilterStoppedAlertsOnly
-    {
-        get => _filterStoppedAlertsOnly;
-        set
-        {
-            if (SetProperty(ref _filterStoppedAlertsOnly, value))
-            {
-                FilteredServices.Refresh();
-            }
-        }
-    }
-
-    public bool FilterSqlOnly
-    {
-        get => _filterSqlOnly;
-        set
-        {
-            if (SetProperty(ref _filterSqlOnly, value))
-            {
-                FilteredServices.Refresh();
+                // Debounce rapid keystrokes for smooth UI response across large inventories
+                _searchDebounceTimer.Stop();
+                _searchDebounceTimer.Start();
             }
         }
     }
@@ -408,6 +378,21 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (SetProperty(ref _selectedServer, value))
             {
                 RemoveServerCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public ServiceRowViewModel? SelectedService
+    {
+        get => _selectedService;
+        set
+        {
+            if (SetProperty(ref _selectedService, value) &&
+                value is not null &&
+                !string.IsNullOrWhiteSpace(value.AccountName) &&
+                !AccountMatcher.Matches(AdHealth.AccountInput, value.AccountName))
+            {
+                _ = InspectAccountHealthAsync(value.AccountName, forceLive: false);
             }
         }
     }
@@ -440,7 +425,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (!AdHealth.IsFound)
             {
-                return "Target account not verified against AD.";
+                return string.IsNullOrWhiteSpace(AdHealth.AccountInput)
+                    ? "Run a scan or click any service row to inspect its Active Directory password expiry."
+                    : $"Account '{AdHealth.AccountInput}' could not be verified in Active Directory.";
             }
 
             var expiry = AdHealth.PasswordNeverExpires
@@ -456,16 +443,56 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public int TotalServicesCount => Services.Count;
-    public int RunningCount => Services.Count(s => s.State.Equals("Running", StringComparison.OrdinalIgnoreCase));
-    public int SqlServicesCount => Services.Count(s => s.Kind == ServiceKind.SqlServerService);
-    public int StoppedAutoAlertCount => Services.Count(s => s.IsStoppedAutoAlert);
-    public bool HasStoppedAutoAlerts => StoppedAutoAlertCount > 0;
-    public int SelectedCount => Services.Count(s => s.IsSelected);
+    public string AdHealthChipText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(AdHealth.AccountInput))
+            {
+                return "AD Health: Click Scan";
+            }
 
-    public string StoppedAlertBannerText => StoppedAutoAlertCount == 1
+            var (_, shortUser) = AccountMatcher.ParseAccount(AdHealth.AccountInput);
+            var label = string.IsNullOrWhiteSpace(shortUser) ? AdHealth.AccountInput : shortUser;
+
+            if (!AdHealth.IsFound)
+            {
+                return $"AD ({label}): Unavailable";
+            }
+
+            if (AdHealth.IsLockedOut) return $"AD ({label}): LOCKED OUT";
+            if (!AdHealth.IsEnabled) return $"AD ({label}): DISABLED";
+            if (AdHealth.IsGmsa) return $"AD ({label}): Managed (gMSA)";
+
+            if (AdHealth.PasswordNeverExpires)
+            {
+                return $"AD ({label}): Never expires";
+            }
+
+            if (AdHealth.PasswordExpiresOn is DateTime exp && AdHealth.DaysUntilPasswordExpires is int days)
+            {
+                return days <= 0
+                    ? $"AD ({label}): EXPIRED ({exp:yyyy-MM-dd})"
+                    : $"AD ({label}): {days}d left ({exp:yyyy-MM-dd})";
+            }
+
+            return $"AD ({label}): Healthy";
+        }
+    }
+
+    public string AdHealthTooltip =>
+        $"{AdHealthHeadline}\n{AdHealthMeta}\n\nTip: Click this badge to force a fresh Active Directory lookup.";
+
+    public int TotalServicesCount => Services.Count;
+    public int RunningCount => _runningCount;
+    public int SqlServicesCount => _sqlServicesCount;
+    public int StoppedAutoAlertCount => _stoppedAutoAlertCount;
+    public bool HasStoppedAutoAlerts => _stoppedAutoAlertCount > 0;
+    public int SelectedCount => _selectedCount;
+
+    public string StoppedAlertBannerText => _stoppedAutoAlertCount == 1
         ? "1 Automatic service is currently STOPPED. Check credentials before restarting to avoid AD account lockout."
-        : $"{StoppedAutoAlertCount} Automatic services are currently STOPPED. Check credentials before restarting to avoid AD account lockout.";
+        : $"{_stoppedAutoAlertCount} Automatic services are currently STOPPED. Check credentials before restarting to avoid AD account lockout.";
 
     public string? LastAuditFilePath
     {
@@ -473,8 +500,45 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         private set => SetProperty(ref _lastAuditFilePath, value);
     }
 
-    public IReadOnlyList<ServiceItem> GetSelectedServiceItems() =>
-        Services.Where(s => s.IsSelected).Select(s => s.Model).ToList();
+    public IReadOnlyList<ServiceItem> GetSelectedServiceItems()
+    {
+        var selected = new List<ServiceItem>(_selectedCount);
+        foreach (var row in Services)
+        {
+            if (row.IsSelected)
+            {
+                selected.Add(row.Model);
+            }
+        }
+
+        return selected;
+    }
+
+    public void SetRemoteCredentials(string username, char[] passwordChars)
+    {
+        _remoteSession.Set(username, passwordChars);
+        _adHealthCache.Clear();
+        NotifyRemoteCredentialProperties();
+        LogActivity($"Remote connection credentials set to '{_remoteSession.Username}' (in-memory session only).");
+        _ = ScanAllAsync();
+    }
+
+    public void ClearRemoteCredentials()
+    {
+        _remoteSession.Clear();
+        _adHealthCache.Clear();
+        NotifyRemoteCredentialProperties();
+        LogActivity("Cleared remote connection credentials; reverted to current Windows login.");
+    }
+
+    public void Dispose()
+    {
+        _searchDebounceTimer.Stop();
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        ClearServices();
+        _remoteSession.Dispose();
+    }
 
     public async Task InitializeAsync(bool launchedAtWindowsStartup)
     {
@@ -486,14 +550,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             await ScanAllAsync();
 
-            if (launchedAtWindowsStartup && _settings.AlertOnStoppedAutoServices && StoppedAutoAlertCount > 0)
+            if (launchedAtWindowsStartup && _settings.AlertOnStoppedAutoServices && _stoppedAutoAlertCount > 0)
             {
                 var stoppedNames = Services
                     .Where(s => s.IsStoppedAutoAlert)
-                    .Select(s => $"• {s.ServerName} — {s.DisplayName} ({s.ServiceName})")
+                    .Select(s => $"• {s.ServerDisplayPrimary} ({s.ServerName}) — {s.DisplayName} ({s.ServiceName})")
                     .ToList();
 
-                var summary = $"Startup Service Check Alert:\n\n{StoppedAutoAlertCount} Automatic service(s) are NOT running:\n"
+                var summary = $"Startup Service Check Alert:\n\n{_stoppedAutoAlertCount} Automatic service(s) are NOT running:\n"
                     + string.Join("\n", stoppedNames)
                     + "\n\nTip: Verify the account password/lockout state before starting them.";
 
@@ -511,49 +575,61 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         if (!ScanAllCustomDomainAccounts && string.IsNullOrWhiteSpace(TargetAccount))
         {
-            StatusMessage = "Enter a target account (e.g., DOMAIN\\svc_account) or enable 'Scan all domain accounts'.";
+            StatusMessage = "Enter a target account (e.g., DOMAIN\\svc_account) or check 'All domain accounts'.";
             return;
         }
 
         var enabledServers = Servers.Where(s => s.Enabled).ToList();
         if (enabledServers.Count == 0)
         {
-            StatusMessage = "Add or enable at least one server in the Server Inventory first.";
+            StatusMessage = "Add or enable at least one server in the Servers tab first.";
             return;
         }
+
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        _scanCts = new CancellationTokenSource();
+        var ct = _scanCts.Token;
 
         IsBusy = true;
         try
         {
-            StatusMessage = $"Scanning {enabledServers.Count} server(s)...";
-            Services.Clear();
-            UpdateSummaryCounters();
-
-            if (!string.IsNullOrWhiteSpace(TargetAccount))
-            {
-                await RefreshAdHealthInternalAsync();
-            }
+            StatusMessage = $"Scanning {enabledServers.Count} server(s) (up to {MaxConcurrentServerScans} in parallel)...";
+            ClearServices();
+            RecomputeSummaryCounters();
 
             var scanner = GetScanner();
             var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
             var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
 
+            using var throttle = new SemaphoreSlim(MaxConcurrentServerScans);
             var tasks = enabledServers.Select(async srvRow =>
             {
-                srvRow.ScanStatus = "Scanning...";
-                srvRow.HasError = false;
-                var result = await scanner.ScanServerAsync(
-                    srvRow.Model,
-                    TargetAccount,
-                    ScanAllCustomDomainAccounts,
-                    remoteUser,
-                    remotePwd);
-                return (srvRow, result);
+                await throttle.WaitAsync(ct);
+                try
+                {
+                    srvRow.ScanStatus = "Scanning...";
+                    srvRow.HasError = false;
+                    var result = await scanner.ScanServerAsync(
+                        srvRow.Model,
+                        TargetAccount,
+                        ScanAllCustomDomainAccounts,
+                        remoteUser,
+                        remotePwd,
+                        ct);
+                    return (srvRow, result);
+                }
+                finally
+                {
+                    throttle.Release();
+                }
             }).ToList();
 
             var results = await Task.WhenAll(tasks);
 
             var reachableCount = 0;
+            var newRows = new List<ServiceRowViewModel>();
+
             foreach (var (srvRow, scanResult) in results)
             {
                 if (scanResult.Reachable)
@@ -567,7 +643,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     {
                         var row = new ServiceRowViewModel(svc);
                         row.PropertyChanged += OnServiceRowPropertyChanged;
-                        Services.Add(row);
+                        newRows.Add(row);
+                        _serviceIndex[svc.UniqueKey] = row;
                     }
                 }
                 else
@@ -575,17 +652,34 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     srvRow.MatchedCount = 0;
                     srvRow.HasError = true;
                     srvRow.ScanStatus = $"Error: {scanResult.ErrorMessage}";
-                    LogActivity($"[SCAN ERROR] {srvRow.Hostname}: {scanResult.ErrorMessage}");
+                    LogActivity($"[SCAN ERROR] {srvRow.EffectiveLabel}: {scanResult.ErrorMessage}");
                 }
             }
 
+            // Single bulk UI Reset notification for silky-smooth rendering
+            Services.ReplaceAll(newRows);
+            RecomputeSummaryCounters();
             FilteredServices.Refresh();
-            UpdateSummaryCounters();
+
+            // Smart AD Health check: inspect explicit TargetAccount, or automatically inspect
+            // the primary discovered domain account when "All domain accounts" is enabled.
+            var adAccountToInspect = !ScanAllCustomDomainAccounts && !string.IsNullOrWhiteSpace(TargetAccount)
+                ? TargetAccount
+                : _primaryDiscoveredAccount;
+
+            if (!string.IsNullOrWhiteSpace(adAccountToInspect))
+            {
+                await InspectAccountHealthAsync(adAccountToInspect, forceLive: false, ct);
+            }
 
             StatusMessage =
                 $"Scan complete: {Services.Count} service(s) across {reachableCount}/{enabledServers.Count} reachable server(s) " +
-                $"({SqlServicesCount} SQL Server, {StoppedAutoAlertCount} Stopped Auto alerts).";
+                $"({_sqlServicesCount} SQL Server, {_stoppedAutoAlertCount} Stopped Auto alerts).";
             LogActivity(StatusMessage);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "Scan canceled.";
         }
         finally
         {
@@ -593,17 +687,24 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task RefreshAdHealthAsync()
+    public async Task RefreshAdHealthAsync(bool forceLive = true)
     {
         if (IsBusy)
         {
             return;
         }
 
+        var accountToCheck = ResolveAdAccountToInspect();
+        if (string.IsNullOrWhiteSpace(accountToCheck))
+        {
+            StatusMessage = "Run a scan or enter a target domain account to inspect Active Directory health.";
+            return;
+        }
+
         IsBusy = true;
         try
         {
-            await RefreshAdHealthInternalAsync();
+            await InspectAccountHealthAsync(accountToCheck, forceLive);
         }
         finally
         {
@@ -629,14 +730,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 report = await orchestrator.ExecuteBatchAsync(request, progress);
             }
 
-            // Apply outcomes back to the visible rows
+            // O(1) dictionary lookup per outcome instead of O(M * N) linear search
             foreach (var outcome in report.Outcomes)
             {
-                var row = Services.FirstOrDefault(r =>
-                    r.ServerName.Equals(outcome.ServerName, StringComparison.OrdinalIgnoreCase) &&
-                    r.ServiceName.Equals(outcome.ServiceName, StringComparison.OrdinalIgnoreCase));
-
-                if (row is not null)
+                var key = $"{outcome.ServerName}|{outcome.ServiceName}".ToUpperInvariant();
+                if (_serviceIndex.TryGetValue(key, out var row))
                 {
                     row.State = outcome.AfterState;
                     row.LastActionSuccess = outcome.Success;
@@ -657,21 +755,20 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 LogActivity($"Warning: could not export audit CSV: {ex.Message}");
             }
 
-            // If AD password was rotated, refresh AD health pill immediately so new expiry date appears
+            // If AD password was rotated, bust cache and refresh AD expiry pill immediately
             if (report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded)
             {
+                _adHealthCache.Clear();
                 var rotatedAcct = report.Outcomes.FirstOrDefault()?.AccountUsed;
                 if (!string.IsNullOrWhiteSpace(rotatedAcct))
                 {
-                    var dirUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
-                    var dirPwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
-                    AdHealth = await GetAdService().GetAccountHealthAsync(rotatedAcct, dirUser, dirPwd);
+                    await InspectAccountHealthAsync(rotatedAcct, forceLive: true);
                 }
 
                 NotifyRemoteCredentialProperties();
             }
 
-            UpdateSummaryCounters();
+            RecomputeSummaryCounters();
             FilteredServices.Refresh();
             StatusMessage = report.WasDryRun
                 ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed."
@@ -717,25 +814,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             foreach (var row in stoppedAutos)
             {
-                StatusMessage = $"Starting {row.DisplayName} on {row.ServerName}...";
+                StatusMessage = $"Starting {row.DisplayName} on {row.ServerDisplayPrimary}...";
                 var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model, remoteUser, remotePwd);
                 row.State = afterState;
                 row.LastActionSuccess = ok;
                 row.LastActionResult = msg;
 
-                if (ok)
-                {
-                    started++;
-                }
-                else
-                {
-                    failed++;
-                }
-
-                LogActivity($"[START] {row.ServerName} -> {row.ServiceName}: {msg}");
+                if (ok) started++; else failed++;
+                LogActivity($"[START] {row.ServerDisplayPrimary} ({row.ServerName}) -> {row.ServiceName}: {msg}");
             }
 
-            UpdateSummaryCounters();
+            RecomputeSummaryCounters();
             FilteredServices.Refresh();
             StatusMessage = $"Start Stopped Auto Services finished: {started} started, {failed} failed.";
         }
@@ -752,18 +841,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        if (Servers.Any(s => s.Hostname.Equals(server.Hostname.Trim(), StringComparison.OrdinalIgnoreCase)))
+        server.Hostname = server.Hostname.Trim();
+        if (!_serverHostIndex.Add(server.Hostname))
         {
             StatusMessage = $"Server '{server.Hostname}' is already in the list.";
             return;
         }
 
-        server.Hostname = server.Hostname.Trim();
         var row = new ServerRowViewModel(server);
         row.PropertyChanged += OnServerRowPropertyChanged;
         Servers.Add(row);
         SaveServersIfLiveMode();
-        UpdateSummaryCounters();
+        NotifyServerCounters();
         LogActivity($"Added server: {server.EffectiveLabel}");
     }
 
@@ -773,7 +862,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         var added = 0;
         foreach (var server in imported)
         {
-            if (Servers.Any(s => s.Hostname.Equals(server.Hostname, StringComparison.OrdinalIgnoreCase)))
+            if (!_serverHostIndex.Add(server.Hostname))
             {
                 continue;
             }
@@ -785,7 +874,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
 
         SaveServersIfLiveMode();
-        UpdateSummaryCounters();
+        NotifyServerCounters();
         StatusMessage = $"Imported {added} new server(s) from {Path.GetFileName(filePath)}.";
         LogActivity(StatusMessage);
         return added;
@@ -801,24 +890,59 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         var name = SelectedServer.Hostname;
         SelectedServer.PropertyChanged -= OnServerRowPropertyChanged;
         Servers.Remove(SelectedServer);
+        _serverHostIndex.Remove(name);
         SelectedServer = null;
         SaveServersIfLiveMode();
-        UpdateSummaryCounters();
+        NotifyServerCounters();
         LogActivity($"Removed server: {name}");
     }
 
-    private async Task RefreshAdHealthInternalAsync()
+    private string? ResolveAdAccountToInspect()
     {
-        if (string.IsNullOrWhiteSpace(TargetAccount))
+        if (!ScanAllCustomDomainAccounts && !string.IsNullOrWhiteSpace(TargetAccount))
         {
+            return TargetAccount;
+        }
+
+        if (_selectedService is not null && !string.IsNullOrWhiteSpace(_selectedService.AccountName))
+        {
+            return _selectedService.AccountName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_primaryDiscoveredAccount))
+        {
+            return _primaryDiscoveredAccount;
+        }
+
+        return string.IsNullOrWhiteSpace(TargetAccount) ? null : TargetAccount;
+    }
+
+    private async Task InspectAccountHealthAsync(
+        string accountName,
+        bool forceLive,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = accountName.Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return;
+        }
+
+        if (!forceLive &&
+            _adHealthCache.TryGetValue(normalized, out var cached) &&
+            (DateTime.UtcNow - cached.CachedAt) < AdHealthCacheTtl)
+        {
+            AdHealth = cached.Info;
             return;
         }
 
         var dirUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
         var dirPwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
-        var health = await GetAdService().GetAccountHealthAsync(TargetAccount, dirUser, dirPwd);
+
+        var health = await GetAdService().GetAccountHealthAsync(normalized, dirUser, dirPwd, cancellationToken);
+        _adHealthCache[normalized] = (health, DateTime.UtcNow);
         AdHealth = health;
-        LogActivity($"[AD HEALTH] {health.StatusMessage}");
+        LogActivity($"[AD HEALTH] {health.AccountInput}: {health.StatusMessage}");
     }
 
     private void LoadServersForCurrentMode()
@@ -829,6 +953,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
 
         Servers.Clear();
+        _serverHostIndex.Clear();
 
         var source = IsDemoMode
             ? DemoBackendProvider.CreateDemoServers()
@@ -847,10 +972,29 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         foreach (var srv in source)
         {
+            if (!_serverHostIndex.Add(srv.Hostname.Trim()))
+            {
+                continue;
+            }
+
             var row = new ServerRowViewModel(srv);
             row.PropertyChanged += OnServerRowPropertyChanged;
             Servers.Add(row);
         }
+
+        NotifyServerCounters();
+    }
+
+    private void ClearServices()
+    {
+        foreach (var existing in Services)
+        {
+            existing.PropertyChanged -= OnServiceRowPropertyChanged;
+        }
+
+        _serviceIndex.Clear();
+        _selectedService = null;
+        Services.ReplaceAll(Array.Empty<ServiceRowViewModel>());
     }
 
     private void SaveServersIfLiveMode()
@@ -874,98 +1018,132 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private void OnServiceRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(ServiceRowViewModel.IsSelected))
+        if (_suppressSelectionCallbacks)
         {
+            return;
+        }
+
+        if (e.PropertyName == nameof(ServiceRowViewModel.IsSelected) && sender is ServiceRowViewModel row)
+        {
+            _selectedCount += row.IsSelected ? 1 : -1;
+            if (_selectedCount < 0)
+            {
+                _selectedCount = 0;
+            }
+
             OnPropertyChanged(nameof(SelectedCount));
             OnPropertyChanged(nameof(HasSelection));
             OnPropertyChanged(nameof(AllVisibleSelected));
         }
     }
 
-    private bool FilterServiceRow(object obj)
-    {
-        if (obj is not ServiceRowViewModel row)
-        {
-            return false;
-        }
-
-        if (ActiveServiceFilter == "StoppedAlerts" && !row.IsStoppedAutoAlert)
-        {
-            return false;
-        }
-
-        if (ActiveServiceFilter == "Sql" && row.Kind != ServiceKind.SqlServerService)
-        {
-            return false;
-        }
-
-        if (ActiveServiceFilter == "Running" && !row.State.Equals("Running", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (FilterStoppedAlertsOnly && !row.IsStoppedAutoAlert)
-        {
-            return false;
-        }
-
-        if (FilterSqlOnly && row.Kind != ServiceKind.SqlServerService)
-        {
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(SearchText))
-        {
-            return true;
-        }
-
-        var q = SearchText.Trim();
-        return row.ServerName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || row.ServiceName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || row.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || row.AccountName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || row.KindLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || row.State.Contains(q, StringComparison.OrdinalIgnoreCase);
-    }
+    private bool FilterServiceRow(object obj) =>
+        obj is ServiceRowViewModel row &&
+        ServiceMetrics.MatchesFilter(row.Model, _activeServiceFilter, _appliedSearchText);
 
     private void SetSelectionOnVisible(bool selected)
     {
-        foreach (ServiceRowViewModel row in FilteredServices)
+        _suppressSelectionCallbacks = true;
+        try
         {
-            row.IsSelected = selected;
+            foreach (ServiceRowViewModel row in FilteredServices)
+            {
+                row.IsSelected = selected;
+            }
+
+            RecountSelectedFast();
+        }
+        finally
+        {
+            _suppressSelectionCallbacks = false;
         }
 
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(AllVisibleSelected));
     }
 
     private void SetSelectionOnAll(bool selected)
     {
-        foreach (var row in Services)
+        _suppressSelectionCallbacks = true;
+        try
         {
-            row.IsSelected = selected;
+            foreach (var row in Services)
+            {
+                row.IsSelected = selected;
+            }
+
+            _selectedCount = selected ? Services.Count : 0;
+        }
+        finally
+        {
+            _suppressSelectionCallbacks = false;
         }
 
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(AllVisibleSelected));
     }
 
     private void SelectStoppedServices()
     {
-        foreach (var row in Services)
+        _suppressSelectionCallbacks = true;
+        try
         {
-            row.IsSelected = !row.State.Equals("Running", StringComparison.OrdinalIgnoreCase);
+            var count = 0;
+            foreach (var row in Services)
+            {
+                var shouldSelect = !row.State.Equals("Running", StringComparison.OrdinalIgnoreCase);
+                row.IsSelected = shouldSelect;
+                if (shouldSelect) count++;
+            }
+
+            _selectedCount = count;
+        }
+        finally
+        {
+            _suppressSelectionCallbacks = false;
         }
 
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(AllVisibleSelected));
     }
 
     private void SelectSqlServices()
     {
-        foreach (var row in Services)
+        _suppressSelectionCallbacks = true;
+        try
         {
-            row.IsSelected = row.Kind == ServiceKind.SqlServerService;
+            var count = 0;
+            foreach (var row in Services)
+            {
+                var shouldSelect = row.Kind == ServiceKind.SqlServerService;
+                row.IsSelected = shouldSelect;
+                if (shouldSelect) count++;
+            }
+
+            _selectedCount = count;
+        }
+        finally
+        {
+            _suppressSelectionCallbacks = false;
         }
 
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(AllVisibleSelected));
+    }
+
+    private void RecountSelectedFast()
+    {
+        var count = 0;
+        foreach (var row in Services)
+        {
+            if (row.IsSelected) count++;
+        }
+
+        _selectedCount = count;
     }
 
     private void ExportScanCsv()
@@ -1002,8 +1180,15 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void UpdateSummaryCounters()
+    private void RecomputeSummaryCounters()
     {
+        var summary = ServiceMetrics.ComputeSummary(Services.Select(r => r.Model));
+        _runningCount = summary.Running;
+        _sqlServicesCount = summary.SqlServices;
+        _stoppedAutoAlertCount = summary.StoppedAutoAlerts;
+        _primaryDiscoveredAccount = summary.PrimaryDomainAccount;
+        RecountSelectedFast();
+
         OnPropertyChanged(nameof(TotalServicesCount));
         OnPropertyChanged(nameof(RunningCount));
         OnPropertyChanged(nameof(SqlServicesCount));
@@ -1014,10 +1199,21 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(HasNoServices));
         OnPropertyChanged(nameof(AllVisibleSelected));
-        OnPropertyChanged(nameof(ServersCount));
-        OnPropertyChanged(nameof(EnabledServersCount));
         OnPropertyChanged(nameof(ModeSubtitle));
         RaiseAllCommandStates();
+    }
+
+    private void NotifyServerCounters()
+    {
+        OnPropertyChanged(nameof(ServersCount));
+        OnPropertyChanged(nameof(EnabledServersCount));
+    }
+
+    private void NotifyRemoteCredentialProperties()
+    {
+        OnPropertyChanged(nameof(HasRemoteCredentials));
+        OnPropertyChanged(nameof(ConnectAsLabel));
+        OnPropertyChanged(nameof(ConnectAsSubtitle));
     }
 
     private void RaiseAllCommandStates()
@@ -1037,7 +1233,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void LogActivity(string message)
     {
         ActivityLog.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {message}");
-        while (ActivityLog.Count > 100)
+        while (ActivityLog.Count > 150)
         {
             ActivityLog.RemoveAt(ActivityLog.Count - 1);
         }

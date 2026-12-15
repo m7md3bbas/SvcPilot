@@ -52,13 +52,14 @@ public static class AuditLogger
             $"serviceaccountguard_scan_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
 
         var sb = new StringBuilder();
-        sb.AppendLine("ScannedAt,Server,ServiceName,DisplayName,ServiceKind,StartMode,State,StoppedAutoAlert,AccountName,GmsaHint,DependentServices,SqlWmiNamespace");
+        sb.AppendLine("ScannedAt,ServerLabel,Server,ServiceName,DisplayName,ServiceKind,StartMode,State,StoppedAutoAlert,AccountName,GmsaHint,DependentServices,SqlWmiNamespace");
 
         var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
         foreach (var s in services)
         {
             sb.AppendLine(string.Join(",",
                 Csv(stamp),
+                Csv(s.ServerLabel),
                 Csv(s.ServerName),
                 Csv(s.ServiceName),
                 Csv(s.DisplayName),

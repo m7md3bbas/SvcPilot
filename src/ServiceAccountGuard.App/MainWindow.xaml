@@ -389,6 +389,7 @@
                 <!-- Spacious Full-Width Services Table -->
                 <Grid Grid.Row="2">
                     <DataGrid ItemsSource="{Binding FilteredServices}"
+                              SelectedItem="{Binding SelectedService, Mode=TwoWay}"
                               Style="{StaticResource ModernDataGridStyle}">
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
@@ -444,20 +445,21 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <!-- Server -->
-                            <DataGridTemplateColumn Header="Server" Width="1.2*" IsReadOnly="True">
+                            <!-- Server (Friendly Label + IP / Hostname) -->
+                            <DataGridTemplateColumn Header="Server" Width="1.3*" IsReadOnly="True">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel VerticalAlignment="Center" ToolTip="{Binding ServerName}">
-                                            <TextBlock Text="{Binding ShortServerName}"
+                                            <TextBlock Text="{Binding ServerDisplayPrimary}"
                                                        FontSize="12.5"
-                                                       FontWeight="Medium"
+                                                       FontWeight="SemiBold"
                                                        Foreground="{StaticResource TextPrimaryBrush}"
                                                        TextTrimming="CharacterEllipsis" />
                                             <TextBlock Text="{Binding ServerName}"
                                                        FontSize="11"
                                                        Foreground="{StaticResource TextMutedBrush}"
-                                                       TextTrimming="CharacterEllipsis" />
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Visibility="{Binding HasDistinctServerLabel, Converter={StaticResource BoolToVisibility}}" />
                                         </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -732,6 +734,9 @@
                              FontFamily="Consolas"
                              FontSize="12"
                              Foreground="{StaticResource TextSecondaryBrush}"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling"
+                             VirtualizingPanel.ScrollUnit="Pixel"
                              Padding="8">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
