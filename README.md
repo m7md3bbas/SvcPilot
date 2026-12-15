@@ -8,7 +8,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/m7md3bbas/SvcPilot?color=0067C0)](https://github.com/m7md3bbas/SvcPilot/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server-0078D4)](https://github.com/m7md3bbas/SvcPilot/releases)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20LTS-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
 An open-source, **agentless Windows & SQL Server Service Account Manager** built with **.NET 8 (WPF)**.
 
@@ -92,7 +92,7 @@ SvcPilot/
 ├── CHANGELOG.md                    # Release history
 ├── SECURITY.md                     # Credential handling & security policy
 ├── CONTRIBUTING.md                 # Contribution & PR guide
-└── LICENSE                         # MIT License
+└── LICENSE                         # GNU GPLv3 License
 ```
 
 ---
@@ -118,4 +118,4 @@ Forks, issues, and pull requests are welcome! Please read [CONTRIBUTING.md](CONT
 
 ## License
 
-MIT License — see [LICENSE](LICENSE). Provided **AS IS** without warranty; always test in a staging environment before running batch updates against production servers.
+GNU General Public License v3.0 (GPLv3) — see [LICENSE](LICENSE). Free to use, audit, and contribute; modified or redistributed versions must remain open source under GPLv3 and preserve copyright attribution. Provided **AS IS** without warranty; always test in a staging environment before running batch updates against production servers.

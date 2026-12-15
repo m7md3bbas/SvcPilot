@@ -10,6 +10,8 @@ All notable changes to **SvcPilot** are documented in this file.
   - **Shared Network Folder / SMB Locks (`FileShareLeaseLockManager`):** Strictly atomic `FileMode.CreateNew` lease files on a Windows SMB/UNC share with atomic rename stale-lock takeover.
   - **Crash & Post-Rotation Safety:** Configurable lease TTL (default 10 min) with background heartbeat renewal, owner-`LockId`-checked release (never deletes a teammate's active lock), and automatic use of refreshed credentials when 1-step AD rotation updates the `Connect As` password mid-batch.
   - **Active Team Locks Inspector & Guarded Force Unlock** in Settings, plus non-blocking active-lock warnings during **Dry-Run**.
+### Changed
+- Relicensed `SvcPilot` from MIT to **GNU General Public License v3.0 (GPLv3)** starting in `v1.6.0` to keep the project open source and auditable while preventing closed-source commercial clones.
 
 ## [1.5.0] - 2026-12-15
 ### Added

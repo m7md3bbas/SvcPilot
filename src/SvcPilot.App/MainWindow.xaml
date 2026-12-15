@@ -1167,7 +1167,7 @@
                                     <Run Text="SvcPilot " />
                                     <Run Text="{Binding AppVersionLabel, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" />
                                 </TextBlock>
-                                <TextBlock Text="Open-source MIT Windows &amp; SQL Server Service Account Manager — check GitHub Releases for the latest version."
+                                <TextBlock Text="Open-source GPLv3 Windows &amp; SQL Server Service Account Manager — check GitHub Releases for the latest version."
                                            FontSize="12"
                                            Foreground="{StaticResource TextMutedBrush}"
                                            TextWrapping="Wrap"

@@ -43,4 +43,4 @@ Because this tool manages privileged Windows and SQL Server service accounts, al
 - Keep all business logic inside `SvcPilot.Core` (free of WPF dependencies) so it stays reusable for CLI tools and unit tests.
 - Keep zero build warnings (`dotnet build -c Release`).
 
-By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE) and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+By contributing, you agree that your contributions will be licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE) and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
