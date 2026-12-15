@@ -10,6 +10,10 @@ public sealed class AppSettings
     public bool AlwaysRunAsAdministrator { get; set; }
     public bool AlertOnStoppedAutoServices { get; set; } = true;
     public int PasswordExpiryWarningDays { get; set; } = 14;
+    public TeamLockMode TeamLockMode { get; set; } = TeamLockMode.LocalOnly;
+    public string TeamLockCoordinatorServer { get; set; } = string.Empty;
+    public string TeamLockSharedFolder { get; set; } = string.Empty;
+    public int TeamLockTtlMinutes { get; set; } = 10;
     public string AuditLogDirectory { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SvcPilot",

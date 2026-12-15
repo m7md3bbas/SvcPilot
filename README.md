@@ -26,6 +26,7 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 | Easy to miss a service and trigger AD account lockouts | **AD pre-validation** + **pre-flight reachability check** before touching AD |
 | Risk accidentally editing SQL Server via `services.msc` | **Strict SQL Server WMI (`SetServiceAccount`)** — never silently falls back to `Win32_Service` |
 | Slow manual updates across 50+ services | **Hybrid batch engine**: up to 4 servers in parallel, strictly sequential per server |
+| Two admins accidentally collide during password rotation | **Team Distributed Locking** (zero-share WMI server leases or SMB shared folder) + Active Locks viewer |
 | No record of what changed or what was stopped before | **Before → After** state tracking + automatic **CSV audit log** |
 
 ---
@@ -37,6 +38,7 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 - **Strict SQL Server WMI Compliance:** Auto-detects `root\Microsoft\SqlServer\ComputerManagementXX` and updates SQL services via `SqlService.SetServiceAccount`. If SQL WMI is unavailable, updates are **blocked for safety** rather than corrupting SQL keys via generic `Win32_Service.Change`.
 - **Connect As Remote Credentials (with Opt-In DPAPI Remember Me):** Run directly from your standard workstation and authenticate remote WMI, SQL WMI, and AD lookups as a server admin. Defaults to session-only RAM; optionally encrypt per-user with **Windows DPAPI (`DataProtectionScope.CurrentUser`)** and delete anytime via **Use Windows Login**.
 - **1-Step AD Password Rotation + Multi-Server Propagation:** Optionally check **"Also change Active Directory password first"** (uses Old + New password — **no Domain Admin login required** when `User may change password = Yes`), verifies all selected servers are online first, changes AD, and immediately propagates to all selected services across servers.
+- **Team Distributed Locking (No File Share Required):** Always-on local workstation mutex plus optional multi-admin locking via **Server WMI Leases** (`HKLM\SOFTWARE\SvcPilot\Locks` over WMI/RPC + `Connect As`, with an optional Coordinator Server for AD-account-wide locking) or a **Windows SMB Shared Folder** (`FileMode.CreateNew`), complete with TTL auto-expiry, background heartbeat renewal, Dry-Run lock warnings, and an **Active Team Locks / Force Unlock** panel in Settings.
 - **Active Directory Health Pill:** Automatically displays the account name and exact password expiration date (`AD (svc_app): 40d left (2027-01-24)`), cached with a 2-minute TTL and updated live when clicking any service row.
 - **Startup Service Health Monitor (`--startup`):** Optional Windows login scan alerting on stopped `Automatic` services, plus an opt-in **"Always run as Administrator on launch"** toggle that safely skips UAC during `--startup`.
 - **Built-in Demo / Simulation Mode:** Explore every workflow safely with sample `CONTOSO` servers without touching real infrastructure.
@@ -57,7 +59,7 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.5.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.6.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed).
 
@@ -84,8 +86,8 @@ SvcPilot/
 │   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
 │   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── SvcPilot.Tests/  # 53+ xUnit tests (matching, concurrency, DPAPI, SQL safety, dedup)
-├── assets/icon-256.png             # App icon
+│   └── SvcPilot.Tests/  # 64+ xUnit tests (matching, concurrency, team locks, DPAPI, SQL safety, dedup)
+├── assets/icon-512.png             # App icon
 ├── servers.example.json            # Sample server inventory template
 ├── CHANGELOG.md                    # Release history
 ├── SECURITY.md                     # Credential handling & security policy
@@ -99,8 +101,9 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v1.5 (Current):** Multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, Settings About card, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
-- **v1.6 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
+- **v1.6 (Current):** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock).
+- **v1.5:** Studio-grade HD SvcPilot branding, multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
+- **v1.7 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
 
 ---
 

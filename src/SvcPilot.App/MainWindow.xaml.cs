@@ -218,6 +218,62 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnBrowseSharedLockFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsBusy) return;
+
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Select Shared Team Lock Folder (Windows SMB / UNC)"
+        };
+
+        if (!string.IsNullOrWhiteSpace(_viewModel.TeamLockSharedFolder))
+        {
+            dialog.InitialDirectory = _viewModel.TeamLockSharedFolder;
+        }
+
+        if (dialog.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
+        {
+            _viewModel.TeamLockSharedFolder = dialog.FolderName;
+        }
+    }
+
+    private async void OnForceUnlockClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsBusy ||
+            sender is not FrameworkElement { Tag: ActiveLockRowViewModel row })
+        {
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            this,
+            $"Force-remove active lock for {row.ResourceBadge} '{row.ResourceKey}'?\n\n" +
+            $"Held by: {row.HolderText}\n" +
+            $"Stored on: {row.LocationText}\n" +
+            $"Remaining: {row.RemainingText}\n\n" +
+            "Only force-unlock if you have confirmed that admin's PC crashed or disconnected and is no longer updating services.",
+            "Confirm Force Unlock",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        var (ok, msg) = await _viewModel.ForceUnlockLeaseAsync(row);
+        if (!ok)
+        {
+            MessageBox.Show(
+                this,
+                msg,
+                "Force Unlock Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
     private async void OnBatchUpdateClick(object sender, RoutedEventArgs e)
     {
         await OpenBatchDialogAsync(defaultDryRun: false);
@@ -256,12 +312,28 @@ public partial class MainWindow : Window
 
         var report = await _viewModel.RunBatchUpdateAsync(dialog.BuiltRequest);
 
+        if (report.LockBlocked)
+        {
+            MessageBox.Show(
+                this,
+                $"{report.LockStatusMessage}\n\n" +
+                "No Active Directory or service changes were made.\n\n" +
+                "Tip: Wait for your teammate's batch to finish, or open Settings -> Team Coordination -> Check Active Locks to inspect or force-unlock a crashed session.",
+                "Batch Blocked — Active Team Lock",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
         var summary =
             $"{(report.WasDryRun ? "Dry-Run Preview" : "Batch Update")} Complete\n\n" +
             $"Targeted: {report.TotalTargeted}\n" +
             $"Succeeded: {report.SucceededCount}\n" +
             $"Failed: {report.FailedCount}\n" +
             $"State Regressions (Running -> Not Running): {report.RegressionCount}" +
+            (!string.IsNullOrWhiteSpace(report.LockStatusMessage)
+                ? $"\nTeam Locking: {report.LockStatusMessage}"
+                : string.Empty) +
             (report.PreFlightReachabilityChecked
                 ? $"\nPre-Flight Reachability: {(report.PreFlightReachabilityPassed ? "All servers online" : "Failed (AD untouched)")}"
                 : string.Empty) +

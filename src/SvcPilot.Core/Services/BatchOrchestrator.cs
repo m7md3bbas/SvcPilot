@@ -15,15 +15,18 @@ public sealed class BatchOrchestrator
 
     private readonly IActiveDirectoryService _adService;
     private readonly IServiceCredentialUpdater _updater;
+    private readonly IBatchLockManager? _lockManager;
     private readonly int _maxParallelServers;
 
     public BatchOrchestrator(
         IActiveDirectoryService adService,
         IServiceCredentialUpdater updater,
-        int maxParallelServers = DefaultMaxParallelServers)
+        int maxParallelServers = DefaultMaxParallelServers,
+        IBatchLockManager? lockManager = null)
     {
         _adService = adService;
         _updater = updater;
+        _lockManager = lockManager;
         _maxParallelServers = Math.Clamp(maxParallelServers, 1, 16);
     }
 
@@ -56,10 +59,16 @@ public sealed class BatchOrchestrator
             progress?.Report($"Canary mode enabled: targeting only first server ({firstServer}) — {targeted.Count} service(s).");
         }
 
-        // Handle 1-step Active Directory password change + multi-server update
+        var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
+        var distinctServers = targeted
+            .Select(s => s.ServerName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Pure in-memory pre-validation for 1-step AD rotation before acquiring remote locks
         if (request.ChangeAdPasswordFirst)
         {
-            var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
             if (distinctAccounts.Count != 1)
             {
                 var err = distinctAccounts.Count == 0
@@ -75,193 +84,298 @@ public sealed class BatchOrchestrator
                 return report;
             }
 
-            var rotatedAccount = distinctAccounts[0];
-
-            if (AccountMatcher.IsGmsaAccount(rotatedAccount))
+            if (AccountMatcher.IsGmsaAccount(distinctAccounts[0]))
             {
-                var err = $"AD rotation aborted: '{rotatedAccount}' is a gMSA account managed automatically by Active Directory.";
+                var err = $"AD rotation aborted: '{distinctAccounts[0]}' is a gMSA account managed automatically by Active Directory.";
                 report.AdPasswordChangeMessage = err;
                 progress?.Report(err);
                 AddAbortedOutcomes(report, targeted, request, err);
                 report.CompletedAt = DateTime.Now;
                 return report;
             }
+        }
 
-            var distinctServers = targeted
-                .Select(s => s.ServerName)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+        string? postRotationFallbackUser = null;
+        IAsyncDisposable? lockHandle = null;
 
+        if (_lockManager is not null)
+        {
             if (request.DryRun)
             {
-                report.AdPasswordChangeMessage =
-                    $"DRY-RUN: Would verify old password, check reachability on {distinctServers.Count} server(s), change AD password for '{rotatedAccount}', and update {targeted.Count} service(s).";
-                progress?.Report(report.AdPasswordChangeMessage);
-            }
-            else
-            {
-                var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
-                var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
-
-                // Stage 1: Validate current (old) password against AD before touching anything
-                report.AdValidationPerformed = true;
-                progress?.Report($"[Stage 1/4] Validating current (old) password against Active Directory for '{rotatedAccount}'...");
-                var (oldValid, oldMsg) = await _adService.ValidateCredentialsAsync(
-                    rotatedAccount,
-                    request.CurrentPasswordChars,
-                    dirAuthUser,
-                    dirAuthPwd,
-                    cancellationToken);
-
-                if (!oldValid)
-                {
-                    report.AdValidationPassed = false;
-                    report.AdValidationMessage = oldMsg;
-                    report.AdPasswordChangeMessage = $"Aborted before AD change: {oldMsg}";
-                    progress?.Report(report.AdPasswordChangeMessage);
-                    AddAbortedOutcomes(report, targeted, request, report.AdPasswordChangeMessage);
-                    report.CompletedAt = DateTime.Now;
-                    return report;
-                }
-
-                report.AdValidationPassed = true;
-                report.AdValidationMessage = $"Current password verified for '{rotatedAccount}'.";
-
-                // Stage 2: Parallel pre-flight reachability check on ALL selected servers BEFORE touching AD
-                report.PreFlightReachabilityChecked = true;
-                progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) in parallel before changing AD...");
-
-                var unreachableMessages = await CheckServersReachableInParallelAsync(
+                await CheckDryRunLocksAsync(
+                    report,
                     distinctServers,
-                    dirAuthUser,
-                    dirAuthPwd,
-                    cancellationToken);
-
-                if (unreachableMessages.Count > 0)
-                {
-                    report.PreFlightReachabilityPassed = false;
-                    var err = $"Pre-flight aborted BEFORE changing AD password — unreachable server(s): {string.Join(" | ", unreachableMessages)}";
-                    report.AdPasswordChangeMessage = err;
-                    progress?.Report(err);
-                    AddAbortedOutcomes(report, targeted, request, err);
-                    report.CompletedAt = DateTime.Now;
-                    return report;
-                }
-
-                report.PreFlightReachabilityPassed = true;
-                progress?.Report($"All {distinctServers.Count} server(s) reachable.");
-
-                // Stage 3: Change Active Directory password (Old + New — no Domain Admin required)
-                report.AdPasswordChangePerformed = true;
-                progress?.Report($"[Stage 3/4] Changing Active Directory password for '{rotatedAccount}'...");
-                var (changed, changeMsg) = await _adService.ChangePasswordAsync(
-                    rotatedAccount,
-                    request.CurrentPasswordChars,
-                    request.PasswordChars,
-                    dirAuthUser,
-                    dirAuthPwd,
-                    cancellationToken);
-
-                report.AdPasswordChangeSucceeded = changed;
-                report.AdPasswordChangeMessage = changeMsg;
-                progress?.Report(changeMsg);
-
-                if (!changed)
-                {
-                    AddAbortedOutcomes(report, targeted, request, $"AD change failed: {changeMsg}");
-                    report.CompletedAt = DateTime.Now;
-                    return report;
-                }
-
-                // Refresh in-memory Connect As session password if we just rotated that same account
-                if (request.RemoteSession?.HasCredentials == true &&
-                    AccountMatcher.Matches(request.RemoteSession.Username, rotatedAccount))
-                {
-                    request.RemoteSession.UpdatePassword(request.PasswordChars);
-                }
-
-                progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s) (up to {_maxParallelServers} servers in parallel)...");
-            }
-        }
-        else if (!request.DryRun && request.ValidateWithAdFirst)
-        {
-            // Standard mode: pre-validate the new password against Active Directory first
-            report.AdValidationPerformed = true;
-            var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
-            var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
-            var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
-
-            foreach (var account in distinctAccounts)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report($"Validating credentials against Active Directory for '{account}'...");
-                var (isValid, message) = await _adService.ValidateCredentialsAsync(
-                    account,
-                    request.PasswordChars,
-                    dirAuthUser,
-                    dirAuthPwd,
-                    cancellationToken);
-
-                if (!isValid)
-                {
-                    report.AdValidationPassed = false;
-                    report.AdValidationMessage = message;
-                    progress?.Report(message);
-                    AddAbortedOutcomes(report, targeted, request, $"Aborted: {message}");
-                    report.CompletedAt = DateTime.Now;
-                    return report;
-                }
-            }
-
-            report.AdValidationPassed = true;
-            report.AdValidationMessage = $"AD credential pre-check passed for {distinctAccounts.Count} account(s).";
-            progress?.Report(report.AdValidationMessage);
-        }
-
-        // Group by server: parallel across distinct servers (bounded), strictly sequential inside each server
-        var serverGroups = targeted
-            .GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g
-                .OrderByDescending(s => s.DependentServices.Count)
-                .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ToList())
-            .ToList();
-
-        var totalServices = targeted.Count;
-        var completedCount = 0;
-
-        using var serverThrottle = new SemaphoreSlim(_maxParallelServers);
-        var serverTasks = serverGroups.Select(async servicesOnServer =>
-        {
-            await serverThrottle.WaitAsync(cancellationToken);
-            try
-            {
-                return await ProcessSingleServerSequentiallyAsync(
-                    servicesOnServer,
-                    request,
-                    totalServices,
-                    () => Interlocked.Increment(ref completedCount),
+                    distinctAccounts,
+                    request.RemoteSession,
                     progress,
                     cancellationToken);
             }
-            finally
+            else
             {
-                serverThrottle.Release();
+                var lockScope = new BatchLockScope
+                {
+                    Servers = distinctServers,
+                    Accounts = distinctAccounts,
+                    InitiatedBy = request.InitiatedBy,
+                    CredentialProvider = () =>
+                    {
+                        if (request.RemoteSession?.HasCredentials == true)
+                        {
+                            return (request.RemoteSession.Username, request.RemoteSession.Password);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(postRotationFallbackUser))
+                        {
+                            return (postRotationFallbackUser, request.PasswordChars);
+                        }
+
+                        return (null, ReadOnlyMemory<char>.Empty);
+                    }
+                };
+
+                var lockResult = await _lockManager.AcquireAsync(lockScope, progress, cancellationToken);
+                report.LockStatusMessage = lockResult.Message;
+
+                if (!lockResult.Acquired)
+                {
+                    report.LockBlocked = true;
+                    progress?.Report(lockResult.Message);
+                    AddAbortedOutcomes(report, targeted, request, lockResult.Message);
+                    report.CompletedAt = DateTime.Now;
+                    return report;
+                }
+
+                lockHandle = lockResult.Handle;
+                if (!string.IsNullOrWhiteSpace(lockResult.Message))
+                {
+                    progress?.Report(lockResult.Message);
+                }
             }
-        }).ToList();
-
-        var perServerOutcomes = await Task.WhenAll(serverTasks);
-
-        // Merge in deterministic order (by server, then display name) for clean audit reports
-        foreach (var list in perServerOutcomes)
-        {
-            report.Outcomes.AddRange(list);
         }
 
-        report.CompletedAt = DateTime.Now;
-        progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
-        return report;
+        await using (lockHandle)
+        {
+            // Handle 1-step Active Directory password change + multi-server update
+            if (request.ChangeAdPasswordFirst)
+            {
+                var rotatedAccount = distinctAccounts[0];
+
+                if (request.DryRun)
+                {
+                    report.AdPasswordChangeMessage =
+                        $"DRY-RUN: Would verify old password, check reachability on {distinctServers.Count} server(s), change AD password for '{rotatedAccount}', and update {targeted.Count} service(s).";
+                    progress?.Report(report.AdPasswordChangeMessage);
+                }
+                else
+                {
+                    var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
+                    var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
+
+                    // Stage 1: Validate current (old) password against AD before touching anything
+                    report.AdValidationPerformed = true;
+                    progress?.Report($"[Stage 1/4] Validating current (old) password against Active Directory for '{rotatedAccount}'...");
+                    var (oldValid, oldMsg) = await _adService.ValidateCredentialsAsync(
+                        rotatedAccount,
+                        request.CurrentPasswordChars,
+                        dirAuthUser,
+                        dirAuthPwd,
+                        cancellationToken);
+
+                    if (!oldValid)
+                    {
+                        report.AdValidationPassed = false;
+                        report.AdValidationMessage = oldMsg;
+                        report.AdPasswordChangeMessage = $"Aborted before AD change: {oldMsg}";
+                        progress?.Report(report.AdPasswordChangeMessage);
+                        AddAbortedOutcomes(report, targeted, request, report.AdPasswordChangeMessage);
+                        report.CompletedAt = DateTime.Now;
+                        return report;
+                    }
+
+                    report.AdValidationPassed = true;
+                    report.AdValidationMessage = $"Current password verified for '{rotatedAccount}'.";
+
+                    // Stage 2: Parallel pre-flight reachability check on ALL selected servers BEFORE touching AD
+                    report.PreFlightReachabilityChecked = true;
+                    progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) in parallel before changing AD...");
+
+                    var unreachableMessages = await CheckServersReachableInParallelAsync(
+                        distinctServers,
+                        dirAuthUser,
+                        dirAuthPwd,
+                        cancellationToken);
+
+                    if (unreachableMessages.Count > 0)
+                    {
+                        report.PreFlightReachabilityPassed = false;
+                        var err = $"Pre-flight aborted BEFORE changing AD password — unreachable server(s): {string.Join(" | ", unreachableMessages)}";
+                        report.AdPasswordChangeMessage = err;
+                        progress?.Report(err);
+                        AddAbortedOutcomes(report, targeted, request, err);
+                        report.CompletedAt = DateTime.Now;
+                        return report;
+                    }
+
+                    report.PreFlightReachabilityPassed = true;
+                    progress?.Report($"All {distinctServers.Count} server(s) reachable.");
+
+                    // Stage 3: Change Active Directory password (Old + New — no Domain Admin required)
+                    report.AdPasswordChangePerformed = true;
+                    progress?.Report($"[Stage 3/4] Changing Active Directory password for '{rotatedAccount}'...");
+                    var (changed, changeMsg) = await _adService.ChangePasswordAsync(
+                        rotatedAccount,
+                        request.CurrentPasswordChars,
+                        request.PasswordChars,
+                        dirAuthUser,
+                        dirAuthPwd,
+                        cancellationToken);
+
+                    report.AdPasswordChangeSucceeded = changed;
+                    report.AdPasswordChangeMessage = changeMsg;
+                    progress?.Report(changeMsg);
+
+                    if (!changed)
+                    {
+                        AddAbortedOutcomes(report, targeted, request, $"AD change failed: {changeMsg}");
+                        report.CompletedAt = DateTime.Now;
+                        return report;
+                    }
+
+                    // Refresh in-memory Connect As session password (or fallback credential for lock renewal/release)
+                    if (request.RemoteSession?.HasCredentials == true &&
+                        AccountMatcher.Matches(request.RemoteSession.Username, rotatedAccount))
+                    {
+                        request.RemoteSession.UpdatePassword(request.PasswordChars);
+                    }
+                    else if (AccountMatcher.Matches(request.InitiatedBy, rotatedAccount))
+                    {
+                        postRotationFallbackUser = rotatedAccount;
+                    }
+
+                    progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s) (up to {_maxParallelServers} servers in parallel)...");
+                }
+            }
+            else if (!request.DryRun && request.ValidateWithAdFirst)
+            {
+                // Standard mode: pre-validate the new password against Active Directory first
+                report.AdValidationPerformed = true;
+                var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
+                var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
+
+                foreach (var account in distinctAccounts)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    progress?.Report($"Validating credentials against Active Directory for '{account}'...");
+                    var (isValid, message) = await _adService.ValidateCredentialsAsync(
+                        account,
+                        request.PasswordChars,
+                        dirAuthUser,
+                        dirAuthPwd,
+                        cancellationToken);
+
+                    if (!isValid)
+                    {
+                        report.AdValidationPassed = false;
+                        report.AdValidationMessage = message;
+                        progress?.Report(message);
+                        AddAbortedOutcomes(report, targeted, request, $"Aborted: {message}");
+                        report.CompletedAt = DateTime.Now;
+                        return report;
+                    }
+                }
+
+                report.AdValidationPassed = true;
+                report.AdValidationMessage = $"AD credential pre-check passed for {distinctAccounts.Count} account(s).";
+                progress?.Report(report.AdValidationMessage);
+            }
+
+            // Group by server: parallel across distinct servers (bounded), strictly sequential inside each server
+            var serverGroups = targeted
+                .GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g
+                    .OrderByDescending(s => s.DependentServices.Count)
+                    .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
+                    .ToList())
+                .ToList();
+
+            var totalServices = targeted.Count;
+            var completedCount = 0;
+
+            using var serverThrottle = new SemaphoreSlim(_maxParallelServers);
+            var serverTasks = serverGroups.Select(async servicesOnServer =>
+            {
+                await serverThrottle.WaitAsync(cancellationToken);
+                try
+                {
+                    return await ProcessSingleServerSequentiallyAsync(
+                        servicesOnServer,
+                        request,
+                        totalServices,
+                        () => Interlocked.Increment(ref completedCount),
+                        progress,
+                        cancellationToken);
+                }
+                finally
+                {
+                    serverThrottle.Release();
+                }
+            }).ToList();
+
+            var perServerOutcomes = await Task.WhenAll(serverTasks);
+
+            // Merge in deterministic order (by server, then display name) for clean audit reports
+            foreach (var list in perServerOutcomes)
+            {
+                report.Outcomes.AddRange(list);
+            }
+
+            report.CompletedAt = DateTime.Now;
+            progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
+            return report;
+        }
+    }
+
+    private async Task CheckDryRunLocksAsync(
+        BatchUpdateReport report,
+        IReadOnlyList<string> distinctServers,
+        IReadOnlyList<string> distinctAccounts,
+        RemoteCredentialSession? remoteSession,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (_lockManager is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var inspected = await _lockManager.InspectLocksAsync(
+                distinctServers,
+                distinctAccounts,
+                remoteSession,
+                cancellationToken);
+
+            var serverSet = new HashSet<string>(distinctServers, StringComparer.OrdinalIgnoreCase);
+            var now = DateTime.UtcNow;
+            var relevant = inspected.ActiveLeases
+                .Where(l => !l.IsExpired(now) && (
+                    (l.ResourceType.Equals("Server", StringComparison.OrdinalIgnoreCase) && serverSet.Contains(l.ResourceKey)) ||
+                    (l.ResourceType.Equals("Account", StringComparison.OrdinalIgnoreCase) && distinctAccounts.Any(a => AccountMatcher.Matches(a, l.ResourceKey)))))
+                .ToList();
+
+            if (relevant.Count > 0)
+            {
+                var details = string.Join("; ", relevant.Select(l => l.FormatHolderSummary(now)));
+                report.LockStatusMessage = $"DRY-RUN WARNING — Active team lock(s) detected: {details}";
+                progress?.Report(report.LockStatusMessage);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppDiagnostics.Warn(nameof(BatchOrchestrator), "Dry-run active lock inspection failed (non-fatal)", ex);
+        }
     }
 
     private async Task<List<string>> CheckServersReachableInParallelAsync(

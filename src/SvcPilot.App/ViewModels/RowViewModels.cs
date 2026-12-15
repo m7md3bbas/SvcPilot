@@ -7,6 +7,45 @@ public sealed record ServerFilterOption(string Hostname, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record TeamLockModeOption(TeamLockMode Mode, string Title, string Description)
+{
+    public override string ToString() => Title;
+}
+
+public sealed class ActiveLockRowViewModel
+{
+    public ActiveLockRowViewModel(LockLease model)
+    {
+        Model = model;
+    }
+
+    public LockLease Model { get; }
+
+    public string ResourceBadge => Model.ResourceType.Equals("Account", StringComparison.OrdinalIgnoreCase)
+        ? "AD Account"
+        : "Server";
+
+    public string ResourceKey => Model.ResourceKey;
+    public string HolderText => $"{Model.LockedBy} on {Model.Machine}";
+    public string LocationText => Model.HostLocation;
+
+    public string RemainingText
+    {
+        get
+        {
+            var remaining = Model.GetRemaining(DateTime.UtcNow);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return "Expiring now";
+            }
+
+            return remaining.TotalMinutes >= 1
+                ? $"{(int)remaining.TotalMinutes}m {remaining.Seconds}s left"
+                : $"{Math.Max(1, remaining.Seconds)}s left";
+        }
+    }
+}
+
 public sealed class ServerRowViewModel : ViewModelBase
 {
     private bool _enabled;

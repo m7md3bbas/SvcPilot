@@ -2,6 +2,15 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.6.0] - 2026-12-15
+### Added
+- **Team Distributed Locking (`Team Coordination` in Settings)** so multiple SysAdmins on different workstations cannot collide on the same server or Active Directory account:
+  - **Always-On Layer 1 Local Machine Lock (`LocalMutexLockManager`):** Thread-affinity-safe Windows Named `Mutex` preventing overlapping batches from two windows on the same workstation.
+  - **Server WMI Locks — No File Share Needed (`WmiTargetServerLockManager`):** Stores non-sensitive TTL lease metadata in `HKLM\SOFTWARE\SvcPilot\Locks` via native WMI `StdRegProv` over the existing WMI/RPC + `Connect As` channel (zero SMB share, zero database, zero agents), with write-then-verify fencing, deterministic sorted lock acquisition, rollback on partial contention, and an optional **Coordinator Server** for AD-account-wide locking across disjoint servers.
+  - **Shared Network Folder / SMB Locks (`FileShareLeaseLockManager`):** Strictly atomic `FileMode.CreateNew` lease files on a Windows SMB/UNC share with atomic rename stale-lock takeover.
+  - **Crash & Post-Rotation Safety:** Configurable lease TTL (default 10 min) with background heartbeat renewal, owner-`LockId`-checked release (never deletes a teammate's active lock), and automatic use of refreshed credentials when 1-step AD rotation updates the `Connect As` password mid-batch.
+  - **Active Team Locks Inspector & Guarded Force Unlock** in Settings, plus non-blocking active-lock warnings during **Dry-Run**.
+
 ## [1.5.0] - 2026-12-15
 ### Added
 - **Rebranded to `SvcPilot`** with a custom dark-slate + electric-cyan Windows 11 Fluent icon, `SvcPilot.exe` output, and automatic one-time migration of existing `%LocalAppData%\ServiceAccountGuard` server lists and DPAPI credentials.

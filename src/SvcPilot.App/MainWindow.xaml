@@ -891,6 +891,186 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Team Coordination (Distributed Locking) -->
+                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Team Coordination (Distributed Locking)"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Prevents two admins on different PCs from rotating the same AD account or updating the same server at the same time."
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,3,0,12" />
+
+                            <TextBlock Text="Locking Mode"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Margin="0,0,0,5" />
+                            <ComboBox ItemsSource="{Binding TeamLockModeOptions}"
+                                      SelectedItem="{Binding SelectedTeamLockMode, Mode=TwoWay}"
+                                      IsEnabled="{Binding IsNotBusy}"
+                                      Height="34"
+                                      FontSize="12.5"
+                                      Padding="10,5"
+                                      VerticalContentAlignment="Center" />
+                            <TextBlock Text="{Binding TeamLockModeDescription}"
+                                       FontSize="12"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+
+                            <!-- WMI Mode Options -->
+                            <StackPanel Margin="0,14,0,0"
+                                        Visibility="{Binding IsTeamLockWmiMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Optional Coordinator Server (for AD Account Lock)"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Margin="0,0,0,5" />
+                                <ComboBox IsEditable="True"
+                                          ItemsSource="{Binding CoordinatorServerSuggestions}"
+                                          Text="{Binding TeamLockCoordinatorServer, UpdateSourceTrigger=PropertyChanged}"
+                                          IsEnabled="{Binding IsNotBusy}"
+                                          Height="34"
+                                          FontSize="12.5"
+                                          Padding="10,5"
+                                          VerticalContentAlignment="Center" />
+                                <TextBlock Text="Optional: choose 1 always-on Windows server (e.g., your management or primary server) so teammates share a single Active Directory account lock even when targeting different servers. Leave blank for per-server locks only."
+                                           FontSize="11.5"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,5,0,0" />
+                            </StackPanel>
+
+                            <!-- Shared Folder Mode Options -->
+                            <StackPanel Margin="0,14,0,0"
+                                        Visibility="{Binding IsTeamLockSharedFolderMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Shared Lock Folder (Windows SMB / UNC Path)"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Margin="0,0,0,5" />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Browse..."
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            IsEnabled="{Binding IsNotBusy}"
+                                            Click="OnBrowseSharedLockFolderClick"
+                                            Margin="8,0,0,0" />
+                                    <TextBox Text="{Binding TeamLockSharedFolder, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}"
+                                             IsEnabled="{Binding IsNotBusy}"
+                                             Height="34" />
+                                </DockPanel>
+                                <TextBlock Text="Use a standard Windows SMB network share (e.g., \\FILESERVER\IT-Team\SvcPilotLocks). Avoid OneDrive or Dropbox synced folders."
+                                           FontSize="11.5"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,5,0,0" />
+                            </StackPanel>
+
+                            <!-- Lease TTL + Active Team Locks Inspector -->
+                            <StackPanel Margin="0,14,0,0"
+                                        Visibility="{Binding IsTeamLockDistributed, Converter={StaticResource BoolToVisibility}}">
+                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
+                                    <DockPanel>
+                                        <ComboBox DockPanel.Dock="Right"
+                                                  Width="110"
+                                                  Height="32"
+                                                  ItemsSource="{Binding TeamLockTtlOptions}"
+                                                  SelectedItem="{Binding TeamLockTtlMinutes, Mode=TwoWay}"
+                                                  IsEnabled="{Binding IsNotBusy}"
+                                                  VerticalContentAlignment="Center"
+                                                  ItemStringFormat="{}{0} min" />
+                                        <StackPanel Margin="0,0,16,0">
+                                            <TextBlock Text="Lease Timeout (Auto-Expiry)"
+                                                       FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                                            <TextBlock Text="Automatically renewed while a batch runs. If a PC crashes or loses network, its lock expires safely after this duration."
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource TextMutedBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,2,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right"
+                                                    Content="Check Active Locks"
+                                                    Style="{StaticResource SecondaryButtonStyle}"
+                                                    Command="{Binding RefreshActiveLocksCommand}" />
+                                            <StackPanel Margin="0,0,14,0">
+                                                <TextBlock Text="Active Team Locks"
+                                                           FontSize="13"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                                <TextBlock Text="{Binding ActiveLocksStatusText}"
+                                                           FontSize="12"
+                                                           Foreground="{StaticResource TextMutedBrush}"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <ItemsControl ItemsSource="{Binding ActiveTeamLocks}"
+                                                      Margin="0,10,0,0"
+                                                      Visibility="{Binding HasActiveTeamLocks, Converter={StaticResource BoolToVisibility}}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="#FFFBEB"
+                                                            BorderBrush="#FDE68A"
+                                                            BorderThickness="1"
+                                                            CornerRadius="6"
+                                                            Padding="12,9"
+                                                            Margin="0,0,0,8">
+                                                        <DockPanel>
+                                                            <Button DockPanel.Dock="Right"
+                                                                    Content="Force Unlock"
+                                                                    Style="{StaticResource DangerButtonStyle}"
+                                                                    Tag="{Binding}"
+                                                                    Click="OnForceUnlockClick"
+                                                                    VerticalAlignment="Center"
+                                                                    Margin="12,0,0,0" />
+                                                            <StackPanel>
+                                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                                                                    <Border Background="#FEF3C7" CornerRadius="4" Padding="6,2" Margin="0,0,8,0">
+                                                                        <TextBlock Text="{Binding ResourceBadge}"
+                                                                                   FontSize="11"
+                                                                                   FontWeight="SemiBold"
+                                                                                   Foreground="#92400E" />
+                                                                    </Border>
+                                                                    <TextBlock Text="{Binding ResourceKey}"
+                                                                               FontSize="13"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                                <TextBlock FontSize="12" Foreground="#78350F" TextWrapping="Wrap">
+                                                                    <Run Text="Held by " />
+                                                                    <Run Text="{Binding HolderText, Mode=OneWay}" FontWeight="SemiBold" />
+                                                                    <Run Text=" • " />
+                                                                    <Run Text="{Binding RemainingText, Mode=OneWay}" />
+                                                                    <Run Text=" (on " /><Run Text="{Binding LocationText, Mode=OneWay}" /><Run Text=")" />
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Permissions & Audit Folder -->
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>

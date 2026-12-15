@@ -97,6 +97,8 @@ public sealed class BatchUpdateReport
     public bool AdPasswordChangePerformed { get; set; }
     public bool AdPasswordChangeSucceeded { get; set; }
     public string AdPasswordChangeMessage { get; set; } = string.Empty;
+    public bool LockBlocked { get; set; }
+    public string LockStatusMessage { get; set; } = string.Empty;
     public string? CanaryServerApplied { get; set; }
     public List<ServiceUpdateOutcome> Outcomes { get; set; } = new();
 

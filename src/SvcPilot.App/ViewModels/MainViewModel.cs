@@ -36,6 +36,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private bool _isBusy;
     private bool _isRemoteCredentialRemembered;
     private string _statusMessage = "Ready.";
+    private string _activeLocksStatusText = "Click 'Check Active Locks' to inspect live team leases.";
     private string _searchText = string.Empty;
     private string _appliedSearchText = string.Empty;
     private ServerFilterOption? _selectedServerFilter;
@@ -99,8 +100,27 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         Servers = new ObservableCollection<ServerRowViewModel>();
         ServerFilterOptions = new ObservableCollection<ServerFilterOption>();
+        CoordinatorServerSuggestions = new ObservableCollection<string>();
+        ActiveTeamLocks = new ObservableCollection<ActiveLockRowViewModel>();
         Services = new BulkObservableCollection<ServiceRowViewModel>();
         ActivityLog = new ObservableCollection<string>();
+
+        TeamLockModeOptions =
+        [
+            new TeamLockModeOption(
+                TeamLockMode.LocalOnly,
+                "Local Machine Only (Single Admin)",
+                "Uses an always-on Windows named mutex on this PC. Zero writes to remote servers or shares."),
+            new TeamLockModeOption(
+                TeamLockMode.TargetServerWmi,
+                "Server WMI Locks — No File Share Needed (Recommended for Teams)",
+                "Stores temporary TTL lease locks in HKLM\\SOFTWARE\\SvcPilot\\Locks directly on each target server over WMI/RPC + Connect As. Add an optional Coordinator Server for AD-account-wide locking."),
+            new TeamLockModeOption(
+                TeamLockMode.SharedFolder,
+                "Shared Network Folder (SMB / UNC)",
+                "Uses strictly atomic lock files on a shared Windows network folder (e.g., \\\\FILESERVER\\TeamShare\\SvcPilotLocks) for both AD account and per-server locks.")
+        ];
+        TeamLockTtlOptions = [5, 10, 15, 20, 30];
 
         FilteredServices = CollectionViewSource.GetDefaultView(Services);
         FilteredServices.Filter = FilterServiceRow;
@@ -132,6 +152,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         ScanCommand = new AsyncRelayCommand(ScanAllAsync, () => !IsBusy);
         RefreshAdHealthCommand = new AsyncRelayCommand(() => RefreshAdHealthAsync(forceLive: true), () => !IsBusy);
         StartStoppedAutoCommand = new AsyncRelayCommand(StartStoppedAutoServicesAsync, () => !IsBusy && StoppedAutoAlertCount > 0);
+        RefreshActiveLocksCommand = new AsyncRelayCommand(RefreshActiveLocksAsync, () => !IsBusy && IsTeamLockDistributed);
         RemoveServerCommand = new RelayCommand(RemoveSelectedServer, () => SelectedServer is not null && !IsBusy);
         SelectAllVisibleCommand = new RelayCommand(() => SetSelectionOnVisible(true), () => !IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetSelectionOnAll(false), () => !IsBusy);
@@ -173,12 +194,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<ServerRowViewModel> Servers { get; }
     public ObservableCollection<ServerFilterOption> ServerFilterOptions { get; }
+    public ObservableCollection<string> CoordinatorServerSuggestions { get; }
+    public ObservableCollection<ActiveLockRowViewModel> ActiveTeamLocks { get; }
+    public IReadOnlyList<TeamLockModeOption> TeamLockModeOptions { get; }
+    public IReadOnlyList<int> TeamLockTtlOptions { get; }
     public BulkObservableCollection<ServiceRowViewModel> Services { get; }
     public ICollectionView FilteredServices { get; }
     public ObservableCollection<string> ActivityLog { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.6.0"}";
 
     public bool IsElevated { get; }
     public bool IsNotElevated => !IsElevated;
@@ -197,6 +222,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public AsyncRelayCommand ScanCommand { get; }
     public AsyncRelayCommand RefreshAdHealthCommand { get; }
     public AsyncRelayCommand StartStoppedAutoCommand { get; }
+    public AsyncRelayCommand RefreshActiveLocksCommand { get; }
     public RelayCommand RemoveServerCommand { get; }
     public RelayCommand SelectAllVisibleCommand { get; }
     public RelayCommand ClearSelectionCommand { get; }
@@ -460,6 +486,96 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 ? "Enabled auto-elevation to Administrator on manual launch."
                 : "Disabled auto-elevation on launch.");
         }
+    }
+
+    public TeamLockModeOption SelectedTeamLockMode
+    {
+        get => TeamLockModeOptions.FirstOrDefault(o => o.Mode == _settings.TeamLockMode) ?? TeamLockModeOptions[0];
+        set
+        {
+            if (value is null || _settings.TeamLockMode == value.Mode)
+            {
+                return;
+            }
+
+            _settings.TeamLockMode = value.Mode;
+            SaveSettings();
+            ActiveTeamLocks.Clear();
+            ActiveLocksStatusText = IsTeamLockDistributed
+                ? "Click 'Check Active Locks' to inspect live team leases."
+                : "Distributed team locking is off (local machine mutex remains active).";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(TeamLockModeDescription));
+            OnPropertyChanged(nameof(IsTeamLockDistributed));
+            OnPropertyChanged(nameof(IsTeamLockWmiMode));
+            OnPropertyChanged(nameof(IsTeamLockSharedFolderMode));
+            OnPropertyChanged(nameof(HasActiveTeamLocks));
+            RefreshActiveLocksCommand.RaiseCanExecuteChanged();
+            LogActivity($"Team locking mode changed to: {value.Title}");
+        }
+    }
+
+    public string TeamLockModeDescription => SelectedTeamLockMode.Description;
+    public bool IsTeamLockDistributed => _settings.TeamLockMode != TeamLockMode.LocalOnly;
+    public bool IsTeamLockWmiMode => _settings.TeamLockMode == TeamLockMode.TargetServerWmi;
+    public bool IsTeamLockSharedFolderMode => _settings.TeamLockMode == TeamLockMode.SharedFolder;
+    public bool HasActiveTeamLocks => ActiveTeamLocks.Count > 0;
+
+    public string TeamLockCoordinatorServer
+    {
+        get => _settings.TeamLockCoordinatorServer;
+        set
+        {
+            var normalized = value?.Trim() ?? string.Empty;
+            if (string.Equals(_settings.TeamLockCoordinatorServer, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _settings.TeamLockCoordinatorServer = normalized;
+            SaveSettings();
+            OnPropertyChanged();
+        }
+    }
+
+    public string TeamLockSharedFolder
+    {
+        get => _settings.TeamLockSharedFolder;
+        set
+        {
+            var normalized = value?.Trim() ?? string.Empty;
+            if (string.Equals(_settings.TeamLockSharedFolder, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _settings.TeamLockSharedFolder = normalized;
+            SaveSettings();
+            OnPropertyChanged();
+        }
+    }
+
+    public int TeamLockTtlMinutes
+    {
+        get => _settings.TeamLockTtlMinutes;
+        set
+        {
+            var clamped = Math.Clamp(value, 2, 60);
+            if (_settings.TeamLockTtlMinutes == clamped)
+            {
+                return;
+            }
+
+            _settings.TeamLockTtlMinutes = clamped;
+            SaveSettings();
+            OnPropertyChanged();
+        }
+    }
+
+    public string ActiveLocksStatusText
+    {
+        get => _activeLocksStatusText;
+        private set => SetProperty(ref _activeLocksStatusText, value);
     }
 
     public bool IsBusy
@@ -870,7 +986,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         IsBusy = true;
         try
         {
-            var orchestrator = new BatchOrchestrator(GetAdService(), GetUpdater());
+            var lockManager = BatchLockManagerFactory.Create(_settings, IsDemoMode);
+            var orchestrator = new BatchOrchestrator(GetAdService(), GetUpdater(), lockManager: lockManager);
             var progress = new Progress<string>(msg =>
             {
                 StatusMessage = msg;
@@ -936,9 +1053,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             RecomputeSummaryCounters();
             FilteredServices.Refresh();
-            StatusMessage = report.WasDryRun
-                ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed."
-                : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed, {report.RegressionCount} state regression(s).";
+            StatusMessage = report.LockBlocked
+                ? report.LockStatusMessage
+                : report.WasDryRun
+                    ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed."
+                    : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed, {report.RegressionCount} state regression(s).";
 
             return report;
         }
@@ -1079,7 +1198,127 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
 
         SelectedServer = null;
+        RebuildCoordinatorSuggestions();
         NotifyServerCounters();
+    }
+
+    private void RebuildCoordinatorSuggestions()
+    {
+        CoordinatorServerSuggestions.Clear();
+        foreach (var srv in Servers)
+        {
+            if (!string.IsNullOrWhiteSpace(srv.Hostname))
+            {
+                CoordinatorServerSuggestions.Add(srv.Hostname);
+            }
+        }
+    }
+
+    public async Task RefreshActiveLocksAsync()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        if (IsDemoMode)
+        {
+            ActiveTeamLocks.Clear();
+            OnPropertyChanged(nameof(HasActiveTeamLocks));
+            ActiveLocksStatusText = "Demo Mode uses a local simulated lock only — switch to Live Mode to inspect remote team locks.";
+            return;
+        }
+
+        if (!IsTeamLockDistributed)
+        {
+            ActiveTeamLocks.Clear();
+            OnPropertyChanged(nameof(HasActiveTeamLocks));
+            ActiveLocksStatusText = "Distributed team locking is off (Local Machine Only).";
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            ActiveLocksStatusText = "Checking active team locks...";
+            var lockManager = BatchLockManagerFactory.Create(_settings, isDemoMode: false);
+            var hosts = Servers.Where(s => s.Enabled).Select(s => s.Hostname).ToList();
+            var accounts = Services
+                .Select(s => s.AccountName)
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var inspected = await lockManager.InspectLocksAsync(hosts, accounts, _remoteSession);
+
+            ActiveTeamLocks.Clear();
+            foreach (var lease in inspected.ActiveLeases)
+            {
+                ActiveTeamLocks.Add(new ActiveLockRowViewModel(lease));
+            }
+
+            OnPropertyChanged(nameof(HasActiveTeamLocks));
+
+            if (ActiveTeamLocks.Count == 0)
+            {
+                ActiveLocksStatusText = inspected.Warnings.Count > 0
+                    ? $"No active locks found ({inspected.Warnings.Count} server warning(s) — check Activity Log)."
+                    : $"No active team locks detected across {lockManager.ProviderName}.";
+            }
+            else
+            {
+                ActiveLocksStatusText = $"{ActiveTeamLocks.Count} active team lock(s) currently held.";
+            }
+
+            foreach (var w in inspected.Warnings)
+            {
+                LogActivity($"[LOCK INSPECT] {w}");
+            }
+
+            StatusMessage = ActiveLocksStatusText;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Failed inspecting active team locks", ex);
+            ActiveLocksStatusText = $"Could not inspect team locks: {ex.Message}";
+            StatusMessage = ActiveLocksStatusText;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task<(bool Success, string Message)> ForceUnlockLeaseAsync(ActiveLockRowViewModel row)
+    {
+        if (IsBusy || IsDemoMode)
+        {
+            return (false, "Cannot force unlock while busy or in Demo Mode.");
+        }
+
+        IsBusy = true;
+        try
+        {
+            var lockManager = BatchLockManagerFactory.Create(_settings, isDemoMode: false);
+            var (ok, msg) = await lockManager.ForceUnlockAsync(row.Model, _remoteSession);
+            LogActivity($"[FORCE UNLOCK] {msg}");
+            StatusMessage = msg;
+
+            if (ok)
+            {
+                ActiveTeamLocks.Remove(row);
+                OnPropertyChanged(nameof(HasActiveTeamLocks));
+                ActiveLocksStatusText = ActiveTeamLocks.Count == 0
+                    ? "Lock removed. No active team locks remaining."
+                    : $"{ActiveTeamLocks.Count} active team lock(s) remaining.";
+            }
+
+            return (ok, msg);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private void RemoveSelectedServer()
@@ -1512,6 +1751,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         ScanCommand.RaiseCanExecuteChanged();
         RefreshAdHealthCommand.RaiseCanExecuteChanged();
         StartStoppedAutoCommand.RaiseCanExecuteChanged();
+        RefreshActiveLocksCommand.RaiseCanExecuteChanged();
         RemoveServerCommand.RaiseCanExecuteChanged();
         SelectAllVisibleCommand.RaiseCanExecuteChanged();
         ClearSelectionCommand.RaiseCanExecuteChanged();
