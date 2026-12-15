@@ -59,7 +59,7 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.6.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.6.1-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed).
 

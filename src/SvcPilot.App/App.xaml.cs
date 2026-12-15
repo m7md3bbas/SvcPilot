@@ -8,6 +8,8 @@ namespace SvcPilot.App;
 
 public partial class App : Application
 {
+    private SingleInstanceGuard? _singleInstanceGuard;
+
     public static bool LaunchedAtWindowsStartup { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -20,17 +22,50 @@ public partial class App : Application
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         var skipAutoElevate = e.Args.Any(a =>
             a.Equals("--no-elevate", StringComparison.OrdinalIgnoreCase));
+        var isRestarting = e.Args.Any(a =>
+            a.Equals("--restarting", StringComparison.OrdinalIgnoreCase));
+
+        // Enforce single instance per Windows user session before triggering UAC or creating windows
+        var handoverWait = isRestarting ? TimeSpan.FromSeconds(5) : TimeSpan.Zero;
+        var singleInstance = SingleInstanceGuard.TryAcquire(waitForHandover: handoverWait);
+        if (!singleInstance.IsPrimaryInstance)
+        {
+            if (!singleInstance.SignaledExistingInstance &&
+                singleInstance.ExistingInstanceIsElevated &&
+                !LaunchedAtWindowsStartup)
+            {
+                MessageBox.Show(
+                    "SvcPilot is already running as Administrator in this Windows session.",
+                    "SvcPilot",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+
+            Shutdown();
+            return;
+        }
+
+        _singleInstanceGuard = singleInstance.Guard;
 
         // Optional auto-elevation for manual launches (skipped during --startup so Windows Startup never fails)
         if (!LaunchedAtWindowsStartup && !skipAutoElevate && !IsAdministrator())
         {
             var settings = new SettingsStore().Load();
-            if (settings.AlwaysRunAsAdministrator && TryRelaunchElevated())
+            if (settings.AlwaysRunAsAdministrator)
             {
-                Shutdown();
-                return;
+                ReleaseSingleInstanceForRestart();
+                if (TryRelaunchElevated())
+                {
+                    Shutdown();
+                    return;
+                }
+
+                // User declined UAC — reclaim single-instance lock and continue as Standard User
+                ReacquireSingleInstanceAfterCancelledRestart();
             }
         }
+
+        AttachActivationHandler();
 
         DispatcherUnhandledException += (_, args) =>
         {
@@ -46,6 +81,74 @@ public partial class App : Application
         var mainWindow = new MainWindow(LaunchedAtWindowsStartup);
         MainWindow = mainWindow;
         mainWindow.Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        ReleaseSingleInstanceForRestart();
+        base.OnExit(e);
+    }
+
+    public void ReleaseSingleInstanceForRestart()
+    {
+        if (_singleInstanceGuard is null)
+        {
+            return;
+        }
+
+        _singleInstanceGuard.ActivationRequested -= OnActivationRequested;
+        _singleInstanceGuard.Dispose();
+        _singleInstanceGuard = null;
+    }
+
+    public void ReacquireSingleInstanceAfterCancelledRestart()
+    {
+        if (_singleInstanceGuard is not null)
+        {
+            return;
+        }
+
+        var result = SingleInstanceGuard.TryAcquire();
+        if (result.IsPrimaryInstance)
+        {
+            _singleInstanceGuard = result.Guard;
+            AttachActivationHandler();
+        }
+    }
+
+    private void AttachActivationHandler()
+    {
+        if (_singleInstanceGuard is not null)
+        {
+            _singleInstanceGuard.ActivationRequested -= OnActivationRequested;
+            _singleInstanceGuard.ActivationRequested += OnActivationRequested;
+        }
+    }
+
+    private void OnActivationRequested()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (MainWindow is not Window window)
+            {
+                return;
+            }
+
+            if (!window.IsVisible)
+            {
+                window.Show();
+            }
+
+            if (window.WindowState == WindowState.Minimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+
+            window.Activate();
+            window.Topmost = true;
+            window.Topmost = false;
+            window.Focus();
+        });
     }
 
     private static bool IsAdministrator()
@@ -74,7 +177,7 @@ public partial class App : Application
             Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = "--no-elevate",
+                Arguments = "--no-elevate --restarting",
                 UseShellExecute = true,
                 Verb = "runas"
             });

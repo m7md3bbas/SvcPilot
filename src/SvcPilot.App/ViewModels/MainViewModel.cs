@@ -203,7 +203,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public ObservableCollection<string> ActivityLog { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.6.0"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.6.1"}";
 
     public bool IsElevated { get; }
     public bool IsNotElevated => !IsElevated;

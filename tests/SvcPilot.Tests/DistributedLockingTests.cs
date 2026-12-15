@@ -7,6 +7,54 @@ namespace SvcPilot.Tests;
 public sealed class DistributedLockingTests
 {
     [Fact]
+    public async Task SingleInstanceGuard_BlocksSecondInstance_AndSignalsFirstToActivate()
+    {
+        var baseName = $"SvcPilot.TestSingle.{Guid.NewGuid():N}";
+        var activated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var first = SingleInstanceGuard.TryAcquire(baseName);
+        Assert.True(first.IsPrimaryInstance);
+        Assert.NotNull(first.Guard);
+
+        using (first.Guard)
+        {
+            first.Guard!.ActivationRequested += () => activated.TrySetResult(true);
+
+            var second = SingleInstanceGuard.TryAcquire(baseName);
+            Assert.False(second.IsPrimaryInstance);
+            Assert.Null(second.Guard);
+            Assert.True(second.SignaledExistingInstance);
+
+            var completed = await Task.WhenAny(activated.Task, Task.Delay(2000));
+            Assert.Same(activated.Task, completed);
+            Assert.True(await activated.Task);
+        }
+    }
+
+    [Fact]
+    public async Task SingleInstanceGuard_AllowsHandover_WhenFirstReleasesDuringWait()
+    {
+        var baseName = $"SvcPilot.TestHandover.{Guid.NewGuid():N}";
+        var first = SingleInstanceGuard.TryAcquire(baseName);
+        Assert.True(first.IsPrimaryInstance);
+        Assert.NotNull(first.Guard);
+
+        // Simulate Restart as Admin releasing the old instance 150ms after the new process starts
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(150);
+            first.Guard!.Dispose();
+        });
+
+        var restarted = await Task.Run(() =>
+            SingleInstanceGuard.TryAcquire(baseName, waitForHandover: TimeSpan.FromSeconds(3)));
+
+        Assert.True(restarted.IsPrimaryInstance);
+        Assert.NotNull(restarted.Guard);
+        restarted.Guard!.Dispose();
+    }
+
+    [Fact]
     public async Task LocalMutexLockManager_BlocksSecondCallerAndReleasesAcrossThreads()
     {
         var mutexName = $"Local\\SvcPilot.Test.{Guid.NewGuid():N}";

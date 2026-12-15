@@ -2,6 +2,10 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.6.1] - 2026-12-15
+### Added
+- **Single-Instance App Mode (`SingleInstanceGuard`):** Launching `SvcPilot.exe` a second time in the same Windows user session no longer opens a duplicate window — instead it restores and focuses the already-open window while preserving seamless handover for **Restart as Admin**, **Always run as Administrator**, and multi-session RDP jump servers.
+
 ## [1.6.0] - 2026-12-15
 ### Added
 - **Team Distributed Locking (`Team Coordination` in Settings)** so multiple SysAdmins on different workstations cannot collide on the same server or Active Directory account:

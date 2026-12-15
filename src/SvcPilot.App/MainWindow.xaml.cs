@@ -61,11 +61,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        var app = Application.Current as App;
         try
         {
+            app?.ReleaseSingleInstanceForRestart();
             Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
+                Arguments = "--no-elevate --restarting",
                 UseShellExecute = true,
                 Verb = "runas"
             });
@@ -73,10 +76,12 @@ public partial class MainWindow : Window
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
-            // User canceled the UAC elevation prompt
+            // User canceled the UAC elevation prompt; reclaim single-instance lock
+            app?.ReacquireSingleInstanceAfterCancelledRestart();
         }
         catch (Exception ex)
         {
+            app?.ReacquireSingleInstanceAfterCancelledRestart();
             MessageBox.Show(
                 this,
                 $"Unable to restart as Administrator:\n\n{ex.Message}",
