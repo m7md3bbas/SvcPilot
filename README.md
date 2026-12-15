@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="assets/icon-256.png" alt="SvcPilot Icon" width="64" />
+  <img src="assets/icon-512.png" alt="SvcPilot Icon" width="72" />
 </p>
 
 # SvcPilot

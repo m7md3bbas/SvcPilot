@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\SvcPilot.Core\SvcPilot.Core.csproj" />
     <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\logo-256.png" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -31,9 +31,9 @@
 
                 <!-- Minimal Brand Header -->
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="4,0,0,22">
-                    <Image Source="pack://application:,,,/Assets/app.ico"
-                           Width="28"
-                           Height="28"
+                    <Image Source="pack://application:,,,/Assets/logo-256.png"
+                           Width="32"
+                           Height="32"
                            Margin="0,0,10,0"
                            VerticalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality" />
