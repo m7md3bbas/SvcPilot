@@ -1,9 +1,10 @@
 # Changelog
 
-All notable changes to **ServiceAccountGuard** are documented in this file.
+All notable changes to **SvcPilot** are documented in this file.
 
 ## [1.5.0] - 2026-12-15
 ### Added
+- **Rebranded to `SvcPilot`** with a custom dark-slate + electric-cyan Windows 11 Fluent icon, `SvcPilot.exe` output, and automatic one-time migration of existing `%LocalAppData%\ServiceAccountGuard` server lists and DPAPI credentials.
 - **Multi-keyword service name filtering** (comma-separated terms such as `AX, Agent`), inline search placeholder, one-click clear (`✕`), and live `Showing X of Y` match counter.
 - **Server filter dropdown** on the Services dashboard (`All servers` or any individual scanned server).
 - **Click-to-sort column headers** (`Service`, `Server`, `Type`, `Log On Account`, `Status`, `Notes`).

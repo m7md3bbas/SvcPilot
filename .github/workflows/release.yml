@@ -41,12 +41,12 @@ jobs:
 
       - name: Restore & Test
         run: |
-          dotnet restore ServiceAccountGuard.sln
-          dotnet test ServiceAccountGuard.sln -c Release --verbosity normal
+          dotnet restore SvcPilot.sln
+          dotnet test SvcPilot.sln -c Release --verbosity normal
 
       - name: Publish Single-File Portable Executable (win-x64)
         run: |
-          dotnet publish src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj `
+          dotnet publish src/SvcPilot.App/SvcPilot.App.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
@@ -65,21 +65,21 @@ jobs:
           $staging = "dist/bundle"
           New-Item -ItemType Directory -Path $staging -Force | Out-Null
 
-          Copy-Item "dist/win-x64/ServiceAccountGuard.exe" "$staging/ServiceAccountGuard.exe"
+          Copy-Item "dist/win-x64/SvcPilot.exe" "$staging/SvcPilot.exe"
           Copy-Item "README.md" "$staging/README.md"
           Copy-Item "SECURITY.md" "$staging/SECURITY.md"
           Copy-Item "LICENSE" "$staging/LICENSE"
           Copy-Item "servers.example.json" "$staging/servers.example.json"
 
-          $zipName = "ServiceAccountGuard-$tag-win-x64.zip"
+          $zipName = "SvcPilot-$tag-win-x64.zip"
           Compress-Archive -Path "$staging/*" -DestinationPath "dist/$zipName" -Force
 
-          $exeStandalone = "dist/ServiceAccountGuard-$tag-win-x64.exe"
-          Copy-Item "dist/win-x64/ServiceAccountGuard.exe" $exeStandalone
+          $exeStandalone = "dist/SvcPilot-$tag-win-x64.exe"
+          Copy-Item "dist/win-x64/SvcPilot.exe" $exeStandalone
 
           $hashes = @(
             "$( (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower() )  $zipName"
-            "$( (Get-FileHash $exeStandalone -Algorithm SHA256).Hash.ToLower() )  ServiceAccountGuard-$tag-win-x64.exe"
+            "$( (Get-FileHash $exeStandalone -Algorithm SHA256).Hash.ToLower() )  SvcPilot-$tag-win-x64.exe"
           )
           $hashes | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
 
@@ -87,9 +87,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: ServiceAccountGuard ${{ steps.version.outputs.tag }}
+          name: SvcPilot ${{ steps.version.outputs.tag }}
           generate_release_notes: true
           files: |
-            dist/ServiceAccountGuard-${{ steps.version.outputs.tag }}-win-x64.zip
-            dist/ServiceAccountGuard-${{ steps.version.outputs.tag }}-win-x64.exe
+            dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.zip
+            dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.exe
             dist/SHA256SUMS.txt

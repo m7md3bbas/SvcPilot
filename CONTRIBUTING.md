@@ -1,13 +1,13 @@
-# Contributing to ServiceAccountGuard
+# Contributing to SvcPilot
 
-Thank you for your interest in contributing to **ServiceAccountGuard**! Forks, bug reports, security reviews, documentation improvements, and pull requests are welcome.
+Thank you for your interest in contributing to **SvcPilot**! Forks, bug reports, security reviews, documentation improvements, and pull requests are welcome.
 
 ## How to Contribute
 
 1. **Fork the repository** on GitHub and clone your fork locally:
    ```powershell
-   git clone https://github.com/<your-username>/ServiceAccountGuard.git
-   cd ServiceAccountGuard
+   git clone https://github.com/<your-username>/SvcPilot.git
+   cd SvcPilot
    ```
 2. **Create a feature or fix branch** from `main`:
    ```powershell
@@ -15,8 +15,8 @@ Thank you for your interest in contributing to **ServiceAccountGuard**! Forks, b
    ```
 3. **Build & run unit tests** (requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows):
    ```powershell
-   dotnet build ServiceAccountGuard.sln -c Release
-   dotnet test ServiceAccountGuard.sln -c Release
+   dotnet build SvcPilot.sln -c Release
+   dotnet test SvcPilot.sln -c Release
    ```
 4. **Test safely using Demo Mode** (check **Demo Mode (Simulated)** in the top bar) before testing against any real lab server.
 5. **Commit your changes** with clear commit messages and push to your fork.
@@ -34,13 +34,13 @@ Because this tool manages privileged Windows and SQL Server service accounts, al
 ## Good First Areas to Contribute
 
 - **v1.1:** Windows Scheduled Tasks discovery/updater, IIS Application Pool discovery/updater, Active Directory OU server picker.
-- **v1.2:** System Tray background monitor, Teams/Slack webhook alerts, CLI runner (`ServiceAccountGuard.Cli`) reusing `ServiceAccountGuard.Core`.
+- **v1.2:** System Tray background monitor, Teams/Slack webhook alerts, CLI runner (`SvcPilot.Cli`) reusing `SvcPilot.Core`.
 - **Quality:** Additional unit tests, UI accessibility improvements, and localization.
 
 ## Code Style
 
 - Target `.NET 8` (`net8.0-windows`) with nullable reference types enabled (`<Nullable>enable</Nullable>`).
-- Keep all business logic inside `ServiceAccountGuard.Core` (free of WPF dependencies) so it stays reusable for CLI tools and unit tests.
+- Keep all business logic inside `SvcPilot.Core` (free of WPF dependencies) so it stays reusable for CLI tools and unit tests.
 - Keep zero build warnings (`dotnet build -c Release`).
 
 By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE) and follow the [Code of Conduct](CODE_OF_CONDUCT.md).

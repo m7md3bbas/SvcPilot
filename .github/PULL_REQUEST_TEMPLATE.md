@@ -8,8 +8,8 @@ Briefly describe the change and link any related issue (e.g., `Fixes #12`).
 - [ ] Documentation / tests
 
 ## Testing Performed
-- [ ] `dotnet build ServiceAccountGuard.sln -c Release` succeeds with 0 warnings/errors
-- [ ] `dotnet test ServiceAccountGuard.sln -c Release` passes all tests
+- [ ] `dotnet build SvcPilot.sln -c Release` succeeds with 0 warnings/errors
+- [ ] `dotnet test SvcPilot.sln -c Release` passes all tests
 - [ ] Verified in Demo Mode (and/or isolated test lab)
 
 ## Security & Privacy Checklist

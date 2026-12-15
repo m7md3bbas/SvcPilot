@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We pledge to make participation in **ServiceAccountGuard** a welcoming, respectful, and harassment-free experience for everyone, regardless of background, experience level, or identity.
+We pledge to make participation in **SvcPilot** a welcoming, respectful, and harassment-free experience for everyone, regardless of background, experience level, or identity.
 
 ## Expected Behavior
 

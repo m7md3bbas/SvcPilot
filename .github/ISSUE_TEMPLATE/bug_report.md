@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug or unexpected behavior in ServiceAccountGuard
+about: Report a bug or unexpected behavior in SvcPilot
 title: '[Bug]: '
 labels: bug
 assignees: ''
@@ -22,7 +22,7 @@ A clear and concise description of what happened.
 What you expected to happen.
 
 ## Environment
-- **ServiceAccountGuard Version:** (e.g., v1.0.0)
+- **SvcPilot Version:** (e.g., v1.0.0)
 - **Client OS:** (e.g., Windows 11 23H2)
 - **Target Server OS:** (e.g., Windows Server 2022)
 - **SQL Server Version (if applicable):** (e.g., SQL Server 2022)

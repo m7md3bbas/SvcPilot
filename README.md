@@ -1,26 +1,26 @@
 <p align="left">
-  <img src="assets/icon-256.png" alt="ServiceAccountGuard Icon" width="64" />
+  <img src="assets/icon-256.png" alt="SvcPilot Icon" width="64" />
 </p>
 
-# ServiceAccountGuard
+# SvcPilot
 
-[![Build & Test](https://github.com/m7md3bbas/ServiceAccountGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/m7md3bbas/ServiceAccountGuard/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/m7md3bbas/ServiceAccountGuard?color=0067C0)](https://github.com/m7md3bbas/ServiceAccountGuard/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server-0078D4)](https://github.com/m7md3bbas/ServiceAccountGuard/releases)
+[![Build & Test](https://github.com/m7md3bbas/SvcPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/m7md3bbas/SvcPilot/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/m7md3bbas/SvcPilot?color=0067C0)](https://github.com/m7md3bbas/SvcPilot/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server-0078D4)](https://github.com/m7md3bbas/SvcPilot/releases)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20LTS-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 An open-source, **agentless Windows & SQL Server Service Account Manager** built with **.NET 8 (WPF)**.
 
-Stop RDPing into 10+ servers every time a domain service account password rotates. `ServiceAccountGuard` gives Windows System Administrators **one clean desktop screen** to audit every server, spot stopped `Automatic` services on login, track Active Directory password expiration, and rotate credentials safely across Windows Services and SQL Server — with zero server agents and zero database setup.
+Stop RDPing into 10+ servers every time a domain service account password rotates. `SvcPilot` gives Windows System Administrators **one clean desktop screen** to audit every server, spot stopped `Automatic` services on login, track Active Directory password expiration, and rotate credentials safely across Windows Services and SQL Server — with zero server agents and zero database setup.
 
-> **Best Practice Note:** Whenever your applications and servers support it, Microsoft recommends migrating services (including SQL Server) to **Group Managed Service Accounts (gMSA)** so Active Directory rotates passwords automatically. `ServiceAccountGuard` helps you safely manage existing accounts today **and** highlights gMSA migration candidates across your fleet.
+> **Best Practice Note:** Whenever your applications and servers support it, Microsoft recommends migrating services (including SQL Server) to **Group Managed Service Accounts (gMSA)** so Active Directory rotates passwords automatically. `SvcPilot` helps you safely manage existing accounts today **and** highlights gMSA migration candidates across your fleet.
 
 ---
 
-## Why ServiceAccountGuard?
+## Why SvcPilot?
 
-| Manual Process (`services.msc` + SQL Config Manager) | With ServiceAccountGuard |
+| Manual Process (`services.msc` + SQL Config Manager) | With SvcPilot |
 | :--- | :--- |
 | RDP into every server one by one after a password change | Scan **all servers in parallel** from one workstation |
 | Easy to miss a service and trigger AD account lockouts | **AD pre-validation** + **pre-flight reachability check** before touching AD |
@@ -47,9 +47,9 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 
 See [SECURITY.md](SECURITY.md) for the complete security policy:
 
-- **Zero plaintext password persistence:** Batch passwords are never saved; optional **Remember me** uses per-user **Windows DPAPI** (`%LocalAppData%\ServiceAccountGuard\connectas.dpapi`).
+- **Zero plaintext password persistence:** Batch passwords are never saved; optional **Remember me** uses per-user **Windows DPAPI** (`%LocalAppData%\SvcPilot\connectas.dpapi`).
 - **In-memory zeroing:** Owned `char[]` and decrypted `byte[]` buffers are cleared (`Array.Clear`) immediately in `finally` / `Dispose()` blocks.
-- **Local operational files kept out of Git:** Server lists (`servers.json`), settings, DPAPI files, diagnostics logs, and CSV audit logs live in `%LocalAppData%\ServiceAccountGuard` and are excluded via `.gitignore`.
+- **Local operational files kept out of Git:** Server lists (`servers.json`), settings, DPAPI files, diagnostics logs, and CSV audit logs live in `%LocalAppData%\SvcPilot` and are excluded via `.gitignore`.
 - **Zero telemetry:** No outbound internet connections; all traffic stays strictly inside your local Windows domain.
 
 ---
@@ -57,16 +57,16 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `ServiceAccountGuard-v1.5.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/ServiceAccountGuard/releases/latest).
+1. Download `SvcPilot-v1.5.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Extract and run `ServiceAccountGuard.exe` (no installation needed).
+3. Extract and run `SvcPilot.exe` (no installation needed).
 
 ### Option B — Build & Test From Source
 Requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows:
 ```powershell
-dotnet build ServiceAccountGuard.sln -c Release
-dotnet test ServiceAccountGuard.sln -c Release
-dotnet run --project src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj
+dotnet build SvcPilot.sln -c Release
+dotnet test SvcPilot.sln -c Release
+dotnet run --project src/SvcPilot.App/SvcPilot.App.csproj
 ```
 
 ### Live Mode & Demo Mode
@@ -79,12 +79,12 @@ dotnet run --project src/ServiceAccountGuard.App/ServiceAccountGuard.App.csproj
 ## Architecture
 
 ```text
-ServiceAccountGuard/
+SvcPilot/
 ├── src/
-│   ├── ServiceAccountGuard.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
-│   └── ServiceAccountGuard.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
+│   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
+│   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── ServiceAccountGuard.Tests/  # 53+ xUnit tests (matching, concurrency, DPAPI, SQL safety, dedup)
+│   └── SvcPilot.Tests/  # 53+ xUnit tests (matching, concurrency, DPAPI, SQL safety, dedup)
 ├── assets/icon-256.png             # App icon
 ├── servers.example.json            # Sample server inventory template
 ├── CHANGELOG.md                    # Release history
@@ -100,7 +100,7 @@ ServiceAccountGuard/
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 - **v1.5 (Current):** Multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, Settings About card, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
-- **v1.6 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`ServiceAccountGuard.Cli`).
+- **v1.6 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
 
 ---
 
