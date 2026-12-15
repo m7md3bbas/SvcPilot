@@ -6,6 +6,7 @@
 
 [![Build & Test](https://github.com/m7md3bbas/SvcPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/m7md3bbas/SvcPilot/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/m7md3bbas/SvcPilot?color=0067C0)](https://github.com/m7md3bbas/SvcPilot/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/m7md3bbas/SvcPilot/total?color=15803D&label=downloads)](https://github.com/m7md3bbas/SvcPilot/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server-0078D4)](https://github.com/m7md3bbas/SvcPilot/releases)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20LTS-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
