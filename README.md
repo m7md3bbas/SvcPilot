@@ -21,6 +21,19 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 
 ---
 
+## Screenshots
+
+### Services Dashboard — Fleet Audit, AD Expiry & Stopped Alerts
+![SvcPilot Services Dashboard](assets/screenshots/services-dashboard.jpg)
+
+| Connect As (Remote Auth + Opt-In Windows DPAPI) | Team Coordination (Zero-Share WMI Distributed Locking) |
+| :---: | :---: |
+| ![Connect As Dialog](assets/screenshots/connect-as-dpapi.jpg) | ![Team Distributed Locking Settings](assets/screenshots/team-locking-settings.jpg) |
+
+*(Screenshots captured in built-in **Demo Mode** using simulated `CONTOSO` lab servers.)*
+
+---
+
 ## Why SvcPilot?
 
 | Manual Process (`services.msc` + SQL Config Manager) | With SvcPilot |
@@ -93,7 +106,8 @@ SvcPilot/
 │   └── SvcPilot.Tests/  # 67 xUnit tests (matching, concurrency, team locks, single-instance, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png                # App icon
-│   └── social-preview.jpg          # GitHub Social Preview banner (1280x640)
+│   ├── social-preview.jpg          # GitHub Social Preview banner (1280x640)
+│   └── screenshots/                # Demo Mode UI screenshots
 ├── servers.example.json            # Sample server inventory template
 ├── CHANGELOG.md                    # Release history
 ├── SECURITY.md                     # Credential handling & security policy
