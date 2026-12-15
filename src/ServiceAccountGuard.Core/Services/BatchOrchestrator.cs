@@ -2,17 +2,29 @@ using ServiceAccountGuard.Core.Models;
 
 namespace ServiceAccountGuard.Core.Services;
 
+/// <summary>
+/// Orchestrates multi-server service credential updates with:
+/// - Single-gate AD credential pre-validation or 1-step AD password rotation
+/// - Parallel pre-flight WMI reachability checks across servers
+/// - Hybrid execution: bounded parallel across distinct servers (default 4),
+///   strictly sequential within each server to preserve dependency order and avoid SCM lock conflicts.
+/// </summary>
 public sealed class BatchOrchestrator
 {
+    public const int DefaultMaxParallelServers = 4;
+
     private readonly IActiveDirectoryService _adService;
     private readonly IServiceCredentialUpdater _updater;
+    private readonly int _maxParallelServers;
 
     public BatchOrchestrator(
         IActiveDirectoryService adService,
-        IServiceCredentialUpdater updater)
+        IServiceCredentialUpdater updater,
+        int maxParallelServers = DefaultMaxParallelServers)
     {
         _adService = adService;
         _updater = updater;
+        _maxParallelServers = Math.Clamp(maxParallelServers, 1, 16);
     }
 
     public async Task<BatchUpdateReport> ExecuteBatchAsync(
@@ -88,10 +100,10 @@ public sealed class BatchOrchestrator
             }
             else
             {
-                // Stage 1: Validate current (old) password against AD before touching anything
                 var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
                 var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
 
+                // Stage 1: Validate current (old) password against AD before touching anything
                 report.AdValidationPerformed = true;
                 progress?.Report($"[Stage 1/4] Validating current (old) password against Active Directory for '{rotatedAccount}'...");
                 var (oldValid, oldMsg) = await _adService.ValidateCredentialsAsync(
@@ -115,24 +127,15 @@ public sealed class BatchOrchestrator
                 report.AdValidationPassed = true;
                 report.AdValidationMessage = $"Current password verified for '{rotatedAccount}'.";
 
-                // Stage 2: Pre-flight reachability check on ALL selected servers BEFORE touching AD
+                // Stage 2: Parallel pre-flight reachability check on ALL selected servers BEFORE touching AD
                 report.PreFlightReachabilityChecked = true;
-                progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) before changing AD...");
+                progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) in parallel before changing AD...");
 
-                var unreachableMessages = new List<string>();
-                foreach (var srv in distinctServers)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var (reachable, reachMsg) = await _updater.CheckServerReachableAsync(
-                        srv,
-                        dirAuthUser,
-                        dirAuthPwd,
-                        cancellationToken);
-                    if (!reachable)
-                    {
-                        unreachableMessages.Add(reachMsg);
-                    }
-                }
+                var unreachableMessages = await CheckServersReachableInParallelAsync(
+                    distinctServers,
+                    dirAuthUser,
+                    dirAuthPwd,
+                    cancellationToken);
 
                 if (unreachableMessages.Count > 0)
                 {
@@ -170,15 +173,14 @@ public sealed class BatchOrchestrator
                     return report;
                 }
 
-                // If the active "Connect As" session uses the account we just rotated, refresh its in-memory
-                // password immediately so Stage 4 and subsequent scans keep authenticating cleanly.
+                // Refresh in-memory Connect As session password if we just rotated that same account
                 if (request.RemoteSession?.HasCredentials == true &&
                     AccountMatcher.Matches(request.RemoteSession.Username, rotatedAccount))
                 {
                     request.RemoteSession.UpdatePassword(request.PasswordChars);
                 }
 
-                progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s)...");
+                progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s) (up to {_maxParallelServers} servers in parallel)...");
             }
         }
         else if (!request.DryRun && request.ValidateWithAdFirst)
@@ -186,7 +188,6 @@ public sealed class BatchOrchestrator
             // Standard mode: pre-validate the new password against Active Directory first
             report.AdValidationPerformed = true;
             var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
-
             var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
             var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
 
@@ -217,22 +218,107 @@ public sealed class BatchOrchestrator
             progress?.Report(report.AdValidationMessage);
         }
 
-        // Process services grouped by server; update services with dependents before leaf services
-        var orderedServices = targeted
-            .OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
-            .ThenByDescending(s => s.DependentServices.Count)
-            .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
+        // Group by server: parallel across distinct servers (bounded), strictly sequential inside each server
+        var serverGroups = targeted
+            .GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g
+                .OrderByDescending(s => s.DependentServices.Count)
+                .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList())
             .ToList();
 
-        for (var i = 0; i < orderedServices.Count; i++)
+        var totalServices = targeted.Count;
+        var completedCount = 0;
+
+        using var serverThrottle = new SemaphoreSlim(_maxParallelServers);
+        var serverTasks = serverGroups.Select(async servicesOnServer =>
+        {
+            await serverThrottle.WaitAsync(cancellationToken);
+            try
+            {
+                return await ProcessSingleServerSequentiallyAsync(
+                    servicesOnServer,
+                    request,
+                    totalServices,
+                    () => Interlocked.Increment(ref completedCount),
+                    progress,
+                    cancellationToken);
+            }
+            finally
+            {
+                serverThrottle.Release();
+            }
+        }).ToList();
+
+        var perServerOutcomes = await Task.WhenAll(serverTasks);
+
+        // Merge in deterministic order (by server, then display name) for clean audit reports
+        foreach (var list in perServerOutcomes)
+        {
+            report.Outcomes.AddRange(list);
+        }
+
+        report.CompletedAt = DateTime.Now;
+        progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
+        return report;
+    }
+
+    private async Task<List<string>> CheckServersReachableInParallelAsync(
+        IReadOnlyList<string> distinctServers,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken)
+    {
+        using var throttle = new SemaphoreSlim(_maxParallelServers);
+        var checks = distinctServers.Select(async srv =>
+        {
+            await throttle.WaitAsync(cancellationToken);
+            try
+            {
+                return await _updater.CheckServerReachableAsync(
+                    srv,
+                    remoteAuthAccount,
+                    remoteAuthPassword,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return (Reachable: false, Message: $"Server '{srv}' check error: {ex.Message}");
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        var results = await Task.WhenAll(checks);
+        return results
+            .Where(r => !r.Reachable)
+            .Select(r => r.Message)
+            .ToList();
+    }
+
+    private async Task<List<ServiceUpdateOutcome>> ProcessSingleServerSequentiallyAsync(
+        IReadOnlyList<ServiceItem> servicesOnServer,
+        BatchUpdateRequest request,
+        int totalServices,
+        Func<int> nextProgressIndex,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var outcomes = new List<ServiceUpdateOutcome>(servicesOnServer.Count);
+
+        foreach (var svc in servicesOnServer)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var svc = orderedServices[i];
+            var stepIndex = nextProgressIndex();
             var accountToUse = ResolveAccountName(svc, request.TargetAccountOverride);
             var beforeState = svc.State;
+            var serverTag = svc.EffectiveServerTitle;
 
-            progress?.Report($"[{i + 1}/{orderedServices.Count}] {(request.DryRun ? "[DRY-RUN] " : string.Empty)}{svc.ServerName} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
+            progress?.Report($"[{stepIndex}/{totalServices}] {(request.DryRun ? "[DRY-RUN] " : string.Empty)}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
 
             if (request.DryRun)
             {
@@ -245,7 +331,7 @@ public sealed class BatchOrchestrator
                         : $"DRY-RUN: Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}" +
                           (request.RestartAffectedServices ? " and restart service." : " (no restart).");
 
-                report.Outcomes.Add(new ServiceUpdateOutcome
+                outcomes.Add(new ServiceUpdateOutcome
                 {
                     Timestamp = DateTime.Now,
                     ServerName = svc.ServerName,
@@ -264,61 +350,83 @@ public sealed class BatchOrchestrator
                 continue;
             }
 
-            // Determine remote WMI authentication credentials:
-            // 1. If "Connect As" is active, use it (refreshing to new password if it matches the updated account).
-            // 2. Otherwise, if rotating the current Windows session user, use the fresh new password.
-            string? effectiveRemoteUser = null;
-            ReadOnlyMemory<char> effectiveRemotePwd = ReadOnlyMemory<char>.Empty;
-
-            if (request.RemoteSession?.HasCredentials == true)
+            try
             {
-                if (AccountMatcher.Matches(request.RemoteSession.Username, accountToUse))
+                var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, accountToUse);
+
+                var (success, afterState, msg) = await _updater.UpdateServiceCredentialsAsync(
+                    svc,
+                    accountToUse,
+                    request.PasswordChars,
+                    request.RestartAffectedServices,
+                    remoteAuthAccount: effectiveRemoteUser,
+                    remoteAuthPassword: effectiveRemotePwd,
+                    cancellationToken: cancellationToken);
+
+                outcomes.Add(new ServiceUpdateOutcome
                 {
-                    effectiveRemoteUser = accountToUse;
-                    effectiveRemotePwd = request.PasswordChars;
-                }
-                else
+                    Timestamp = DateTime.Now,
+                    ServerName = svc.ServerName,
+                    ServiceName = svc.ServiceName,
+                    DisplayName = svc.DisplayName,
+                    ServiceKind = svc.Kind,
+                    AccountUsed = accountToUse,
+                    UpdateMethod = svc.UpdateStrategyLabel,
+                    BeforeState = beforeState,
+                    AfterState = afterState,
+                    WasDryRun = false,
+                    RestartRequested = request.RestartAffectedServices,
+                    Success = success,
+                    Message = msg
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Fault isolation: one service error must never crash or abort other servers
+                AppDiagnostics.Error(nameof(BatchOrchestrator), $"Unexpected error updating '{svc.ServiceName}' on '{svc.ServerName}'", ex);
+                outcomes.Add(new ServiceUpdateOutcome
                 {
-                    effectiveRemoteUser = request.RemoteSession.Username;
-                    effectiveRemotePwd = request.RemoteSession.Password;
-                }
+                    Timestamp = DateTime.Now,
+                    ServerName = svc.ServerName,
+                    ServiceName = svc.ServiceName,
+                    DisplayName = svc.DisplayName,
+                    ServiceKind = svc.Kind,
+                    AccountUsed = accountToUse,
+                    UpdateMethod = svc.UpdateStrategyLabel,
+                    BeforeState = beforeState,
+                    AfterState = beforeState,
+                    WasDryRun = false,
+                    RestartRequested = request.RestartAffectedServices,
+                    Success = false,
+                    Message = $"Unexpected error: {ex.Message}"
+                });
             }
-            else if (AccountMatcher.Matches(request.InitiatedBy, accountToUse))
-            {
-                effectiveRemoteUser = accountToUse;
-                effectiveRemotePwd = request.PasswordChars;
-            }
-
-            var (success, afterState, msg) = await _updater.UpdateServiceCredentialsAsync(
-                svc,
-                accountToUse,
-                request.PasswordChars,
-                request.RestartAffectedServices,
-                remoteAuthAccount: effectiveRemoteUser,
-                remoteAuthPassword: effectiveRemotePwd,
-                cancellationToken: cancellationToken);
-
-            report.Outcomes.Add(new ServiceUpdateOutcome
-            {
-                Timestamp = DateTime.Now,
-                ServerName = svc.ServerName,
-                ServiceName = svc.ServiceName,
-                DisplayName = svc.DisplayName,
-                ServiceKind = svc.Kind,
-                AccountUsed = accountToUse,
-                UpdateMethod = svc.UpdateStrategyLabel,
-                BeforeState = beforeState,
-                AfterState = afterState,
-                WasDryRun = false,
-                RestartRequested = request.RestartAffectedServices,
-                Success = success,
-                Message = msg
-            });
         }
 
-        report.CompletedAt = DateTime.Now;
-        progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
-        return report;
+        return outcomes;
+    }
+
+    private static (string? User, ReadOnlyMemory<char> Password) ResolveRemoteAuth(
+        BatchUpdateRequest request,
+        string accountToUse)
+    {
+        if (request.RemoteSession?.HasCredentials == true)
+        {
+            return AccountMatcher.Matches(request.RemoteSession.Username, accountToUse)
+                ? (accountToUse, request.PasswordChars)
+                : (request.RemoteSession.Username, request.RemoteSession.Password);
+        }
+
+        if (AccountMatcher.Matches(request.InitiatedBy, accountToUse))
+        {
+            return (accountToUse, request.PasswordChars);
+        }
+
+        return (null, ReadOnlyMemory<char>.Empty);
     }
 
     private static List<string> GetDistinctCanonicalAccounts(

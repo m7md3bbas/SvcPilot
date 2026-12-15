@@ -295,6 +295,128 @@ public sealed class BatchOrchestratorTests
     }
 
     [Fact]
+    public async Task ExecuteBatchAsync_RunsParallelAcrossServers_StrictlySequentialPerServer_WithFaultIsolation()
+    {
+        var updater = new ConcurrencyTrackingUpdater(throwOnServiceName: "BrokenSvc");
+        var demo = new DemoBackendProvider();
+        var orchestrator = new BatchOrchestrator(demo, updater, maxParallelServers: 3);
+
+        var services = new List<ServiceItem>();
+        for (var srv = 1; srv <= 6; srv++)
+        {
+            var host = $"SRV-0{srv}.contoso.local";
+            services.Add(new ServiceItem
+            {
+                ServerName = host,
+                ServiceName = srv == 2 ? "BrokenSvc" : $"SvcA_{srv}",
+                DisplayName = $"Service A {srv}",
+                AccountName = @"CONTOSO\svc_bi_prod",
+                State = "Running",
+                StartMode = "Automatic",
+                DependentServices = [$"SvcB_{srv}"]
+            });
+            services.Add(new ServiceItem
+            {
+                ServerName = host,
+                ServiceName = $"SvcB_{srv}",
+                DisplayName = $"Service B {srv}",
+                AccountName = @"CONTOSO\svc_bi_prod",
+                State = "Running",
+                StartMode = "Automatic"
+            });
+        }
+
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = services,
+            PasswordChars = "StrongP@ss2026!".ToCharArray(),
+            ValidateWithAdFirst = false,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.Equal(12, report.TotalTargeted);
+        Assert.Equal(11, report.SucceededCount);
+        Assert.Equal(1, report.FailedCount);
+        Assert.InRange(updater.PeakGlobalConcurrency, 2, 3);
+        Assert.Equal(1, updater.PeakPerServerConcurrency);
+    }
+
+    private sealed class ConcurrencyTrackingUpdater : IServiceCredentialUpdater
+    {
+        private readonly string _throwOnServiceName;
+        private readonly object _lock = new();
+        private readonly Dictionary<string, int> _activePerServer = new(StringComparer.OrdinalIgnoreCase);
+        private int _activeGlobal;
+
+        public int PeakGlobalConcurrency { get; private set; }
+        public int PeakPerServerConcurrency { get; private set; }
+
+        public ConcurrencyTrackingUpdater(string throwOnServiceName) =>
+            _throwOnServiceName = throwOnServiceName;
+
+        public Task<(bool Reachable, string Message)> CheckServerReachableAsync(
+            string serverName,
+            string? remoteAuthAccount = null,
+            ReadOnlyMemory<char> remoteAuthPassword = default,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult((true, "OK"));
+
+        public async Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
+            ServiceItem service,
+            string accountName,
+            ReadOnlyMemory<char> password,
+            bool restartService,
+            string? remoteAuthAccount = null,
+            ReadOnlyMemory<char> remoteAuthPassword = default,
+            CancellationToken cancellationToken = default)
+        {
+            lock (_lock)
+            {
+                _activeGlobal++;
+                if (_activeGlobal > PeakGlobalConcurrency)
+                {
+                    PeakGlobalConcurrency = _activeGlobal;
+                }
+
+                var srvActive = _activePerServer.TryGetValue(service.ServerName, out var c) ? c + 1 : 1;
+                _activePerServer[service.ServerName] = srvActive;
+                if (srvActive > PeakPerServerConcurrency)
+                {
+                    PeakPerServerConcurrency = srvActive;
+                }
+            }
+
+            try
+            {
+                await Task.Delay(60, cancellationToken);
+                if (service.ServiceName.Equals(_throwOnServiceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Simulated WMI failure");
+                }
+
+                return (true, "Running", "Updated");
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _activeGlobal--;
+                    _activePerServer[service.ServerName]--;
+                }
+            }
+        }
+
+        public Task<(bool Success, string AfterState, string Message)> StartServiceAsync(
+            ServiceItem service,
+            string? remoteAuthAccount = null,
+            ReadOnlyMemory<char> remoteAuthPassword = default,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult((true, "Running", "Started"));
+    }
+
+    [Fact]
     public async Task AuditLogger_ExportBatchReportCsv_NeverContainsPasswordAndGuardsCsvFormula()
     {
         var demo = new DemoBackendProvider();

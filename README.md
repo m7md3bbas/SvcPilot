@@ -123,7 +123,7 @@ Pushing a semantic version tag (`v1.0.0`, `v1.1.0`, etc.) triggers `.github/work
 - **v1.1:** Windows 11 Fluent UI redesign, custom multi-resolution app icon, **1-Step AD Password Change + Multi-Server Service Rotation** with pre-flight reachability guard and fresh-credential remote WMI auth.
 - **v1.2:** Built-in **Connect As (Remote Credentials)** for remote WMI, SQL Server WMI, WMI dependent-service discovery, and cross-domain Active Directory lookups.
 - **v1.3:** Smooth pixel virtualization & frozen-brush rendering, `O(1)` lookup indexing & debounced search, Dashboard **Server Label + IP** display, smart AD expiry pill, and Replace/Merge server import with IP↔hostname alias deduplication.
-- **v1.4 (Current):** Opt-in Windows DPAPI **"Remember me"** for Connect As, strict SQL WMI safety guard (never falls back to `Win32_Service`), dependency-aware remote WMI restarts, atomic file writes, corrupt `servers.json` recovery, bounded WMI query timeouts, rotating diagnostics log, and clean ViewModel DI.
+- **v1.4 (Current):** Opt-in Windows DPAPI **"Remember me"** for Connect As, strict SQL WMI safety guard (never falls back to `Win32_Service`), dependency-aware remote WMI restarts, hybrid batch execution (parallel across up to 4 servers, strictly sequential per server with fault isolation), atomic file writes, corrupt `servers.json` recovery, bounded WMI query timeouts, rotating diagnostics log, and clean ViewModel DI.
 - **v1.5:** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, CLI runner.
 
 ---
