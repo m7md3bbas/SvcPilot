@@ -13,6 +13,17 @@
 7. **Non-Sensitive Team Lock Metadata & Fail-Closed Coordination:** Optional distributed team locks (`HKLM\SOFTWARE\SvcPilot\Locks` in Server WMI mode or `*.lock` files in Shared Folder SMB mode) store only a random `LockId` GUID, resource name, username, workstation name, and UTC expiry timestamp — **never** passwords or secrets. When a distributed lock mode is enabled, unreachable lock targets or active teammate leases **fail closed** (block the batch before changing AD or any service).
 8. **Zero Telemetry:** This application makes no outbound internet connections. All network traffic stays strictly within your Windows domain (WMI/DCOM/RPC and LDAP/Kerberos).
 
+## Code Signing Policy
+
+Free code signing is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) *(program onboarding in progress; until signing is active in the release workflow, verify every download against the published `SHA256SUMS.txt`)*.
+
+- **Build & Signing Pipeline:** Official release binaries are built strictly from this public repository on GitHub-hosted Actions runners ([release.yml](.github/workflows/release.yml)).
+- **Team Roles:** Committers, Reviewers, and Release Approvers are restricted to repository maintainer `@m7md3bbas`.
+
+## Privacy Policy
+
+`SvcPilot` is a **100% offline desktop application** and does **not** collect, store externally, or transmit any personal data, telemetry, analytics, crash reports, credentials, or server inventories to the maintainer or any third party. Network communications occur solely when explicitly initiated by the administrator against their own local Windows servers (WMI/DCOM/RPC) and Active Directory domain (LDAP/Kerberos).
+
 ## Operational Recommendations
 
 - **Always run Dry-Run first** and test against a non-production or canary server before rolling out across production.

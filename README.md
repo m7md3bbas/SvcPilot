@@ -80,6 +80,8 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed).
 
+> **Code Signing:** Free code signing for official GitHub Actions releases is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) *(program onboarding in progress — see [Code Signing Policy](SECURITY.md#code-signing-policy))*.
+
 ### Option B — Build & Test From Source
 Requires [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows:
 ```powershell
