@@ -2,10 +2,17 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
-## [1.7.0] - 2026-12-21
+## [1.7.1] - 2026-12-21
 ### Changed
-- **Manual Scan on Launch by Default:** `Auto-scan on launch` now defaults to **Off** (toggleable anytime in **Settings**) so opening SvcPilot or switching to Live Mode never kicks off an unexpected network-wide scan until you click **Scan** or scan an individual server. `--startup` Windows login health checks continue to scan automatically when explicitly enabled.
+- **Manual Scan on Launch by Default:** `Auto-scan on launch` now defaults to **Off** (toggleable anytime in **Settings**) so opening SvcPilot or switching back to Live Mode never kicks off an unexpected network-wide scan until you click **Scan** or scan an individual server. `--startup` Windows login health checks continue to scan automatically when explicitly enabled.
+- **Clearer Idle / Ready State:** The Services header and empty state now distinguish `"Ready to scan"` (before scanning) from `"No matching services found"` (after a scan returns 0 matches).
 
+### Added
+- **50-Server / 1,000-Service Scale Optimizations & Interactive Demo Stress Lab:**
+  - Parallel DNS pre-resolution during server imports (`ServerInventoryMerger`, up to 10-way parallel — ~8× faster on 50-server imports) and batched single-fencing + parallel release in `WmiTargetServerLockManager` / `DistributedLeaseHandle`.
+  - Built-in **50-Server Stress Lab (1,000 simulated services)** toggle inside Demo Mode Settings so teams can stress-test UI scrolling, filtering, and 1,000-service batch updates safely before production.
+
+## [1.7.0] - 2026-12-21
 ### Added
 - **Isolated Per-Server Scanning & Lifecycle:**
   - Adding a new server or merging an import preserves all existing servers' scan statuses and automatically scans **only** the newly added/imported server(s) in isolation — merging only their services into the dashboard without resetting or rescanning other servers.
@@ -19,9 +26,6 @@ All notable changes to **SvcPilot** are documented in this file.
   - Updated `BatchUpdateDialog` to display the active **Connect As** identity accurately in Live Mode.
   - Live `Log On Account` grid refresh after successful batch updates using Account Override.
   - Per-server fault isolation inside **Start Stopped** and clearer VPN/cross-domain WMI error messages.
-- **50-Server / 1,000-Service Scale Optimizations & Interactive Demo Stress Lab:**
-  - Parallel DNS pre-resolution during server imports (`ServerInventoryMerger`, up to 10-way parallel — ~8× faster on 50-server imports) and batched single-fencing + parallel release in `WmiTargetServerLockManager` / `DistributedLeaseHandle`.
-  - Built-in **50-Server Stress Lab (1,000 simulated services)** toggle inside Demo Mode Settings so teams can stress-test UI scrolling, filtering, and 1,000-service batch updates safely before production.
 
 ## [1.6.1] - 2026-12-15
 ### Added
