@@ -437,6 +437,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
             }
 
+            if (!value && _demoBackend.IsScaleStressMode)
+            {
+                _demoBackend.ResetToStandardDemo();
+                OnPropertyChanged(nameof(IsDemoStressLabActive));
+            }
+
             SaveSettings();
             _adHealthCache.Clear();
             OnPropertyChanged();
@@ -457,7 +463,46 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     }
 
     public string ModeBadgeText => IsDemoMode ? "Demo Mode" : "Live Mode";
-    public string ModeSubtitle => IsDemoMode ? "Simulated Contoso lab" : $"Profile: {_activeProfile.Name}";
+    public string ModeSubtitle => IsDemoMode
+        ? (_demoBackend.IsScaleStressMode ? "50-Server Stress Lab (1,000 svcs)" : "Simulated Contoso lab")
+        : $"Profile: {_activeProfile.Name}";
+
+    public bool IsDemoStressLabActive
+    {
+        get => _demoBackend.IsScaleStressMode;
+        set
+        {
+            if (!IsDemoMode || IsBusy || _demoBackend.IsScaleStressMode == value)
+            {
+                OnPropertyChanged();
+                return;
+            }
+
+            if (value)
+            {
+                _demoBackend.LoadScaleTestDataset(serverCount: 50, servicesPerServer: 20);
+                _settings.ScanAllCustomDomainAccounts = true;
+                OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
+                LogActivity("Loaded 50-Server Stress Lab (50 servers × 20 services = 1,000 simulated services).");
+            }
+            else
+            {
+                _demoBackend.ResetToStandardDemo();
+                _settings.TargetAccount = @"CONTOSO\svc_bi_prod";
+                _settings.ScanAllCustomDomainAccounts = false;
+                OnPropertyChanged(nameof(TargetAccount));
+                OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
+                LogActivity("Switched back to standard 3-server Contoso Demo Lab.");
+            }
+
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ModeSubtitle));
+            LoadServersForCurrentMode(preserveExistingStatuses: false);
+            ClearServices();
+            RecomputeSummaryCounters();
+            RunSafeAsync(ScanAllAsync, "StressLabScan");
+        }
+    }
 
     public string TargetAccount
     {
@@ -1830,7 +1875,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void LoadServersForCurrentMode(bool preserveExistingStatuses = false)
     {
         var source = IsDemoMode
-            ? DemoBackendProvider.CreateDemoServers()
+            ? _demoBackend.GetActiveDemoServers()
             : _inventoryStore.Load();
 
         // Only auto-seed Local Machine into the default profile (keep custom VPN/site profiles cleanly empty)

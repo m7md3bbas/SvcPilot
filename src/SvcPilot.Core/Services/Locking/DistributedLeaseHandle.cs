@@ -128,23 +128,18 @@ internal sealed class DistributedLeaseHandle : IAsyncDisposable
             await _sync.WaitAsync().ConfigureAwait(false);
             try
             {
-                // Release in reverse acquisition order using owner-ID verification
-                for (var i = _acquiredLeases.Count - 1; i >= 0; i--)
-                {
-                    var lease = _acquiredLeases[i];
-                    try
-                    {
-                        using var releaseCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                        await _releaseLeaseAsync(lease, releaseCts.Token).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppDiagnostics.Warn(
-                            nameof(DistributedLeaseHandle),
-                            $"Best-effort lock release failed for {lease.ResourceType} '{lease.ResourceKey}' on '{lease.HostLocation}' (lease will auto-expire)",
-                            ex);
-                    }
-                }
+                // Release server locks in bounded parallel first, then account locks (scales smoothly to 50+ servers)
+                var serverLeases = _acquiredLeases
+                    .Where(l => !l.ResourceType.Equals("Account", StringComparison.OrdinalIgnoreCase))
+                    .Reverse()
+                    .ToList();
+                var accountLeases = _acquiredLeases
+                    .Where(l => l.ResourceType.Equals("Account", StringComparison.OrdinalIgnoreCase))
+                    .Reverse()
+                    .ToList();
+
+                await ReleaseGroupInParallelAsync(serverLeases).ConfigureAwait(false);
+                await ReleaseGroupInParallelAsync(accountLeases).ConfigureAwait(false);
             }
             finally
             {
@@ -165,5 +160,37 @@ internal sealed class DistributedLeaseHandle : IAsyncDisposable
             _heartbeatCts.Dispose();
             _sync.Dispose();
         }
+    }
+
+    private async Task ReleaseGroupInParallelAsync(List<LockLease> leases)
+    {
+        if (leases.Count == 0)
+        {
+            return;
+        }
+
+        using var throttle = new SemaphoreSlim(8);
+        var tasks = leases.Select(async lease =>
+        {
+            await throttle.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                using var releaseCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await _releaseLeaseAsync(lease, releaseCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(
+                    nameof(DistributedLeaseHandle),
+                    $"Best-effort lock release failed for {lease.ResourceType} '{lease.ResourceKey}' on '{lease.HostLocation}' (lease will auto-expire)",
+                    ex);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 }

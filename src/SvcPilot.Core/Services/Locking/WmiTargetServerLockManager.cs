@@ -89,12 +89,13 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
 
             progress?.Report($"Acquiring team WMI lease lock(s) for {targetServers.Count} server(s)...");
 
+            // Phase 1: Check and write leases in deterministic sorted order (deadlock-free, fail-fast on contention)
             foreach (var target in targets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var (user, pwd) = ResolveCredentials(scope);
 
-                var (ok, acquiredLease, blockingLease, errorMessage) = await TryAcquireSingleLeaseAsync(
+                var (ok, candidateLease, blockingLease, errorMessage) = await TryWriteSingleLeaseAsync(
                     target.Host,
                     target.ValueName,
                     target.ResourceType,
@@ -118,7 +119,33 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
                         blockers);
                 }
 
-                acquiredLeases.Add(acquiredLease!);
+                acquiredLeases.Add(candidateLease!);
+            }
+
+            // Phase 2: One shared fencing delay + bounded parallel read-back verification across all acquired locks
+            if (_fencingDelayMs > 0 && acquiredLeases.Count > 0)
+            {
+                var jitter = Random.Shared.Next(0, Math.Min(50, Math.Max(1, _fencingDelayMs / 3)));
+                await Task.Delay(_fencingDelayMs + jitter, cancellationToken).ConfigureAwait(false);
+            }
+
+            var (allVerified, failedBlocker, verifyErr) = await VerifyAllLeasesOwnedAsync(
+                acquiredLeases,
+                scope,
+                cancellationToken).ConfigureAwait(false);
+
+            if (!allVerified)
+            {
+                await RollbackAcquiredAsync(acquiredLeases, scope, CancellationToken.None).ConfigureAwait(false);
+                await localHandle!.DisposeAsync().ConfigureAwait(false);
+
+                var blockers = failedBlocker is not null
+                    ? new[] { failedBlocker }
+                    : Array.Empty<LockLease>();
+
+                return LockAcquireResult.Blocked(
+                    verifyErr ?? "Batch blocked: concurrent team lock race detected during verification.",
+                    blockers);
             }
 
             var handle = new DistributedLeaseHandle(
@@ -266,7 +293,7 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         }
     }
 
-    private async Task<(bool Acquired, LockLease? Lease, LockLease? Blocker, string? Error)> TryAcquireSingleLeaseAsync(
+    private async Task<(bool Written, LockLease? Lease, LockLease? Blocker, string? Error)> TryWriteSingleLeaseAsync(
         string host,
         string valueName,
         string resourceType,
@@ -307,26 +334,55 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             remotePwd,
             cancellationToken).ConfigureAwait(false);
 
-        // Write-then-verify fencing delay to detect concurrent remote acquisition races
-        if (_fencingDelayMs > 0)
-        {
-            var jitter = Random.Shared.Next(0, Math.Min(50, Math.Max(1, _fencingDelayMs / 3)));
-            await Task.Delay(_fencingDelayMs + jitter, cancellationToken).ConfigureAwait(false);
-        }
-
-        var verifyJson = await _store.ReadLeaseJsonAsync(host, valueName, remoteUser, remotePwd, cancellationToken)
-            .ConfigureAwait(false);
-        var verified = LockKeyHelper.TryDeserializeLease(verifyJson);
-
-        if (verified is null || !verified.LockId.Equals(candidate.LockId, StringComparison.Ordinal))
-        {
-            var blockerText = verified is not null
-                ? $"Batch blocked (concurrent race): {verified.FormatHolderSummary(_utcNow())}."
-                : $"Batch blocked: lock ownership verification failed on '{host}' for {resourceType} '{resourceKey}'.";
-            return (false, null, verified, blockerText);
-        }
-
         return (true, candidate, null, null);
+    }
+
+    private async Task<(bool AllOwned, LockLease? Blocker, string? Error)> VerifyAllLeasesOwnedAsync(
+        List<LockLease> acquiredLeases,
+        BatchLockScope scope,
+        CancellationToken cancellationToken)
+    {
+        if (acquiredLeases.Count == 0)
+        {
+            return (true, null, null);
+        }
+
+        using var throttle = new SemaphoreSlim(8);
+        var checks = acquiredLeases.Select(async candidate =>
+        {
+            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var (user, pwd) = ResolveCredentials(scope);
+                var verifyJson = await _store.ReadLeaseJsonAsync(
+                    candidate.HostLocation,
+                    candidate.StorageKey,
+                    user,
+                    pwd,
+                    cancellationToken).ConfigureAwait(false);
+
+                var verified = LockKeyHelper.TryDeserializeLease(verifyJson);
+                if (verified is null || !verified.LockId.Equals(candidate.LockId, StringComparison.Ordinal))
+                {
+                    var blockerText = verified is not null
+                        ? $"Batch blocked (concurrent race): {verified.FormatHolderSummary(_utcNow())}."
+                        : $"Batch blocked: lock ownership verification failed on '{candidate.HostLocation}' for {candidate.ResourceType} '{candidate.ResourceKey}'.";
+                    return (Owned: false, Blocker: verified, Error: (string?)blockerText);
+                }
+
+                return (Owned: true, Blocker: (LockLease?)null, Error: (string?)null);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        var results = await Task.WhenAll(checks).ConfigureAwait(false);
+        var failed = results.FirstOrDefault(r => !r.Owned);
+        return failed.Error is not null || !results.All(r => r.Owned)
+            ? (false, failed.Blocker, failed.Error)
+            : (true, null, null);
     }
 
     private async Task<bool> TryRenewSingleLeaseAsync(

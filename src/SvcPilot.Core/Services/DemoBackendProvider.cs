@@ -12,14 +12,172 @@ public sealed class DemoBackendProvider :
     IActiveDirectoryService
 {
     private readonly object _sync = new();
-    private readonly List<ServiceItem> _simulatedServices;
+    private List<TargetServer> _activeServers;
+    private List<ServiceItem> _simulatedServices;
+    private Dictionary<string, List<ServiceItem>> _servicesByServer = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, ServiceItem> _servicesByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AccountHealthInfo> _simulatedAccounts;
     private readonly HashSet<string> _offlineServers = new(StringComparer.OrdinalIgnoreCase);
+    private bool _isScaleStressMode;
+
+    public bool IsScaleStressMode => _isScaleStressMode;
 
     public DemoBackendProvider()
     {
+        _activeServers = CreateDemoServers();
         _simulatedServices = BuildInitialServices();
         _simulatedAccounts = BuildInitialAccounts();
+        RebuildDemoIndices();
+    }
+
+    public List<TargetServer> GetActiveDemoServers()
+    {
+        lock (_sync)
+        {
+            return _activeServers
+                .Select(s => new TargetServer
+                {
+                    Hostname = s.Hostname,
+                    DisplayName = s.DisplayName,
+                    EnvironmentTag = s.EnvironmentTag,
+                    Enabled = s.Enabled
+                })
+                .ToList();
+        }
+    }
+
+    public void LoadScaleTestDataset(int serverCount = 50, int servicesPerServer = 20)
+    {
+        serverCount = Math.Clamp(serverCount, 1, 200);
+        servicesPerServer = Math.Clamp(servicesPerServer, 1, 50);
+
+        var servers = new List<TargetServer>(serverCount);
+        var services = new List<ServiceItem>(serverCount * servicesPerServer);
+
+        for (var srvIdx = 1; srvIdx <= serverCount; srvIdx++)
+        {
+            var isSqlHost = srvIdx <= serverCount * 2 / 5; // 40% SQL nodes, 60% App/ETL nodes
+            var rolePrefix = isSqlHost ? "SQL" : (srvIdx <= serverCount * 7 / 10 ? "APP" : "ETL");
+            var env = srvIdx % 5 == 0 ? "Staging" : "Production";
+            var host = $"{rolePrefix}-NODE-{srvIdx:D2}.contoso.local";
+            var label = $"{rolePrefix} Cluster Node {srvIdx:D2}";
+
+            servers.Add(new TargetServer
+            {
+                Hostname = host,
+                DisplayName = label,
+                EnvironmentTag = env,
+                Enabled = true
+            });
+
+            for (var svcIdx = 1; svcIdx <= servicesPerServer; svcIdx++)
+            {
+                var isGmsa = svcIdx == servicesPerServer; // 1 gMSA per server (5% of fleet)
+                var account = isGmsa
+                    ? @"CONTOSO\gmsa_sql_prod$"
+                    : (svcIdx % 4 == 0 ? @"CONTOSO\svc_etl_batch" : @"CONTOSO\svc_bi_prod");
+
+                var isStoppedAuto = !isGmsa && srvIdx % 4 == 0 && svcIdx == 2; // ~2.5% Stopped Auto alerts
+                var isManualStopped = !isGmsa && svcIdx == servicesPerServer - 1;
+                var state = isStoppedAuto || isManualStopped ? "Stopped" : "Running";
+                var startMode = isManualStopped ? "Manual" : "Automatic";
+
+                ServiceItem item;
+                if (isSqlHost && svcIdx <= 6)
+                {
+                    var (svcName, dispName, sqlType, deps) = svcIdx switch
+                    {
+                        1 => ("MSSQLSERVER", "SQL Server (MSSQLSERVER)", "SQL Server Engine", new List<string> { "SQLSERVERAGENT" }),
+                        2 => ("SQLSERVERAGENT", "SQL Server Agent (MSSQLSERVER)", "SQL Server Agent", new List<string>()),
+                        3 => ("MsDtsServer160", "SQL Server Integration Services 16.0", "SQL Server Integration Services (SSIS)", new List<string>()),
+                        4 => ("PowerBIReportServer", "Power BI Report Server", "SQL Server Reporting Services (SSRS)", new List<string>()),
+                        5 => ("MSSQLServerOLAPService", "SQL Server Analysis Services (MSSQLSERVER)", "SQL Server Analysis Services (SSAS)", new List<string>()),
+                        _ => ($"MSSQL$BI{srvIdx:D2}", $"SQL Server (BI{srvIdx:D2})", "SQL Server Engine", new List<string>())
+                    };
+
+                    item = new ServiceItem
+                    {
+                        ServerName = host,
+                        ServerLabel = label,
+                        ServiceName = svcName,
+                        DisplayName = dispName,
+                        AccountName = account,
+                        State = state,
+                        StartMode = startMode,
+                        Kind = ServiceKind.SqlServerService,
+                        SqlWmiNamespace = @"root\Microsoft\SqlServer\ComputerManagement16",
+                        SqlServiceTypeName = sqlType,
+                        DependentServices = deps
+                    };
+                }
+                else
+                {
+                    var appRole = (svcIdx % 5) switch
+                    {
+                        0 => "ERP Object Server",
+                        1 => "BI Sync Worker",
+                        2 => "Integration Scheduler",
+                        3 => "Reporting Queue Agent",
+                        _ => "Data Pipeline Host"
+                    };
+
+                    item = new ServiceItem
+                    {
+                        ServerName = host,
+                        ServerLabel = label,
+                        ServiceName = $"Contoso{rolePrefix}Svc{svcIdx:D2}",
+                        DisplayName = $"Contoso {appRole} #{svcIdx:D2}",
+                        AccountName = account,
+                        State = state,
+                        StartMode = startMode,
+                        Kind = ServiceKind.WindowsService
+                    };
+                }
+
+                item.IsGmsaAccount = AccountMatcher.IsGmsaAccount(item.AccountName);
+                item.GmsaMigrationHint = AccountMatcher.GetGmsaMigrationHint(item);
+                services.Add(item);
+            }
+        }
+
+        lock (_sync)
+        {
+            _activeServers = servers;
+            _simulatedServices = services;
+            _offlineServers.Clear();
+            _isScaleStressMode = true;
+            RebuildDemoIndices();
+        }
+    }
+
+    public void ResetToStandardDemo()
+    {
+        lock (_sync)
+        {
+            _activeServers = CreateDemoServers();
+            _simulatedServices = BuildInitialServices();
+            _offlineServers.Clear();
+            _isScaleStressMode = false;
+            RebuildDemoIndices();
+        }
+    }
+
+    private void RebuildDemoIndices()
+    {
+        _servicesByServer = new Dictionary<string, List<ServiceItem>>(StringComparer.OrdinalIgnoreCase);
+        _servicesByKey = new Dictionary<string, ServiceItem>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var svc in _simulatedServices)
+        {
+            if (!_servicesByServer.TryGetValue(svc.ServerName, out var list))
+            {
+                list = new List<ServiceItem>();
+                _servicesByServer[svc.ServerName] = list;
+            }
+
+            list.Add(svc);
+            _servicesByKey[svc.UniqueKey] = svc;
+        }
     }
 
     public void SetSimulatedServerOffline(string serverName, bool offline)
@@ -85,13 +243,29 @@ public sealed class DemoBackendProvider :
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
-        await Task.Delay(120, cancellationToken);
+        var delayMs = _isScaleStressMode ? 15 : 120;
+        await Task.Delay(delayMs, cancellationToken);
 
         lock (_sync)
         {
+            if (_offlineServers.Contains(server.Hostname))
+            {
+                return new ServerScanResult
+                {
+                    Server = server,
+                    Reachable = false,
+                    ErrorMessage = $"[DEMO] Server '{server.Hostname}' is offline / unreachable via WMI.",
+                    ScannedAt = DateTime.Now,
+                    DurationMs = delayMs
+                };
+            }
+
             var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
-            var matched = _simulatedServices
-                .Where(s => s.ServerName.Equals(server.Hostname, StringComparison.OrdinalIgnoreCase))
+            var serverServices = _servicesByServer.TryGetValue(server.Hostname, out var list)
+                ? list
+                : new List<ServiceItem>();
+
+            var matched = serverServices
                 .Where(s => scanAllCustomDomainAccounts
                     ? AccountMatcher.IsCustomDomainAccount(s.AccountName)
                     : AccountMatcher.Matches(s.AccountName, targetAccount))
@@ -107,7 +281,7 @@ public sealed class DemoBackendProvider :
                 Reachable = true,
                 Services = matched,
                 ScannedAt = DateTime.Now,
-                DurationMs = 120
+                DurationMs = delayMs
             };
         }
     }
@@ -254,7 +428,7 @@ public sealed class DemoBackendProvider :
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
-        await Task.Delay(180, cancellationToken);
+        await Task.Delay(_isScaleStressMode ? 8 : 180, cancellationToken);
 
         if (AccountMatcher.IsGmsaAccount(accountName))
         {
@@ -263,10 +437,7 @@ public sealed class DemoBackendProvider :
 
         lock (_sync)
         {
-            var stored = _simulatedServices.FirstOrDefault(
-                s => s.UniqueKey.Equals(service.UniqueKey, StringComparison.OrdinalIgnoreCase));
-
-            if (stored is null)
+            if (!_servicesByKey.TryGetValue(service.UniqueKey, out var stored))
             {
                 return (false, service.State, "Simulated service not found.");
             }

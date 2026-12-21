@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using SvcPilot.Core.Models;
@@ -34,12 +35,36 @@ public sealed class ServerInventoryMerger
         IEnumerable<TargetServer> incomingServers,
         ServerImportMode mode)
     {
+        var existingList = existingServers.ToList();
+        var incomingList = incomingServers.ToList();
+
+        // Pre-resolve unique hostnames in bounded parallel so 50+ offline/VPN hosts don't stall sequentially
+        var allHosts = existingList
+            .Concat(incomingList)
+            .Where(s => !string.IsNullOrWhiteSpace(s.Hostname))
+            .Select(s => s.Hostname.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var resolvedCache = new ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        Parallel.ForEach(
+            allHosts,
+            new ParallelOptions { MaxDegreeOfParallelism = 10 },
+            host =>
+            {
+                var list = _addressResolver(host)
+                    .Where(k => !string.IsNullOrWhiteSpace(k))
+                    .Select(k => k.Trim())
+                    .ToList();
+                resolvedCache[host] = list;
+            });
+
         var result = new List<TargetServer>();
         var keyToIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         if (mode == ServerImportMode.MergeAndUpdate)
         {
-            foreach (var existing in existingServers)
+            foreach (var existing in existingList)
             {
                 if (string.IsNullOrWhiteSpace(existing.Hostname))
                 {
@@ -47,7 +72,7 @@ public sealed class ServerInventoryMerger
                 }
 
                 var normalized = CloneTrimmed(existing);
-                var keys = GetAllIdentityKeys(normalized.Hostname);
+                var keys = GetAllIdentityKeys(normalized.Hostname, resolvedCache);
                 if (TryFindExistingIndex(keyToIndex, keys, out _))
                 {
                     continue;
@@ -63,7 +88,7 @@ public sealed class ServerInventoryMerger
         var updated = 0;
         var collapsed = 0;
 
-        foreach (var rawIncoming in incomingServers)
+        foreach (var rawIncoming in incomingList)
         {
             if (string.IsNullOrWhiteSpace(rawIncoming.Hostname))
             {
@@ -71,7 +96,7 @@ public sealed class ServerInventoryMerger
             }
 
             var incoming = CloneTrimmed(rawIncoming);
-            var keys = GetAllIdentityKeys(incoming.Hostname);
+            var keys = GetAllIdentityKeys(incoming.Hostname, resolvedCache);
 
             if (TryFindExistingIndex(keyToIndex, keys, out var existingIndex))
             {
@@ -110,7 +135,9 @@ public sealed class ServerInventoryMerger
         return new ServerMergeResult(result, added, updated, collapsed);
     }
 
-    private List<string> GetAllIdentityKeys(string hostname)
+    private List<string> GetAllIdentityKeys(
+        string hostname,
+        ConcurrentDictionary<string, List<string>> resolvedCache)
     {
         var keys = new List<string>(4) { hostname.Trim() };
 
@@ -131,12 +158,9 @@ public sealed class ServerInventoryMerger
             }
         }
 
-        foreach (var resolved in _addressResolver(hostname))
+        if (resolvedCache.TryGetValue(hostname.Trim(), out var resolved))
         {
-            if (!string.IsNullOrWhiteSpace(resolved))
-            {
-                keys.Add(resolved.Trim());
-            }
+            keys.AddRange(resolved);
         }
 
         return keys.Distinct(StringComparer.OrdinalIgnoreCase).ToList();

@@ -106,7 +106,7 @@ SvcPilot/
 │   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
 │   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── SvcPilot.Tests/  # 71 xUnit tests (matching, concurrency, profiles, team locks, single-instance, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/  # 74 xUnit tests (matching, concurrency, 50x20 scale stress, profiles, team locks, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png                # App icon
 │   ├── social-preview.jpg          # GitHub Social Preview banner (1280x640)

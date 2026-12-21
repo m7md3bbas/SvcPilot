@@ -895,22 +895,48 @@
 
                     <!-- Mode Setting -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
-                        <DockPanel>
-                            <CheckBox DockPanel.Dock="Right"
-                                      Style="{StaticResource FluentToggleStyle}"
-                                      IsChecked="{Binding IsDemoMode}" />
-                            <StackPanel Margin="0,0,20,0">
-                                <TextBlock Text="Demo Mode (Simulated Lab)"
-                                           FontSize="14"
-                                           FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimaryBrush}" />
-                                <TextBlock Text="Turn on to practice safely with simulated Contoso Windows &amp; SQL servers. Turn off for Live Mode against your real servers and Active Directory."
-                                           FontSize="12.5"
-                                           Foreground="{StaticResource TextMutedBrush}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,3,0,0" />
-                            </StackPanel>
-                        </DockPanel>
+                        <StackPanel>
+                            <DockPanel>
+                                <CheckBox DockPanel.Dock="Right"
+                                          Style="{StaticResource FluentToggleStyle}"
+                                          IsChecked="{Binding IsDemoMode}" />
+                                <StackPanel Margin="0,0,20,0">
+                                    <TextBlock Text="Demo Mode (Simulated Lab)"
+                                               FontSize="14"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Turn on to practice safely with simulated Contoso Windows &amp; SQL servers. Turn off for Live Mode against your real servers and Active Directory."
+                                               FontSize="12.5"
+                                               Foreground="{StaticResource TextMutedBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+
+                            <Border BorderBrush="{StaticResource BorderBrushLight}"
+                                    BorderThickness="0,1,0,0"
+                                    Padding="0,14,0,0"
+                                    Margin="0,14,0,0"
+                                    Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVisibility}}">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right"
+                                              Style="{StaticResource FluentToggleStyle}"
+                                              IsEnabled="{Binding IsNotBusy}"
+                                              IsChecked="{Binding IsDemoStressLabActive}" />
+                                    <StackPanel Margin="0,0,20,0">
+                                        <TextBlock Text="50-Server Stress Lab (1,000 simulated services)"
+                                                   FontSize="13.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock Text="Load 50 simulated servers with 20 services each to test UI scrolling, search filtering, team locking, and 1,000-service batch runs safely before production."
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,3,0,0" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </StackPanel>
                     </Border>
 
                     <!-- Network Profiles (Office LAN vs VPN Site) -->
