@@ -49,7 +49,8 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 
 ## Key Features
 
-- **Agentless Multi-Server Scanning (WMI / CIM):** Scan Windows Services and SQL Server Services across your fleet in parallel for a single account (`DOMAIN\user` or `user@domain.local`) or audit **all custom domain accounts**. Displays your friendly **Server Label** alongside the full IP/hostname.
+- **Agentless Multi-Server & Isolated Single-Server Scanning (WMI / CIM):** Scan all enabled servers in parallel, or scan **one server in isolation** right when you add it or click **Scan** on its row — without wiping or rescanning your other servers. Includes a live **Cancel** button for offline/VPN hosts and displays your friendly **Server Label** alongside the full IP/hostname.
+- **Network Profiles (Office LAN vs. VPN Site):** Create separate profiles with isolated server lists and per-profile DPAPI-encrypted **Connect As** credentials (`DOMAIN\user` or `email@domain.com`), switchable in 1 click from the sidebar.
 - **Fast Filtering & Sorting (Built for 50–1,000+ Services):** Smooth pixel-virtualized `DataGrid`, comma-separated multi-keyword service name filtering (e.g., `AX, Agent`), **Server filter dropdown**, live `Showing X of Y` count, and **click-to-sort** columns.
 - **Strict SQL Server WMI Compliance:** Auto-detects `root\Microsoft\SqlServer\ComputerManagementXX` and updates SQL services via `SqlService.SetServiceAccount`. If SQL WMI is unavailable, updates are **blocked for safety** rather than corrupting SQL keys via generic `Win32_Service.Change`.
 - **Connect As Remote Credentials (with Opt-In DPAPI Remember Me):** Run directly from your standard workstation and authenticate remote WMI, SQL WMI, and AD lookups as a server admin. Defaults to session-only RAM; optionally encrypt per-user with **Windows DPAPI (`DataProtectionScope.CurrentUser`)** and delete anytime via **Use Windows Login**.
@@ -76,7 +77,7 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.6.1-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.7.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed).
 
@@ -105,7 +106,7 @@ SvcPilot/
 │   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
 │   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
 ├── tests/
-│   └── SvcPilot.Tests/  # 67 xUnit tests (matching, concurrency, team locks, single-instance, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/  # 71 xUnit tests (matching, concurrency, profiles, team locks, single-instance, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png                # App icon
 │   ├── social-preview.jpg          # GitHub Social Preview banner (1280x640)
@@ -123,9 +124,10 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v1.6 (Current):** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock), Single-Instance App Mode, and GNU GPLv3 relicensing.
+- **v1.7 (Current):** Isolated per-server scanning (auto-scan new servers without resetting others, inline Scan per row, ghost-service cleanup), Network Profiles (Office LAN vs. VPN with isolated server lists & per-profile DPAPI Connect As), Cancel Scan, mid-batch close guard, and end-to-end UX polish.
+- **v1.6:** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock), Single-Instance App Mode, and GNU GPLv3 relicensing.
 - **v1.5:** Studio-grade HD SvcPilot branding, multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
-- **v1.7 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
+- **v1.8 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
 
 ---
 

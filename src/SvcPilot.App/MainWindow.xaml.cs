@@ -39,12 +39,78 @@ public partial class MainWindow : Window
         };
 
         Loaded += OnWindowLoaded;
+        Closing += OnWindowClosing;
         Closed += (_, _) => _viewModel.Dispose();
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         await _viewModel.InitializeAsync(_launchedAtStartup);
+    }
+
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_viewModel.IsBatchRunning)
+        {
+            return;
+        }
+
+        var result = MessageBox.Show(
+            this,
+            "A live credential update batch is currently running.\n\n" +
+            "Closing SvcPilot now could leave some servers updated and others with the old password.\n\n" +
+            "Are you sure you want to close?",
+            "Batch Update In Progress",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (result != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+        }
+    }
+
+    private void OnNewProfileClick(object sender, RoutedEventArgs e)
+    {
+        if (!_viewModel.CanManageProfiles) return;
+
+        var dialog = new NewProfileDialog { Owner = this };
+        if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.ProfileName))
+        {
+            _viewModel.CreateProfile(dialog.ProfileName, dialog.ProfileDescription);
+        }
+    }
+
+    private void OnDeleteProfileClick(object sender, RoutedEventArgs e)
+    {
+        if (!_viewModel.CanDeleteActiveProfile) return;
+
+        var profileName = _viewModel.SelectedProfile.Name;
+        var confirm = MessageBox.Show(
+            this,
+            $"Delete network profile '{profileName}'?\n\n" +
+            "This removes its saved server list and any remembered Connect As credentials stored for this profile, then switches back to Default.",
+            "Delete Network Profile",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirm == MessageBoxResult.Yes)
+        {
+            _viewModel.DeleteActiveProfile();
+        }
+    }
+
+    private async void OnScanServerRowClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsBusy ||
+            sender is not FrameworkElement { Tag: ServerRowViewModel serverRow })
+        {
+            return;
+        }
+
+        await _viewModel.ScanSingleServerAsync(serverRow);
     }
 
     private void OnRestartAsAdminClick(object sender, RoutedEventArgs e)

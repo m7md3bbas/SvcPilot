@@ -367,17 +367,39 @@ public sealed class WmiServiceScanner : IServiceScanner
 
     private static string FormatFriendlyWmiError(Exception ex)
     {
-        if (ex.Message.Contains("RPC server is unavailable", StringComparison.OrdinalIgnoreCase))
+        var msg = ex.Message ?? string.Empty;
+
+        if (msg.Contains("RPC server is unavailable", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("0x800706BA", StringComparison.OrdinalIgnoreCase))
         {
-            return "RPC server unavailable — check server reachability and Windows Firewall (WMI/RPC TCP 135).";
+            return "RPC server unavailable — check server/VPN connectivity and Windows Firewall (WMI/RPC TCP 135 + dynamic RPC).";
         }
 
-        if (ex.Message.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+        if (msg.Contains("Access is denied", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("0x80070005", StringComparison.OrdinalIgnoreCase))
         {
-            return "Access Denied — use 'Connect As' with a server administrator account or ensure your user has Local Admin rights.";
+            return "Access Denied — use 'Connect As' with a server administrator account (DOMAIN\\user or email@domain) or run as Administrator.";
         }
 
-        return ex.Message;
+        if (msg.Contains("Logon failure", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("unknown user name or bad password", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("0x8007052E", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Logon failed — verify the 'Connect As' username/email and password for this network.";
+        }
+
+        if (msg.Contains("network path was not found", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("0x80070035", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Host unreachable — verify the IP/hostname and confirm your VPN or LAN connection is active.";
+        }
+
+        if (msg.Contains("User credentials cannot be used for local connections", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Local machine uses your current Windows login automatically; check your server IP/hostname alias.";
+        }
+
+        return msg;
     }
 
     private sealed record SqlServiceMetadata(string WmiNamespace, string ServiceTypeName);

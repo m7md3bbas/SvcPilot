@@ -2,6 +2,21 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.7.0] - 2026-12-21
+### Added
+- **Isolated Per-Server Scanning & Lifecycle:**
+  - Adding a new server or merging an import preserves all existing servers' scan statuses and automatically scans **only** the newly added/imported server(s) in isolation — merging only their services into the dashboard without resetting or rescanning other servers.
+  - Added inline **`Scan`** button on every server row and **`Scan Selected`** in the **Servers** toolbar to refresh a single server without touching the rest of the fleet.
+  - Removing or disabling a server immediately clears its stale services, counters, and server filter entry.
+- **Network Profiles / Workspaces (Office LAN vs. Remote VPN Site):**
+  - Switchable **Network Profiles** in the sidebar and Settings (`ProfileStore`) so separate networks (e.g., Office LAN vs. VPN site with an email/UPN login) each maintain their own isolated server list, target account, and optional DPAPI-encrypted **Connect As** credentials (100% backward compatible with existing `Default` data).
+- **End-to-End Safety & Reliability Polish:**
+  - Added live **`Cancel`** button in the Services header and bottom status bar to abort hanging scans on offline/VPN servers immediately.
+  - Added **close-window protection** (`OnWindowClosing`) preventing accidental app closure while a live batch credential update is in progress.
+  - Updated `BatchUpdateDialog` to display the active **Connect As** identity accurately in Live Mode.
+  - Live `Log On Account` grid refresh after successful batch updates using Account Override.
+  - Per-server fault isolation inside **Start Stopped** and clearer VPN/cross-domain WMI error messages.
+
 ## [1.6.1] - 2026-12-15
 ### Added
 - **Single-Instance App Mode (`SingleInstanceGuard`):** Launching `SvcPilot.exe` a second time in the same Windows user session no longer opens a duplicate window — instead it restores and focuses the already-open window while preserving seamless handover for **Restart as Admin**, **Always run as Administrator**, and multi-session RDP jump servers.

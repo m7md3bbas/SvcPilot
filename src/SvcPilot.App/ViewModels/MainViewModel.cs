@@ -19,12 +19,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private readonly IActiveDirectoryService _liveAd;
     private readonly DemoBackendProvider _demoBackend;
     private readonly SettingsStore _settingsStore;
-    private readonly ServerInventoryStore _inventoryStore;
+    private readonly ProfileStore _profileStore;
     private readonly ServerInventoryMerger _serverMerger;
     private readonly StartupRegistrationService _startupService;
-    private readonly IProtectedCredentialStore _credentialStore;
+    private readonly Func<string, ServerInventoryStore> _inventoryStoreFactory;
+    private readonly Func<string, IProtectedCredentialStore> _credentialStoreFactory;
     private readonly RemoteCredentialSession _remoteSession = new();
     private readonly AdHealthCacheService _adHealthCache = new();
+
+    private ServerInventoryStore _inventoryStore;
+    private IProtectedCredentialStore _credentialStore;
+    private ProfileCatalog _profileCatalog;
+    private ConnectionProfile _activeProfile;
 
     private readonly Dictionary<string, ServiceRowViewModel> _serviceIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _serverHostIndex = new(StringComparer.OrdinalIgnoreCase);
@@ -34,6 +40,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private CancellationTokenSource? _scanCts;
     private bool _suppressSelectionCallbacks;
     private bool _isBusy;
+    private bool _isScanning;
+    private bool _isBatchRunning;
     private bool _isRemoteCredentialRemembered;
     private string _statusMessage = "Ready.";
     private string _activeLocksStatusText = "Click 'Check Active Locks' to inspect live team leases.";
@@ -69,6 +77,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             new ServerInventoryMerger(),
             new StartupRegistrationService(),
             new ProtectedCredentialStore(),
+            new ProfileStore(),
             useDebounceTimer: true)
     {
     }
@@ -83,6 +92,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         ServerInventoryMerger serverMerger,
         StartupRegistrationService startupService,
         IProtectedCredentialStore credentialStore,
+        ProfileStore? profileStore = null,
         bool useDebounceTimer = false)
     {
         _liveScanner = liveScanner;
@@ -90,14 +100,37 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _liveAd = liveAd;
         _demoBackend = demoBackend;
         _settingsStore = settingsStore;
-        _inventoryStore = inventoryStore;
+        _profileStore = profileStore ?? new ProfileStore(Path.GetDirectoryName(settingsStore.FilePath));
         _serverMerger = serverMerger;
         _startupService = startupService;
-        _credentialStore = credentialStore;
+
+        _inventoryStoreFactory = profileId =>
+            profileId.Equals(ConnectionProfile.DefaultProfileId, StringComparison.OrdinalIgnoreCase)
+                ? inventoryStore
+                : new ServerInventoryStore(_profileStore.GetServerInventoryPath(profileId));
+
+        _credentialStoreFactory = profileId =>
+            profileId.Equals(ConnectionProfile.DefaultProfileId, StringComparison.OrdinalIgnoreCase)
+                ? credentialStore
+                : new ProtectedCredentialStore(_profileStore.GetCredentialStorePath(profileId));
 
         _settings = _settingsStore.Load();
         _settings.RunAtWindowsStartup = _startupService.IsEnabled();
 
+        _profileCatalog = _profileStore.Load(_settings);
+        _activeProfile = _profileCatalog.Profiles.First(p =>
+            p.Id.Equals(_profileCatalog.ActiveProfileId, StringComparison.OrdinalIgnoreCase));
+
+        _inventoryStore = _inventoryStoreFactory(_activeProfile.Id);
+        _credentialStore = _credentialStoreFactory(_activeProfile.Id);
+
+        if (!_settings.IsDemoMode)
+        {
+            _settings.TargetAccount = _activeProfile.TargetAccount;
+            _settings.ScanAllCustomDomainAccounts = _activeProfile.ScanAllCustomDomainAccounts;
+        }
+
+        Profiles = new ObservableCollection<ConnectionProfile>(_profileCatalog.Profiles);
         Servers = new ObservableCollection<ServerRowViewModel>();
         ServerFilterOptions = new ObservableCollection<ServerFilterOption>();
         CoordinatorServerSuggestions = new ObservableCollection<string>();
@@ -141,19 +174,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         IsElevated = CheckIsElevated();
 
-        // Restore opt-in Windows DPAPI remembered Connect As credentials if present
-        if (_credentialStore.TryLoad(out var savedUser, out var savedPwd))
-        {
-            _remoteSession.Set(savedUser, savedPwd);
-            _isRemoteCredentialRemembered = true;
-            LogActivity($"Loaded remembered Connect As credentials for '{savedUser}' (Windows DPAPI).");
-        }
+        // Restore opt-in Windows DPAPI remembered Connect As credentials for the active profile
+        LoadRememberedCredentialsForActiveProfile();
 
         ScanCommand = new AsyncRelayCommand(ScanAllAsync, () => !IsBusy);
+        CancelScanCommand = new RelayCommand(CancelActiveScan, () => IsScanning);
+        ScanSelectedServerCommand = new AsyncRelayCommand(() => ScanSingleServerAsync(SelectedServer), () => SelectedServer is not null && !IsBusy);
         RefreshAdHealthCommand = new AsyncRelayCommand(() => RefreshAdHealthAsync(forceLive: true), () => !IsBusy);
         StartStoppedAutoCommand = new AsyncRelayCommand(StartStoppedAutoServicesAsync, () => !IsBusy && StoppedAutoAlertCount > 0);
         RefreshActiveLocksCommand = new AsyncRelayCommand(RefreshActiveLocksAsync, () => !IsBusy && IsTeamLockDistributed);
         RemoveServerCommand = new RelayCommand(RemoveSelectedServer, () => SelectedServer is not null && !IsBusy);
+        DeleteProfileCommand = new RelayCommand(DeleteActiveProfile, () => CanDeleteActiveProfile);
         SelectAllVisibleCommand = new RelayCommand(() => SetSelectionOnVisible(true), () => !IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetSelectionOnAll(false), () => !IsBusy);
         SelectStoppedCommand = new RelayCommand(SelectStoppedServices, () => !IsBusy);
@@ -192,6 +223,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public event EventHandler<string>? StartupAlertRaised;
 
+    public ObservableCollection<ConnectionProfile> Profiles { get; }
     public ObservableCollection<ServerRowViewModel> Servers { get; }
     public ObservableCollection<ServerFilterOption> ServerFilterOptions { get; }
     public ObservableCollection<string> CoordinatorServerSuggestions { get; }
@@ -203,7 +235,35 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public ObservableCollection<string> ActivityLog { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.6.1"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.7.0"}";
+
+    public ConnectionProfile SelectedProfile
+    {
+        get => _activeProfile;
+        set
+        {
+            if (value is null || ReferenceEquals(value, _activeProfile) ||
+                value.Id.Equals(_activeProfile.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (IsBusy || IsDemoMode)
+            {
+                OnPropertyChanged();
+                return;
+            }
+
+            SwitchProfile(value);
+        }
+    }
+
+    public bool IsLiveMode => !IsDemoMode;
+    public bool CanManageProfiles => !IsDemoMode && !IsBusy;
+    public bool CanDeleteActiveProfile => CanManageProfiles && !_activeProfile.IsDefault;
+    public string ActiveProfileSubtitle => string.IsNullOrWhiteSpace(_activeProfile.Description)
+        ? (_activeProfile.IsDefault ? "Primary office / LAN servers" : "Isolated network profile")
+        : _activeProfile.Description;
 
     public bool IsElevated { get; }
     public bool IsNotElevated => !IsElevated;
@@ -220,10 +280,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             : "Session-only remote auth";
 
     public AsyncRelayCommand ScanCommand { get; }
+    public RelayCommand CancelScanCommand { get; }
+    public AsyncRelayCommand ScanSelectedServerCommand { get; }
     public AsyncRelayCommand RefreshAdHealthCommand { get; }
     public AsyncRelayCommand StartStoppedAutoCommand { get; }
     public AsyncRelayCommand RefreshActiveLocksCommand { get; }
     public RelayCommand RemoveServerCommand { get; }
+    public RelayCommand DeleteProfileCommand { get; }
     public RelayCommand SelectAllVisibleCommand { get; }
     public RelayCommand ClearSelectionCommand { get; }
     public RelayCommand SelectStoppedCommand { get; }
@@ -366,31 +429,35 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 _settings.ScanAllCustomDomainAccounts = false;
                 OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
             }
-            else if (_settings.TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
+            else
             {
-                _settings.TargetAccount = string.Empty;
+                _settings.TargetAccount = _activeProfile.TargetAccount;
+                _settings.ScanAllCustomDomainAccounts = _activeProfile.ScanAllCustomDomainAccounts;
                 OnPropertyChanged(nameof(TargetAccount));
-                _settings.ScanAllCustomDomainAccounts = true;
                 OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
             }
 
             SaveSettings();
             _adHealthCache.Clear();
             OnPropertyChanged();
+            OnPropertyChanged(nameof(IsLiveMode));
+            OnPropertyChanged(nameof(CanManageProfiles));
+            OnPropertyChanged(nameof(CanDeleteActiveProfile));
             OnPropertyChanged(nameof(ModeBadgeText));
             OnPropertyChanged(nameof(ModeSubtitle));
-            LoadServersForCurrentMode();
+            LoadServersForCurrentMode(preserveExistingStatuses: false);
             ClearServices();
             RecomputeSummaryCounters();
+            RaiseAllCommandStates();
             LogActivity(value
                 ? "Switched to DEMO MODE (safe simulated lab data — no real servers are touched)."
-                : "Switched to LIVE MODE (connects to real Windows/SQL servers & Active Directory).");
+                : $"Switched to LIVE MODE — profile '{_activeProfile.Name}' (connects to real Windows/SQL servers & Active Directory).");
             RunSafeAsync(ScanAllAsync, "ModeSwitchScan");
         }
     }
 
     public string ModeBadgeText => IsDemoMode ? "Demo Mode" : "Live Mode";
-    public string ModeSubtitle => IsDemoMode ? "Simulated Contoso lab" : "Connected to Windows / AD";
+    public string ModeSubtitle => IsDemoMode ? "Simulated Contoso lab" : $"Profile: {_activeProfile.Name}";
 
     public string TargetAccount
     {
@@ -403,6 +470,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             _settings.TargetAccount = value;
+            if (!IsDemoMode)
+            {
+                _activeProfile.TargetAccount = value?.Trim() ?? string.Empty;
+                SaveProfileCatalog();
+            }
+
             SaveSettings();
             OnPropertyChanged();
         }
@@ -419,6 +492,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             _settings.ScanAllCustomDomainAccounts = value;
+            if (!IsDemoMode)
+            {
+                _activeProfile.ScanAllCustomDomainAccounts = value;
+                SaveProfileCatalog();
+            }
+
             SaveSettings();
             OnPropertyChanged();
         }
@@ -587,12 +666,32 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             {
                 OnPropertyChanged(nameof(IsNotBusy));
                 OnPropertyChanged(nameof(HasNoServices));
+                OnPropertyChanged(nameof(CanManageProfiles));
+                OnPropertyChanged(nameof(CanDeleteActiveProfile));
                 RaiseAllCommandStates();
             }
         }
     }
 
     public bool IsNotBusy => !IsBusy;
+
+    public bool IsScanning
+    {
+        get => _isScanning;
+        private set
+        {
+            if (SetProperty(ref _isScanning, value))
+            {
+                CancelScanCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool IsBatchRunning
+    {
+        get => _isBatchRunning;
+        private set => SetProperty(ref _isBatchRunning, value);
+    }
 
     public string StatusMessage
     {
@@ -630,6 +729,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (SetProperty(ref _selectedServer, value))
             {
                 RemoveServerCommand.RaiseCanExecuteChanged();
+                ScanSelectedServerCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -837,9 +937,47 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task ScanAllAsync()
+    public Task ScanAllAsync()
     {
-        if (IsBusy)
+        var enabledServers = Servers.Where(s => s.Enabled).ToList();
+        if (enabledServers.Count == 0)
+        {
+            StatusMessage = "Add or enable at least one server in the Servers tab first.";
+            return Task.CompletedTask;
+        }
+
+        return ScanServersCoreAsync(enabledServers, clearUnrelatedServices: true);
+    }
+
+    public Task ScanSingleServerAsync(ServerRowViewModel? serverRow)
+    {
+        if (serverRow is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!serverRow.Enabled)
+        {
+            serverRow.Enabled = true;
+        }
+
+        return ScanServersCoreAsync([serverRow], clearUnrelatedServices: false);
+    }
+
+    private void CancelActiveScan()
+    {
+        if (_scanCts is not null && !_scanCts.IsCancellationRequested)
+        {
+            StatusMessage = "Canceling scan...";
+            _scanCts.Cancel();
+        }
+    }
+
+    private async Task ScanServersCoreAsync(
+        IReadOnlyList<ServerRowViewModel> targetServers,
+        bool clearUnrelatedServices)
+    {
+        if (IsBusy || targetServers.Count == 0)
         {
             return;
         }
@@ -850,35 +988,36 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        var enabledServers = Servers.Where(s => s.Enabled).ToList();
-        if (enabledServers.Count == 0)
-        {
-            StatusMessage = "Add or enable at least one server in the Servers tab first.";
-            return;
-        }
-
         _scanCts?.Cancel();
         _scanCts?.Dispose();
         _scanCts = new CancellationTokenSource();
         var ct = _scanCts.Token;
 
         IsBusy = true;
+        IsScanning = true;
         try
         {
-            StatusMessage = $"Scanning {enabledServers.Count} server(s) (up to {MaxConcurrentServerScans} in parallel)...";
-            ClearServices();
-            RecomputeSummaryCounters();
+            StatusMessage = targetServers.Count == 1
+                ? $"Scanning {targetServers[0].EffectiveLabel}..."
+                : $"Scanning {targetServers.Count} server(s) (up to {MaxConcurrentServerScans} in parallel)...";
+
+            if (clearUnrelatedServices)
+            {
+                ClearServices();
+                RecomputeSummaryCounters();
+            }
 
             var scanner = GetScanner();
             var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
             var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
 
             using var throttle = new SemaphoreSlim(MaxConcurrentServerScans);
-            var tasks = enabledServers.Select(async srvRow =>
+            var tasks = targetServers.Select(async srvRow =>
             {
                 await throttle.WaitAsync(ct);
                 try
                 {
+                    srvRow.IsScanning = true;
                     srvRow.ScanStatus = "Scanning...";
                     srvRow.HasError = false;
                     var result = await scanner.ScanServerAsync(
@@ -892,6 +1031,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 }
                 finally
                 {
+                    srvRow.IsScanning = false;
                     throttle.Release();
                 }
             }).ToList();
@@ -899,7 +1039,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var results = await Task.WhenAll(tasks);
 
             var reachableCount = 0;
-            var newRows = new List<ServiceRowViewModel>();
+            var scannedHosts = new HashSet<string>(
+                targetServers.Select(s => s.Hostname),
+                StringComparer.OrdinalIgnoreCase);
+
+            var freshRowsForScanned = new List<ServiceRowViewModel>();
 
             foreach (var (srvRow, scanResult) in results)
             {
@@ -914,8 +1058,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     {
                         var row = new ServiceRowViewModel(svc);
                         row.PropertyChanged += OnServiceRowPropertyChanged;
-                        newRows.Add(row);
-                        _serviceIndex[svc.UniqueKey] = row;
+                        freshRowsForScanned.Add(row);
                     }
                 }
                 else
@@ -927,7 +1070,45 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            Services.ReplaceAll(newRows);
+            if (clearUnrelatedServices)
+            {
+                foreach (var row in freshRowsForScanned)
+                {
+                    _serviceIndex[row.Model.UniqueKey] = row;
+                }
+
+                Services.ReplaceAll(freshRowsForScanned);
+            }
+            else
+            {
+                // Isolated merge: preserve every unrelated server's rows, selections, and notes intact
+                var mergedRows = new List<ServiceRowViewModel>(Services.Count + freshRowsForScanned.Count);
+                foreach (var existing in Services)
+                {
+                    if (scannedHosts.Contains(existing.ServerName))
+                    {
+                        existing.PropertyChanged -= OnServiceRowPropertyChanged;
+                        _serviceIndex.Remove(existing.Model.UniqueKey);
+                        if (ReferenceEquals(_selectedService, existing))
+                        {
+                            _selectedService = null;
+                        }
+                    }
+                    else
+                    {
+                        mergedRows.Add(existing);
+                    }
+                }
+
+                foreach (var fresh in freshRowsForScanned)
+                {
+                    _serviceIndex[fresh.Model.UniqueKey] = fresh;
+                    mergedRows.Add(fresh);
+                }
+
+                Services.ReplaceAll(mergedRows);
+            }
+
             RebuildServerFilterOptions();
             RecomputeSummaryCounters();
             RefreshFilteredView();
@@ -936,22 +1117,37 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 ? TargetAccount
                 : _primaryDiscoveredAccount;
 
-            if (!string.IsNullOrWhiteSpace(adAccountToInspect))
+            if (!string.IsNullOrWhiteSpace(adAccountToInspect) &&
+                (clearUnrelatedServices || !AdHealth.IsFound))
             {
                 await InspectAccountHealthAsync(adAccountToInspect, forceLive: false, ct);
             }
 
-            StatusMessage =
-                $"Scan complete: {Services.Count} service(s) across {reachableCount}/{enabledServers.Count} reachable server(s) " +
-                $"({_sqlServicesCount} SQL Server, {_stoppedAutoAlertCount} Stopped Auto alerts).";
+            StatusMessage = targetServers.Count == 1
+                ? reachableCount == 1
+                    ? $"Scanned {targetServers[0].EffectiveLabel}: {freshRowsForScanned.Count} matched ({Services.Count} total service(s))."
+                    : $"Scan failed for {targetServers[0].EffectiveLabel}: {targetServers[0].ScanStatus}"
+                : $"Scan complete: {Services.Count} service(s) across {reachableCount}/{targetServers.Count} reachable server(s) " +
+                  $"({_sqlServicesCount} SQL Server, {_stoppedAutoAlertCount} Stopped Auto alerts).";
             LogActivity(StatusMessage);
         }
         catch (OperationCanceledException)
         {
+            foreach (var srvRow in targetServers)
+            {
+                srvRow.IsScanning = false;
+                if (srvRow.ScanStatus == "Scanning...")
+                {
+                    srvRow.ScanStatus = "Scan canceled";
+                }
+            }
+
             StatusMessage = "Scan canceled.";
+            LogActivity("Scan canceled by user.");
         }
         finally
         {
+            IsScanning = false;
             IsBusy = false;
         }
     }
@@ -984,6 +1180,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public async Task<BatchUpdateReport> RunBatchUpdateAsync(BatchUpdateRequest request)
     {
         IsBusy = true;
+        IsBatchRunning = !request.DryRun;
         try
         {
             var lockManager = BatchLockManagerFactory.Create(_settings, IsDemoMode);
@@ -1006,6 +1203,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 if (_serviceIndex.TryGetValue(key, out var row))
                 {
                     row.State = outcome.AfterState;
+                    if (!outcome.WasDryRun && outcome.Success && !string.IsNullOrWhiteSpace(outcome.AccountUsed))
+                    {
+                        row.AccountName = outcome.AccountUsed;
+                    }
+
                     row.LastActionSuccess = outcome.Success;
                     row.LastActionResult = outcome.WasDryRun
                         ? $"[Dry-Run] {outcome.Message}"
@@ -1063,6 +1265,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         finally
         {
+            IsBatchRunning = false;
             IsBusy = false;
         }
     }
@@ -1100,13 +1303,24 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             foreach (var row in stoppedAutos)
             {
                 StatusMessage = $"Starting {row.DisplayName} on {row.ServerDisplayPrimary}...";
-                var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model, remoteUser, remotePwd);
-                row.State = afterState;
-                row.LastActionSuccess = ok;
-                row.LastActionResult = msg;
+                try
+                {
+                    var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model, remoteUser, remotePwd);
+                    row.State = afterState;
+                    row.LastActionSuccess = ok;
+                    row.LastActionResult = msg;
 
-                if (ok) started++; else failed++;
-                LogActivity($"[START] {row.ServerDisplayPrimary} ({row.ServerName}) -> {row.ServiceName}: {msg}");
+                    if (ok) started++; else failed++;
+                    LogActivity($"[START] {row.ServerDisplayPrimary} ({row.ServerName}) -> {row.ServiceName}: {msg}");
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Warn(nameof(MainViewModel), $"StartServiceAsync fault on '{row.ServerName}' / '{row.ServiceName}'", ex);
+                    row.LastActionSuccess = false;
+                    row.LastActionResult = $"Start error: {ex.Message}";
+                    failed++;
+                    LogActivity($"[START ERROR] {row.ServerDisplayPrimary} ({row.ServerName}) -> {row.ServiceName}: {ex.Message}");
+                }
             }
 
             RecomputeSummaryCounters();
@@ -1119,13 +1333,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task AddServerAsync(TargetServer server)
+    public async Task AddServerAsync(TargetServer server, bool autoScanIsolated = true)
     {
         if (string.IsNullOrWhiteSpace(server.Hostname) || IsBusy)
         {
             return;
         }
 
+        ServerRowViewModel? addedOrUpdatedRow = null;
         IsBusy = true;
         try
         {
@@ -1133,8 +1348,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var mergeResult = await Task.Run(() =>
                 _serverMerger.ApplyImport(existingSnapshot, [server], ServerImportMode.MergeAndUpdate));
 
-            ApplyServerList(mergeResult.ResultingServers);
+            // Preserve existing servers' scan statuses instead of wiping them back to "Not scanned"
+            ApplyServerList(mergeResult.ResultingServers, preserveExistingStatuses: true);
             SaveServersIfLiveMode();
+
+            addedOrUpdatedRow = Servers.FirstOrDefault(s =>
+                s.Hostname.Equals(server.Hostname.Trim(), StringComparison.OrdinalIgnoreCase));
 
             StatusMessage = mergeResult.UpdatedCount > 0
                 ? $"Updated existing server entry: {server.EffectiveLabel}" +
@@ -1146,20 +1365,52 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             IsBusy = false;
         }
+
+        // Automatically scan ONLY the newly added/updated server in isolation
+        if (autoScanIsolated &&
+            addedOrUpdatedRow is not null &&
+            addedOrUpdatedRow.Enabled &&
+            (ScanAllCustomDomainAccounts || !string.IsNullOrWhiteSpace(TargetAccount)))
+        {
+            await ScanServersCoreAsync([addedOrUpdatedRow], clearUnrelatedServices: false);
+        }
     }
 
-    public async Task<ServerMergeResult> ImportServersFromFileAsync(string filePath, ServerImportMode mode)
+    public async Task<ServerMergeResult> ImportServersFromFileAsync(
+        string filePath,
+        ServerImportMode mode,
+        bool autoScanImported = true)
     {
+        ServerMergeResult mergeResult;
+        List<ServerRowViewModel> rowsToScan;
+
         IsBusy = true;
         try
         {
             var imported = await Task.Run(() => ServerInventoryStore.ImportFromFile(filePath));
+            var incomingHostSet = new HashSet<string>(
+                imported.Select(i => i.Hostname.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
             var existingSnapshot = Servers.Select(s => s.Model).ToList();
-            var mergeResult = await Task.Run(() =>
+            mergeResult = await Task.Run(() =>
                 _serverMerger.ApplyImport(existingSnapshot, imported, mode));
 
-            ApplyServerList(mergeResult.ResultingServers);
+            ApplyServerList(mergeResult.ResultingServers, preserveExistingStatuses: mode == ServerImportMode.MergeAndUpdate);
             SaveServersIfLiveMode();
+
+            if (mode == ServerImportMode.ReplaceAll)
+            {
+                ClearServices();
+                RecomputeSummaryCounters();
+                rowsToScan = Servers.Where(s => s.Enabled).ToList();
+            }
+            else
+            {
+                rowsToScan = Servers
+                    .Where(s => s.Enabled && incomingHostSet.Contains(s.Hostname))
+                    .ToList();
+            }
 
             StatusMessage = mode == ServerImportMode.ReplaceAll
                 ? $"Replaced server list with {mergeResult.ResultingServers.Count} unique server(s) from {Path.GetFileName(filePath)}."
@@ -1167,16 +1418,31 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                   (mergeResult.DuplicateAliasesCollapsed > 0 ? $" ({mergeResult.DuplicateAliasesCollapsed} IP/hostname duplicate(s) collapsed)." : ".");
 
             LogActivity(StatusMessage);
-            return mergeResult;
         }
         finally
         {
             IsBusy = false;
         }
+
+        if (autoScanImported &&
+            rowsToScan.Count > 0 &&
+            (ScanAllCustomDomainAccounts || !string.IsNullOrWhiteSpace(TargetAccount)))
+        {
+            await ScanServersCoreAsync(rowsToScan, clearUnrelatedServices: mode == ServerImportMode.ReplaceAll);
+        }
+
+        return mergeResult;
     }
 
-    private void ApplyServerList(IEnumerable<TargetServer> newServers)
+    private void ApplyServerList(IEnumerable<TargetServer> newServers, bool preserveExistingStatuses = true)
     {
+        var previousStates = preserveExistingStatuses
+            ? Servers.ToDictionary(
+                s => s.Hostname.Trim(),
+                s => (s.ScanStatus, s.HasError, s.MatchedCount),
+                StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, (string ScanStatus, bool HasError, int MatchedCount)>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var existing in Servers)
         {
             existing.PropertyChanged -= OnServerRowPropertyChanged;
@@ -1187,12 +1453,20 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         foreach (var srv in newServers)
         {
-            if (!_serverHostIndex.Add(srv.Hostname.Trim()))
+            var host = srv.Hostname.Trim();
+            if (!_serverHostIndex.Add(host))
             {
                 continue;
             }
 
             var row = new ServerRowViewModel(srv);
+            if (previousStates.TryGetValue(host, out var prev))
+            {
+                row.ScanStatus = prev.ScanStatus;
+                row.HasError = prev.HasError;
+                row.MatchedCount = prev.MatchedCount;
+            }
+
             row.PropertyChanged += OnServerRowPropertyChanged;
             Servers.Add(row);
         }
@@ -1321,6 +1595,112 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
+    public ConnectionProfile? CreateProfile(string name, string? description = null)
+    {
+        if (IsBusy || IsDemoMode || string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        var created = _profileStore.CreateProfile(name, description);
+        _profileCatalog.Profiles.Add(created);
+        Profiles.Add(created);
+        SwitchProfile(created);
+        LogActivity($"[PROFILE] Created network profile '{created.Name}'. Add servers and Connect As credentials for this network.");
+        return created;
+    }
+
+    public void DeleteActiveProfile()
+    {
+        if (!CanDeleteActiveProfile)
+        {
+            return;
+        }
+
+        var toRemove = _activeProfile;
+        var defaultProfile = _profileCatalog.Profiles.First(p => p.IsDefault);
+
+        _remoteSession.Clear();
+        _credentialStore.Clear();
+        _profileStore.DeleteProfileData(toRemove.Id);
+
+        _profileCatalog.Profiles.Remove(toRemove);
+        Profiles.Remove(toRemove);
+        SwitchProfile(defaultProfile);
+        LogActivity($"[PROFILE] Deleted profile '{toRemove.Name}' and its isolated credentials/server list.");
+    }
+
+    private void SwitchProfile(ConnectionProfile targetProfile)
+    {
+        _scanCts?.Cancel();
+        _activeProfile = targetProfile;
+        _profileCatalog.ActiveProfileId = targetProfile.Id;
+        SaveProfileCatalog();
+
+        _remoteSession.Clear();
+        _isRemoteCredentialRemembered = false;
+        _adHealthCache.Clear();
+        ActiveTeamLocks.Clear();
+        OnPropertyChanged(nameof(HasActiveTeamLocks));
+
+        _inventoryStore = _inventoryStoreFactory(targetProfile.Id);
+        _credentialStore = _credentialStoreFactory(targetProfile.Id);
+
+        _settings.TargetAccount = targetProfile.TargetAccount;
+        _settings.ScanAllCustomDomainAccounts = targetProfile.ScanAllCustomDomainAccounts;
+        SaveSettings();
+
+        LoadRememberedCredentialsForActiveProfile();
+        NotifyRemoteCredentialProperties();
+
+        ClearServices();
+        LoadServersForCurrentMode(preserveExistingStatuses: false);
+        RecomputeSummaryCounters();
+        RefreshFilteredView();
+
+        AdHealth = new AccountHealthInfo
+        {
+            StatusMessage = "Click Scan to check Active Directory account health and password expiration."
+        };
+
+        OnPropertyChanged(nameof(SelectedProfile));
+        OnPropertyChanged(nameof(ActiveProfileSubtitle));
+        OnPropertyChanged(nameof(CanDeleteActiveProfile));
+        OnPropertyChanged(nameof(ModeSubtitle));
+        OnPropertyChanged(nameof(TargetAccount));
+        OnPropertyChanged(nameof(ScanAllCustomDomainAccounts));
+        RaiseAllCommandStates();
+
+        StatusMessage = $"Switched to profile '{targetProfile.Name}' ({Servers.Count} server(s)). Click Scan when connected.";
+        LogActivity($"[PROFILE] {StatusMessage}");
+    }
+
+    private void LoadRememberedCredentialsForActiveProfile()
+    {
+        if (_credentialStore.TryLoad(out var savedUser, out var savedPwd))
+        {
+            _remoteSession.Set(savedUser, savedPwd);
+            _isRemoteCredentialRemembered = true;
+            LogActivity($"Loaded remembered Connect As credentials for '{savedUser}' in profile '{_activeProfile.Name}' (Windows DPAPI).");
+        }
+        else
+        {
+            _isRemoteCredentialRemembered = false;
+        }
+    }
+
+    private void SaveProfileCatalog()
+    {
+        try
+        {
+            _profileStore.Save(_profileCatalog);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Could not persist profiles.json", ex);
+        }
+    }
+
     private void RemoveSelectedServer()
     {
         if (SelectedServer is null)
@@ -1334,8 +1714,56 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _serverHostIndex.Remove(name);
         SelectedServer = null;
         SaveServersIfLiveMode();
+
+        // Remove stale/ghost services belonging to the removed server immediately
+        RemoveServicesForServer(name);
+        RebuildCoordinatorSuggestions();
         NotifyServerCounters();
-        LogActivity($"Removed server: {name}");
+        StatusMessage = $"Removed server '{name}' and cleared its services from the view.";
+        LogActivity(StatusMessage);
+    }
+
+    private void RemoveServicesForServer(string hostname)
+    {
+        if (string.IsNullOrWhiteSpace(hostname) || Services.Count == 0)
+        {
+            RebuildServerFilterOptions();
+            return;
+        }
+
+        var kept = new List<ServiceRowViewModel>(Services.Count);
+        var removedAny = false;
+
+        foreach (var row in Services)
+        {
+            if (row.ServerName.Equals(hostname, StringComparison.OrdinalIgnoreCase))
+            {
+                row.PropertyChanged -= OnServiceRowPropertyChanged;
+                _serviceIndex.Remove(row.Model.UniqueKey);
+                if (ReferenceEquals(_selectedService, row))
+                {
+                    _selectedService = null;
+                }
+
+                removedAny = true;
+            }
+            else
+            {
+                kept.Add(row);
+            }
+        }
+
+        if (removedAny)
+        {
+            Services.ReplaceAll(kept);
+            RebuildServerFilterOptions();
+            RecomputeSummaryCounters();
+            RefreshFilteredView();
+        }
+        else
+        {
+            RebuildServerFilterOptions();
+        }
     }
 
     private string? ResolveAdAccountToInspect()
@@ -1399,13 +1827,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void LoadServersForCurrentMode()
+    private void LoadServersForCurrentMode(bool preserveExistingStatuses = false)
     {
         var source = IsDemoMode
             ? DemoBackendProvider.CreateDemoServers()
             : _inventoryStore.Load();
 
-        if (!IsDemoMode && source.Count == 0)
+        // Only auto-seed Local Machine into the default profile (keep custom VPN/site profiles cleanly empty)
+        if (!IsDemoMode && source.Count == 0 && _activeProfile.IsDefault)
         {
             source.Add(new TargetServer
             {
@@ -1416,7 +1845,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             });
         }
 
-        ApplyServerList(source);
+        ApplyServerList(source, preserveExistingStatuses);
         RebuildServerFilterOptions();
     }
 
@@ -1444,10 +1873,22 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private void OnServerRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(ServerRowViewModel.Enabled))
+        if (e.PropertyName == nameof(ServerRowViewModel.Enabled) && sender is ServerRowViewModel row)
         {
             SaveServersIfLiveMode();
             OnPropertyChanged(nameof(EnabledServersCount));
+
+            if (!row.Enabled)
+            {
+                RemoveServicesForServer(row.Hostname);
+                row.MatchedCount = 0;
+                row.ScanStatus = "Disabled";
+                row.HasError = false;
+            }
+            else if (row.ScanStatus == "Disabled")
+            {
+                row.ScanStatus = "Not scanned";
+            }
         }
     }
 
@@ -1749,10 +2190,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void RaiseAllCommandStates()
     {
         ScanCommand.RaiseCanExecuteChanged();
+        CancelScanCommand.RaiseCanExecuteChanged();
+        ScanSelectedServerCommand.RaiseCanExecuteChanged();
         RefreshAdHealthCommand.RaiseCanExecuteChanged();
         StartStoppedAutoCommand.RaiseCanExecuteChanged();
         RefreshActiveLocksCommand.RaiseCanExecuteChanged();
         RemoveServerCommand.RaiseCanExecuteChanged();
+        DeleteProfileCommand.RaiseCanExecuteChanged();
         SelectAllVisibleCommand.RaiseCanExecuteChanged();
         ClearSelectionCommand.RaiseCanExecuteChanged();
         SelectStoppedCommand.RaiseCanExecuteChanged();

@@ -1,4 +1,5 @@
 using SvcPilot.Core.Models;
+using SvcPilot.Core.Services;
 
 namespace SvcPilot.App.ViewModels;
 
@@ -52,6 +53,7 @@ public sealed class ServerRowViewModel : ViewModelBase
     private string _scanStatus = "Not scanned";
     private bool _hasError;
     private int _matchedCount;
+    private bool _isScanning;
 
     public ServerRowViewModel(TargetServer model)
     {
@@ -95,6 +97,12 @@ public sealed class ServerRowViewModel : ViewModelBase
         get => _matchedCount;
         set => SetProperty(ref _matchedCount, value);
     }
+
+    public bool IsScanning
+    {
+        get => _isScanning;
+        set => SetProperty(ref _isScanning, value);
+    }
 }
 
 public sealed class ServiceRowViewModel : ViewModelBase
@@ -127,7 +135,25 @@ public sealed class ServiceRowViewModel : ViewModelBase
 
     public string ServiceName => Model.ServiceName;
     public string DisplayName => Model.DisplayName;
-    public string AccountName => Model.AccountName;
+
+    public string AccountName
+    {
+        get => Model.AccountName;
+        set
+        {
+            var normalized = value?.Trim() ?? string.Empty;
+            if (string.Equals(Model.AccountName, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Model.AccountName = normalized;
+            Model.IsGmsaAccount = AccountMatcher.IsGmsaAccount(normalized);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsGmsaAccount));
+        }
+    }
+
     public string StartMode => Model.StartMode;
     public ServiceKind Kind => Model.Kind;
     public string KindLabel => Model.KindLabel;

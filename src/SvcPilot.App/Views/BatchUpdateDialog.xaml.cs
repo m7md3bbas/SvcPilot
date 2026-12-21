@@ -47,7 +47,9 @@ public partial class BatchUpdateDialog : Window
 
         ModeHintText.Text = isDemoMode
             ? "DEMO MODE active: No real Active Directory or servers will be modified. (Tip: use any 6+ char new password; try 'wrongold' as current password to test abort.)"
-            : "LIVE MODE active: Changes will be applied using your current Windows credentials.";
+            : remoteSession?.HasCredentials == true
+                ? $"LIVE MODE active: Authenticating remote servers as '{remoteSession.Username}' (Local Machine uses your Windows login)."
+                : "LIVE MODE active: Changes will be applied using your current Windows credentials.";
 
         DryRunCheck.IsChecked = defaultDryRun;
         UpdateUiState();
