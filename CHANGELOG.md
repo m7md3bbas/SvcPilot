@@ -3,6 +3,9 @@
 All notable changes to **SvcPilot** are documented in this file.
 
 ## [1.7.0] - 2026-12-21
+### Changed
+- **Manual Scan on Launch by Default:** `Auto-scan on launch` now defaults to **Off** (toggleable anytime in **Settings**) so opening SvcPilot or switching to Live Mode never kicks off an unexpected network-wide scan until you click **Scan** or scan an individual server. `--startup` Windows login health checks continue to scan automatically when explicitly enabled.
+
 ### Added
 - **Isolated Per-Server Scanning & Lifecycle:**
   - Adding a new server or merging an import preserves all existing servers' scan statuses and automatically scans **only** the newly added/imported server(s) in isolation — merging only their services into the dashboard without resetting or rescanning other servers.

@@ -42,6 +42,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private bool _isBusy;
     private bool _isScanning;
     private bool _isBatchRunning;
+    private bool _hasCompletedScan;
     private bool _isRemoteCredentialRemembered;
     private string _statusMessage = "Ready.";
     private string _activeLocksStatusText = "Click 'Check Active Locks' to inspect live team leases.";
@@ -383,6 +384,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public int EnabledServersCount => Servers.Count(s => s.Enabled);
     public bool HasSelection => _selectedCount > 0;
     public bool HasNoServices => Services.Count == 0 && !IsBusy;
+    public string ServicesHeaderSuffix => IsScanning
+        ? " enabled server(s) — scanning..."
+        : " enabled server(s) ready";
+    public string EmptyStateTitle => _hasCompletedScan
+        ? "No matching services found"
+        : "Ready to scan";
+    public string EmptyStateDescription => _hasCompletedScan
+        ? "No services matched the current account filter on the scanned server(s). Check your target account, enable 'All domain accounts', or check the Servers tab for connection errors."
+        : EnabledServersCount > 0
+            ? $"{EnabledServersCount} enabled server(s) loaded in {(IsDemoMode ? "Demo Mode" : $"profile '{_activeProfile.Name}'")}. Click Scan Servers to inspect all, or open Servers to scan one at a time."
+            : "Add servers in the Servers tab and click Scan, or switch to Demo Mode to explore with sample Windows and SQL Server services.";
 
     public bool AllVisibleSelected
     {
@@ -452,13 +464,24 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             OnPropertyChanged(nameof(ModeBadgeText));
             OnPropertyChanged(nameof(ModeSubtitle));
             LoadServersForCurrentMode(preserveExistingStatuses: false);
+            _hasCompletedScan = false;
             ClearServices();
             RecomputeSummaryCounters();
+            NotifyEmptyStateProperties();
             RaiseAllCommandStates();
             LogActivity(value
                 ? "Switched to DEMO MODE (safe simulated lab data — no real servers are touched)."
                 : $"Switched to LIVE MODE — profile '{_activeProfile.Name}' (connects to real Windows/SQL servers & Active Directory).");
-            RunSafeAsync(ScanAllAsync, "ModeSwitchScan");
+            if (value)
+            {
+                RunSafeAsync(ScanAllAsync, "ModeSwitchScan");
+            }
+            else
+            {
+                StatusMessage = EnabledServersCount > 0
+                    ? $"Switched to Live Mode — profile '{_activeProfile.Name}' ({EnabledServersCount} enabled server(s)). Click Scan when ready."
+                    : $"Switched to Live Mode — profile '{_activeProfile.Name}'. Add servers in the Servers tab to begin.";
+            }
         }
     }
 
@@ -727,6 +750,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _isScanning, value))
             {
+                OnPropertyChanged(nameof(ServicesHeaderSuffix));
                 CancelScanCommand.RaiseCanExecuteChanged();
             }
         }
@@ -980,6 +1004,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 StartupAlertRaised?.Invoke(this, summary);
             }
         }
+        else
+        {
+            StatusMessage = EnabledServersCount > 0
+                ? $"Ready — {EnabledServersCount} enabled server(s) loaded. Click Scan to inspect all, or scan individual servers in Servers."
+                : "Ready — add servers in the Servers tab or switch to Demo Mode.";
+        }
     }
 
     public Task ScanAllAsync()
@@ -1154,8 +1184,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 Services.ReplaceAll(mergedRows);
             }
 
+            _hasCompletedScan = true;
             RebuildServerFilterOptions();
             RecomputeSummaryCounters();
+            NotifyEmptyStateProperties();
             RefreshFilteredView();
 
             var adAccountToInspect = !ScanAllCustomDomainAccounts && !string.IsNullOrWhiteSpace(TargetAccount)
@@ -1446,8 +1478,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             if (mode == ServerImportMode.ReplaceAll)
             {
+                _hasCompletedScan = false;
                 ClearServices();
                 RecomputeSummaryCounters();
+                NotifyEmptyStateProperties();
                 rowsToScan = Servers.Where(s => s.Enabled).ToList();
             }
             else
@@ -1698,9 +1732,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         LoadRememberedCredentialsForActiveProfile();
         NotifyRemoteCredentialProperties();
 
+        _hasCompletedScan = false;
         ClearServices();
         LoadServersForCurrentMode(preserveExistingStatuses: false);
         RecomputeSummaryCounters();
+        NotifyEmptyStateProperties();
         RefreshFilteredView();
 
         AdHealth = new AccountHealthInfo
@@ -1803,6 +1839,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             Services.ReplaceAll(kept);
             RebuildServerFilterOptions();
             RecomputeSummaryCounters();
+            NotifyEmptyStateProperties();
             RefreshFilteredView();
         }
         else
@@ -1922,6 +1959,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             SaveServersIfLiveMode();
             OnPropertyChanged(nameof(EnabledServersCount));
+            NotifyEmptyStateProperties();
 
             if (!row.Enabled)
             {
@@ -2222,6 +2260,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(ServersCount));
         OnPropertyChanged(nameof(EnabledServersCount));
+        NotifyEmptyStateProperties();
+    }
+
+    private void NotifyEmptyStateProperties()
+    {
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateDescription));
     }
 
     private void NotifyRemoteCredentialProperties()

@@ -301,9 +301,8 @@
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource TextPrimaryBrush}" />
                         <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0">
-                            <Run Text="Scanning " />
                             <Run Text="{Binding EnabledServersCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
-                            <Run Text=" enabled server(s)" />
+                            <Run Text="{Binding ServicesHeaderSuffix, Mode=OneWay}" />
                         </TextBlock>
                     </StackPanel>
 
@@ -638,13 +637,13 @@
                             BorderThickness="1"
                             CornerRadius="6"
                             Visibility="{Binding HasNoServices, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420">
-                            <TextBlock Text="No matching services found"
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                            <TextBlock Text="{Binding EmptyStateTitle}"
                                        FontSize="16"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource TextPrimaryBrush}"
                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="Add servers in the Servers tab and click Scan, or switch to Demo Mode to explore with sample Windows and SQL Server services."
+                            <TextBlock Text="{Binding EmptyStateDescription}"
                                        FontSize="13"
                                        Foreground="{StaticResource TextMutedBrush}"
                                        TextAlignment="Center"
@@ -984,7 +983,7 @@
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Automatically check enabled servers and Active Directory health when SvcPilot opens."
+                                    <TextBlock Text="Off by default. Turn on to automatically scan enabled servers and Active Directory health whenever SvcPilot opens."
                                                FontSize="12.5"
                                                Foreground="{StaticResource TextMutedBrush}"
                                                TextWrapping="Wrap"

@@ -205,6 +205,31 @@ public sealed class SecurityAndReliabilityTests
         }
     }
 
+    [Fact]
+    public void AppSettings_DefaultsToManualScanOnLaunch_AndPersistsOptIn()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"svcpilot_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new SettingsStore(tempFile);
+            var fresh = store.Load();
+            Assert.False(fresh.AutoScanOnStartup);
+
+            fresh.AutoScanOnStartup = true;
+            store.Save(fresh);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.AutoScanOnStartup);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
     private sealed class CountingAdService : IActiveDirectoryService
     {
         private readonly Func<int> _onCall;
