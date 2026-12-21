@@ -1285,10 +1285,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                         row.AccountName = outcome.AccountUsed;
                     }
 
-                    row.LastActionSuccess = outcome.Success;
+                    row.LastActionSuccess = outcome.Skipped ? null : outcome.Success;
                     row.LastActionResult = outcome.WasDryRun
                         ? $"[Dry-Run] {outcome.Message}"
-                        : $"{outcome.BeforeState} → {outcome.AfterState}: {outcome.Message}";
+                        : outcome.Skipped
+                            ? outcome.Message
+                            : $"{outcome.BeforeState} → {outcome.AfterState}: {outcome.Message}";
                 }
             }
 
@@ -1306,7 +1308,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded)
             {
                 _adHealthCache.Clear();
-                var rotatedAcct = report.Outcomes.FirstOrDefault()?.AccountUsed;
+                var rotatedAcct = report.Outcomes.FirstOrDefault(o => !o.Skipped)?.AccountUsed;
                 if (!string.IsNullOrWhiteSpace(rotatedAcct))
                 {
                     // Re-encrypt remembered DPAPI credential if the rotated account is our remembered login
@@ -1332,11 +1334,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             RecomputeSummaryCounters();
             FilteredServices.Refresh();
+            var skippedPart = report.SkippedCount > 0 ? $", {report.SkippedCount} skipped (gMSA)" : string.Empty;
             StatusMessage = report.LockBlocked
                 ? report.LockStatusMessage
                 : report.WasDryRun
-                    ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed."
-                    : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed, {report.RegressionCount} state regression(s).";
+                    ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed{skippedPart}."
+                    : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded{skippedPart}, {report.FailedCount} failed, {report.RegressionCount} state regression(s).";
 
             return report;
         }

@@ -343,6 +343,41 @@ public sealed class BatchOrchestratorTests
         Assert.Equal(1, updater.PeakPerServerConcurrency);
     }
 
+    [Fact]
+    public async Task ExecuteBatchAsync_MixedRegularAndGmsaServices_SkipsGmsaDuringAdPreCheckAndUpdatesRegularServices()
+    {
+        var demo = new DemoBackendProvider();
+        demo.LoadScaleTestDataset(serverCount: 50, servicesPerServer: 20);
+        var allServices = new List<ServiceItem>(1000);
+        foreach (var srv in demo.GetActiveDemoServers())
+        {
+            var scan = await demo.ScanServerAsync(srv, null, scanAllCustomDomainAccounts: true);
+            allServices.AddRange(scan.Services);
+        }
+
+        Assert.Equal(1000, allServices.Count);
+        Assert.Equal(50, allServices.Count(s => s.IsGmsaAccount));
+
+        var orchestrator = new BatchOrchestrator(demo, demo, maxParallelServers: 4);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = allServices,
+            PasswordChars = "StrongP@ss2026!".ToCharArray(),
+            ValidateWithAdFirst = true,
+            DryRun = false,
+            RestartAffectedServices = true
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.True(report.AdValidationPerformed);
+        Assert.True(report.AdValidationPassed);
+        Assert.Equal(1000, report.TotalTargeted);
+        Assert.Equal(950, report.SucceededCount);
+        Assert.Equal(50, report.SkippedCount);
+        Assert.Equal(0, report.FailedCount);
+    }
+
     private sealed class ConcurrencyTrackingUpdater : IServiceCredentialUpdater
     {
         private readonly string _throwOnServiceName;

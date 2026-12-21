@@ -120,14 +120,26 @@ public partial class BatchUpdateDialog : Window
             ? null
             : AccountOverrideBox.Text.Trim();
 
-        // Guard: 1-step AD rotation requires all selected services to belong to one AD account
+        // Guard: 1-step AD rotation requires all non-gMSA selected services to belong to one AD account
         if (changeAd)
         {
+            if (!string.IsNullOrWhiteSpace(accountOverride) && AccountMatcher.IsGmsaAccount(accountOverride))
+            {
+                MessageBox.Show(
+                    this,
+                    $"'{accountOverride}' is a gMSA account managed automatically by Active Directory and cannot be rotated manually.",
+                    "gMSA Account Cannot Be Rotated",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
             var distinctAccounts = new List<string>();
             foreach (var svc in _selectedServices)
             {
                 var acct = string.IsNullOrWhiteSpace(accountOverride) ? svc.AccountName : accountOverride;
                 if (!string.IsNullOrWhiteSpace(acct) &&
+                    !AccountMatcher.IsGmsaAccount(acct) &&
                     !distinctAccounts.Any(a => AccountMatcher.Matches(a, acct)))
                 {
                     distinctAccounts.Add(acct);
@@ -136,9 +148,13 @@ public partial class BatchUpdateDialog : Window
 
             if (distinctAccounts.Count != 1)
             {
+                var msg = distinctAccounts.Count == 0
+                    ? "All selected services use AD-managed gMSA accounts — there is no regular AD service account to rotate."
+                    : $"When changing the Active Directory password, all selected services must belong to a single account.\n\nDetected accounts: {string.Join(", ", distinctAccounts)}";
+
                 MessageBox.Show(
                     this,
-                    $"When changing the Active Directory password, all selected services must belong to a single account.\n\nDetected accounts: {string.Join(", ", distinctAccounts)}",
+                    msg,
                     "Single Account Required",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);

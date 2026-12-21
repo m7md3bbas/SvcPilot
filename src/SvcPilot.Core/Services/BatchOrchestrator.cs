@@ -60,33 +60,50 @@ public sealed class BatchOrchestrator
         }
 
         var distinctAccounts = GetDistinctCanonicalAccounts(targeted, request.TargetAccountOverride);
+        var nonGmsaAccounts = distinctAccounts
+            .Where(a => !AccountMatcher.IsGmsaAccount(a))
+            .ToList();
+        var gmsaAccountCount = distinctAccounts.Count - nonGmsaAccounts.Count;
+
         var distinctServers = targeted
             .Select(s => s.ServerName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // Reject explicit Target Account Override pointing at a gMSA account (gMSA passwords cannot be set manually)
+        if (!request.DryRun &&
+            !string.IsNullOrWhiteSpace(request.TargetAccountOverride) &&
+            AccountMatcher.IsGmsaAccount(request.TargetAccountOverride))
+        {
+            var err = $"Aborted: '{request.TargetAccountOverride.Trim()}' is a gMSA account managed automatically by Active Directory and cannot be assigned with a manual password.";
+            report.AdValidationPerformed = request.ValidateWithAdFirst;
+            report.AdValidationPassed = false;
+            report.AdValidationMessage = err;
+            if (request.ChangeAdPasswordFirst)
+            {
+                report.AdPasswordChangeMessage = err;
+            }
+
+            progress?.Report(err);
+            AddAbortedOutcomes(report, targeted, request, err);
+            report.CompletedAt = DateTime.Now;
+            return report;
+        }
+
         // Pure in-memory pre-validation for 1-step AD rotation before acquiring remote locks
         if (request.ChangeAdPasswordFirst)
         {
-            if (distinctAccounts.Count != 1)
+            if (nonGmsaAccounts.Count != 1)
             {
-                var err = distinctAccounts.Count == 0
-                    ? "AD rotation aborted: no target account could be determined from selected services."
-                    : $"AD rotation aborted: selected services use {distinctAccounts.Count} different accounts ({string.Join(", ", distinctAccounts)}). Select services for one account at a time when changing the AD password.";
+                var err = nonGmsaAccounts.Count == 0
+                    ? gmsaAccountCount > 0
+                        ? $"AD rotation aborted: selected services only use gMSA account(s) ({string.Join(", ", distinctAccounts)}) managed automatically by Active Directory."
+                        : "AD rotation aborted: no target account could be determined from selected services."
+                    : $"AD rotation aborted: selected services use {nonGmsaAccounts.Count} different accounts ({string.Join(", ", nonGmsaAccounts)}). Select services for one account at a time when changing the AD password.";
 
                 report.AdPasswordChangePerformed = false;
                 report.AdPasswordChangeSucceeded = false;
-                report.AdPasswordChangeMessage = err;
-                progress?.Report(err);
-                AddAbortedOutcomes(report, targeted, request, err);
-                report.CompletedAt = DateTime.Now;
-                return report;
-            }
-
-            if (AccountMatcher.IsGmsaAccount(distinctAccounts[0]))
-            {
-                var err = $"AD rotation aborted: '{distinctAccounts[0]}' is a gMSA account managed automatically by Active Directory.";
                 report.AdPasswordChangeMessage = err;
                 progress?.Report(err);
                 AddAbortedOutcomes(report, targeted, request, err);
@@ -105,7 +122,7 @@ public sealed class BatchOrchestrator
                 await CheckDryRunLocksAsync(
                     report,
                     distinctServers,
-                    distinctAccounts,
+                    nonGmsaAccounts,
                     request.RemoteSession,
                     progress,
                     cancellationToken);
@@ -115,7 +132,7 @@ public sealed class BatchOrchestrator
                 var lockScope = new BatchLockScope
                 {
                     Servers = distinctServers,
-                    Accounts = distinctAccounts,
+                    Accounts = nonGmsaAccounts,
                     InitiatedBy = request.InitiatedBy,
                     CredentialProvider = () =>
                     {
@@ -158,12 +175,18 @@ public sealed class BatchOrchestrator
             // Handle 1-step Active Directory password change + multi-server update
             if (request.ChangeAdPasswordFirst)
             {
-                var rotatedAccount = distinctAccounts[0];
+                var rotatedAccount = nonGmsaAccounts[0];
+                var rotationServers = targeted
+                    .Where(s => !AccountMatcher.IsGmsaAccount(ResolveAccountName(s, request.TargetAccountOverride)))
+                    .Select(s => s.ServerName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
 
                 if (request.DryRun)
                 {
                     report.AdPasswordChangeMessage =
-                        $"DRY-RUN: Would verify old password, check reachability on {distinctServers.Count} server(s), change AD password for '{rotatedAccount}', and update {targeted.Count} service(s).";
+                        $"DRY-RUN: Would verify old password, check reachability on {rotationServers.Count} server(s), change AD password for '{rotatedAccount}', and update {targeted.Count} service(s).";
                     progress?.Report(report.AdPasswordChangeMessage);
                 }
                 else
@@ -197,10 +220,10 @@ public sealed class BatchOrchestrator
 
                     // Stage 2: Parallel pre-flight reachability check on ALL selected servers BEFORE touching AD
                     report.PreFlightReachabilityChecked = true;
-                    progress?.Report($"[Stage 2/4] Checking WMI reachability for {distinctServers.Count} server(s) in parallel before changing AD...");
+                    progress?.Report($"[Stage 2/4] Checking WMI reachability for {rotationServers.Count} server(s) in parallel before changing AD...");
 
                     var unreachableMessages = await CheckServersReachableInParallelAsync(
-                        distinctServers,
+                        rotationServers,
                         dirAuthUser,
                         dirAuthPwd,
                         cancellationToken);
@@ -217,7 +240,7 @@ public sealed class BatchOrchestrator
                     }
 
                     report.PreFlightReachabilityPassed = true;
-                    progress?.Report($"All {distinctServers.Count} server(s) reachable.");
+                    progress?.Report($"All {rotationServers.Count} server(s) reachable.");
 
                     // Stage 3: Change Active Directory password (Old + New — no Domain Admin required)
                     report.AdPasswordChangePerformed = true;
@@ -257,36 +280,48 @@ public sealed class BatchOrchestrator
             }
             else if (!request.DryRun && request.ValidateWithAdFirst)
             {
-                // Standard mode: pre-validate the new password against Active Directory first
-                report.AdValidationPerformed = true;
-                var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
-                var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
-
-                foreach (var account in distinctAccounts)
+                // Standard mode: pre-validate only non-gMSA accounts (gMSA rows are skipped automatically)
+                if (nonGmsaAccounts.Count == 0)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    progress?.Report($"Validating credentials against Active Directory for '{account}'...");
-                    var (isValid, message) = await _adService.ValidateCredentialsAsync(
-                        account,
-                        request.PasswordChars,
-                        dirAuthUser,
-                        dirAuthPwd,
-                        cancellationToken);
-
-                    if (!isValid)
-                    {
-                        report.AdValidationPassed = false;
-                        report.AdValidationMessage = message;
-                        progress?.Report(message);
-                        AddAbortedOutcomes(report, targeted, request, $"Aborted: {message}");
-                        report.CompletedAt = DateTime.Now;
-                        return report;
-                    }
+                    report.AdValidationPerformed = false;
+                    report.AdValidationPassed = true;
+                    report.AdValidationMessage = "Skipped AD pre-check: all selected services use AD-managed gMSA accounts.";
+                    progress?.Report(report.AdValidationMessage);
                 }
+                else
+                {
+                    report.AdValidationPerformed = true;
+                    var dirAuthUser = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Username : null;
+                    var dirAuthPwd = request.RemoteSession?.HasCredentials == true ? request.RemoteSession.Password : ReadOnlyMemory<char>.Empty;
 
-                report.AdValidationPassed = true;
-                report.AdValidationMessage = $"AD credential pre-check passed for {distinctAccounts.Count} account(s).";
-                progress?.Report(report.AdValidationMessage);
+                    foreach (var account in nonGmsaAccounts)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        progress?.Report($"Validating credentials against Active Directory for '{account}'...");
+                        var (isValid, message) = await _adService.ValidateCredentialsAsync(
+                            account,
+                            request.PasswordChars,
+                            dirAuthUser,
+                            dirAuthPwd,
+                            cancellationToken);
+
+                        if (!isValid)
+                        {
+                            report.AdValidationPassed = false;
+                            report.AdValidationMessage = message;
+                            progress?.Report(message);
+                            AddAbortedOutcomes(report, targeted, request, $"Aborted: {message}");
+                            report.CompletedAt = DateTime.Now;
+                            return report;
+                        }
+                    }
+
+                    report.AdValidationPassed = true;
+                    report.AdValidationMessage = gmsaAccountCount > 0
+                        ? $"AD credential pre-check passed for {nonGmsaAccounts.Count} account(s) ({gmsaAccountCount} gMSA account(s) will be skipped automatically)."
+                        : $"AD credential pre-check passed for {nonGmsaAccounts.Count} account(s).";
+                    progress?.Report(report.AdValidationMessage);
+                }
             }
 
             // Group by server: parallel across distinct servers (bounded), strictly sequential inside each server
@@ -331,7 +366,8 @@ public sealed class BatchOrchestrator
             }
 
             report.CompletedAt = DateTime.Now;
-            progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded, {report.FailedCount} failed.");
+            var skippedSuffix = report.SkippedCount > 0 ? $", {report.SkippedCount} skipped (gMSA)" : string.Empty;
+            progress?.Report($"Batch complete: {report.SucceededCount}/{report.TotalTargeted} succeeded{skippedSuffix}, {report.FailedCount} failed.");
             return report;
         }
     }
@@ -434,9 +470,10 @@ public sealed class BatchOrchestrator
 
             progress?.Report($"[{stepIndex}/{totalServices}] {(request.DryRun ? "[DRY-RUN] " : string.Empty)}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
 
+            var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
+
             if (request.DryRun)
             {
-                var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
                 var isSqlBlocked = svc.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(svc.SqlWmiNamespace);
                 var dryMsg = isGmsa
                     ? "DRY-RUN: Would SKIP (gMSA account is managed automatically by AD)."
@@ -459,7 +496,30 @@ public sealed class BatchOrchestrator
                     WasDryRun = true,
                     RestartRequested = request.RestartAffectedServices,
                     Success = !isGmsa && !isSqlBlocked,
+                    Skipped = isGmsa,
                     Message = dryMsg
+                });
+                continue;
+            }
+
+            if (isGmsa)
+            {
+                outcomes.Add(new ServiceUpdateOutcome
+                {
+                    Timestamp = DateTime.Now,
+                    ServerName = svc.ServerName,
+                    ServiceName = svc.ServiceName,
+                    DisplayName = svc.DisplayName,
+                    ServiceKind = svc.Kind,
+                    AccountUsed = accountToUse,
+                    UpdateMethod = svc.UpdateStrategyLabel,
+                    BeforeState = beforeState,
+                    AfterState = beforeState,
+                    WasDryRun = false,
+                    RestartRequested = request.RestartAffectedServices,
+                    Success = false,
+                    Skipped = true,
+                    Message = "Skipped: gMSA account is managed automatically by Active Directory."
                 });
                 continue;
             }

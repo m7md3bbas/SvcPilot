@@ -3,6 +3,9 @@
 All notable changes to **SvcPilot** are documented in this file.
 
 ## [1.7.1] - 2026-12-21
+### Fixed
+- **Mixed gMSA + Regular Account Batches:** Fixed AD credential pre-validation in `BatchOrchestrator` so AD-managed gMSA (`$`) services included in a multi-service selection are automatically skipped instead of aborting all other regular AD services. Batch summaries and CSV audits now report `Skipped (gMSA)` cleanly separate from real failures.
+
 ### Changed
 - **Manual Scan on Launch by Default:** `Auto-scan on launch` now defaults to **Off** (toggleable anytime in **Settings**) so opening SvcPilot or switching back to Live Mode never kicks off an unexpected network-wide scan until you click **Scan** or scan an individual server. `--startup` Windows login health checks continue to scan automatically when explicitly enabled.
 - **Clearer Idle / Ready State:** The Services header and empty state now distinguish `"Ready to scan"` (before scanning) from `"No matching services found"` (after a scan returns 0 matches).

@@ -400,6 +400,7 @@ public partial class MainWindow : Window
             $"{(report.WasDryRun ? "Dry-Run Preview" : "Batch Update")} Complete\n\n" +
             $"Targeted: {report.TotalTargeted}\n" +
             $"Succeeded: {report.SucceededCount}\n" +
+            (report.SkippedCount > 0 ? $"Skipped (gMSA): {report.SkippedCount}\n" : string.Empty) +
             $"Failed: {report.FailedCount}\n" +
             $"State Regressions (Running -> Not Running): {report.RegressionCount}" +
             (!string.IsNullOrWhiteSpace(report.LockStatusMessage)

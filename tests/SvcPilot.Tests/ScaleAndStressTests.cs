@@ -83,8 +83,9 @@ public sealed class ScaleAndStressTests
         swDry.Stop();
 
         Assert.Equal(1000, dryReport.TotalTargeted);
-        Assert.Equal(950, dryReport.SucceededCount); // 50 gMSA accounts skipped safely
-        Assert.Equal(50, dryReport.FailedCount);     // 50 gMSA accounts flagged as skipped in Dry-Run
+        Assert.Equal(950, dryReport.SucceededCount); // 950 regular AD services eligible
+        Assert.Equal(50, dryReport.SkippedCount);    // 50 gMSA accounts skipped safely
+        Assert.Equal(0, dryReport.FailedCount);
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"svcpilot_scale_csv_{Guid.NewGuid():N}");
         try

@@ -76,6 +76,7 @@ public sealed class ServiceUpdateOutcome
     public bool WasDryRun { get; set; }
     public bool RestartRequested { get; set; }
     public bool Success { get; set; }
+    public bool Skipped { get; set; }
     public string Message { get; set; } = string.Empty;
 
     public bool HasStateRegression =>
@@ -104,6 +105,7 @@ public sealed class BatchUpdateReport
 
     public int TotalTargeted => Outcomes.Count;
     public int SucceededCount => Outcomes.Count(o => o.Success);
-    public int FailedCount => Outcomes.Count(o => !o.Success);
+    public int SkippedCount => Outcomes.Count(o => o.Skipped);
+    public int FailedCount => Outcomes.Count(o => !o.Success && !o.Skipped);
     public int RegressionCount => Outcomes.Count(o => o.HasStateRegression);
 }

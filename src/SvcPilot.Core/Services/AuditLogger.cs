@@ -36,7 +36,7 @@ public static class AuditLogger
                 Csv(o.AfterState),
                 Csv(o.HasStateRegression ? "YES" : "NO"),
                 Csv(o.RestartRequested ? "YES" : "NO"),
-                Csv(o.Success ? "SUCCESS" : "FAILED"),
+                Csv(o.Skipped ? "SKIPPED" : (o.Success ? "SUCCESS" : "FAILED")),
                 Csv(o.Message)));
         }
 
