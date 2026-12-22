@@ -2,9 +2,12 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
-## [1.7.1] - 2026-12-21
+## [1.7.2] - 2026-12-22
 ### Fixed
 - **Live Active Directory Password Expiration Display (`ActiveDirectoryService`):** Fixed a .NET 8 COM interop issue where reading `msDS-UserPasswordExpiryTimeComputed` via `DirectoryEntry` returned `null`, causing the AD Health badge to hide the expiry date and days remaining. Switched to `DirectorySearcher` (`SearchScope.Base`) with COM `InvokeMember` and domain `maxPwdAge` fallbacks, and added `LastLogon` / `LastBadPasswordAttempt` to the AD Health tooltip.
+
+## [1.7.1] - 2026-12-21
+### Fixed
 - **Mixed gMSA + Regular Account Batches:** Fixed AD credential pre-validation in `BatchOrchestrator` so AD-managed gMSA (`$`) services included in a multi-service selection are automatically skipped instead of aborting all other regular AD services. Batch summaries and CSV audits now report `Skipped (gMSA)` cleanly separate from real failures.
 
 ### Changed
