@@ -182,6 +182,34 @@ public sealed class BatchOrchestratorTests
     }
 
     [Fact]
+    public async Task ExecuteBatchAsync_ChangeAdFirst_BlocksNonStrongPassword_BeforeTouchingAd()
+    {
+        var demo = new DemoBackendProvider();
+        var scan = await demo.ScanServerAsync(
+            DemoBackendProvider.CreateDemoServers()[0],
+            @"CONTOSO\svc_bi_prod",
+            false);
+
+        var orchestrator = new BatchOrchestrator(demo, demo);
+        using var request = new BatchUpdateRequest
+        {
+            SelectedServices = scan.Services,
+            CurrentPasswordChars = "CurrentValidP@ss!".ToCharArray(),
+            PasswordChars = "Summer2026!".ToCharArray(),
+            ChangeAdPasswordFirst = true,
+            DryRun = false
+        };
+
+        var report = await orchestrator.ExecuteBatchAsync(request);
+
+        Assert.False(report.AdValidationPerformed);
+        Assert.False(report.PreFlightReachabilityChecked);
+        Assert.False(report.AdPasswordChangePerformed);
+        Assert.Equal(0, report.SucceededCount);
+        Assert.Contains("Only Strong passwords", report.AdPasswordChangeMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task ExecuteBatchAsync_ChangeAdFirst_Aborts_WhenMultipleAccountsSelected()
     {
         var demo = new DemoBackendProvider();

@@ -11,11 +11,23 @@ public enum PasswordStrengthLevel
     Strong = 4
 }
 
+public enum PasswordPolicyAction
+{
+    Allow = 0,
+    WarnAndConfirm = 1,
+    Block = 2
+}
+
 public sealed record PasswordStrengthAssessment(
     PasswordStrengthLevel Level,
     int Score,
     string Label,
     string Hint);
+
+public sealed record PasswordPolicyDecision(
+    PasswordPolicyAction Action,
+    PasswordStrengthAssessment Assessment,
+    string Message);
 
 /// <summary>
 /// Generates cryptographically strong, Windows/AD/SQL/script-safe service account passwords
@@ -185,6 +197,46 @@ public static class StrongPasswordGenerator
         var hint = BuildHint(len, classCount, lowDiversity, containsWeakToken);
         var label = $"{level} ({len} chars)";
         return new PasswordStrengthAssessment(level, score, label, hint);
+    }
+
+    /// <summary>
+    /// Enforces Strong-only passwords when creating/rotating a new AD password,
+    /// while warning with confirmation when applying an already-existing password in Standard Mode.
+    /// </summary>
+    public static PasswordPolicyDecision EvaluatePolicy(
+        ReadOnlySpan<char> password,
+        bool isChangingAdPassword)
+    {
+        var assessment = EvaluateStrength(password);
+        if (assessment.Level == PasswordStrengthLevel.Strong)
+        {
+            return new PasswordPolicyDecision(
+                PasswordPolicyAction.Allow,
+                assessment,
+                "Password meets Strong security requirements.");
+        }
+
+        if (isChangingAdPassword)
+        {
+            var reason = assessment.Level == PasswordStrengthLevel.Empty
+                ? "A Strong password is required when changing an Active Directory password."
+                : $"Only Strong passwords (16+ random characters with uppercase, lowercase, digits, and symbols) are accepted when changing an Active Directory password. Current rating: {assessment.Label}. {assessment.Hint}";
+
+            return new PasswordPolicyDecision(
+                PasswordPolicyAction.Block,
+                assessment,
+                reason);
+        }
+
+        var warning =
+            $"This password is rated {assessment.Label} (not Strong).\n\n" +
+            $"{assessment.Hint}\n\n" +
+            "Only proceed if this password was already set in Active Directory. Continue anyway?";
+
+        return new PasswordPolicyDecision(
+            PasswordPolicyAction.WarnAndConfirm,
+            assessment,
+            warning);
     }
 
     private static char PickRandomChar(string pool) =>

@@ -110,6 +110,23 @@ public sealed class BatchOrchestrator
                 report.CompletedAt = DateTime.Now;
                 return report;
             }
+
+            // Defense-in-depth: strictly require Strong new password when changing AD password
+            if (!request.DryRun)
+            {
+                var policy = StrongPasswordGenerator.EvaluatePolicy(request.PasswordChars, isChangingAdPassword: true);
+                if (policy.Action == PasswordPolicyAction.Block)
+                {
+                    var err = $"AD rotation aborted: {policy.Message}";
+                    report.AdPasswordChangePerformed = false;
+                    report.AdPasswordChangeSucceeded = false;
+                    report.AdPasswordChangeMessage = err;
+                    progress?.Report(err);
+                    AddAbortedOutcomes(report, targeted, request, err);
+                    report.CompletedAt = DateTime.Now;
+                    return report;
+                }
+            }
         }
 
         string? postRotationFallbackUser = null;

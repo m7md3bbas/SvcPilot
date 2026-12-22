@@ -67,4 +67,21 @@ public sealed class StrongPasswordGeneratorTests
         var result = StrongPasswordGenerator.EvaluateStrength(password.AsSpan());
         Assert.Equal(expected, result.Level);
     }
+
+    [Theory]
+    [InlineData("abc123", true, PasswordPolicyAction.Block)]
+    [InlineData("Summer2026!", true, PasswordPolicyAction.Block)]
+    [InlineData("K9m!vQ4xR2n#pT", true, PasswordPolicyAction.Block)]
+    [InlineData("K9m!vQ4xR2n#pT8wZ5+H", true, PasswordPolicyAction.Allow)]
+    [InlineData("Summer2026!", false, PasswordPolicyAction.WarnAndConfirm)]
+    [InlineData("K9m!vQ4xR2n#pT", false, PasswordPolicyAction.WarnAndConfirm)]
+    [InlineData("K9m!vQ4xR2n#pT8wZ5+H", false, PasswordPolicyAction.Allow)]
+    public void EvaluatePolicy_BlocksNonStrongOnAdRotation_AndWarnsOnExistingPasswordApply(
+        string password,
+        bool isChangingAdPassword,
+        PasswordPolicyAction expectedAction)
+    {
+        var decision = StrongPasswordGenerator.EvaluatePolicy(password.AsSpan(), isChangingAdPassword);
+        Assert.Equal(expectedAction, decision.Action);
+    }
 }

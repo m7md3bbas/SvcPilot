@@ -55,7 +55,7 @@ public partial class BatchUpdateDialog : Window
         }
 
         ModeHintText.Text = isDemoMode
-            ? "DEMO MODE active: No real Active Directory or servers will be modified. (Tip: use any 6+ char new password; try 'wrongold' as current password to test abort.)"
+            ? "DEMO MODE active: No real Active Directory or servers will be modified. (Tip: click Suggest Strong for 1-step AD rotation, or try 'wrongold' as current password to test abort.)"
             : remoteSession?.HasCredentials == true
                 ? $"LIVE MODE active: Authenticating remote servers as '{remoteSession.Username}' (Local Machine uses your Windows login)."
                 : "LIVE MODE active: Changes will be applied using your current Windows credentials.";
@@ -83,6 +83,7 @@ public partial class BatchUpdateDialog : Window
     private void OnChangeAdPasswordChanged(object sender, RoutedEventArgs e)
     {
         UpdateUiState();
+        UpdatePasswordStrengthUi(GetCurrentNewPassword());
         if (ChangeAdPasswordCheck.IsChecked == true && DryRunCheck.IsChecked != true)
         {
             CurrentPasswordBox.Focus();
@@ -281,13 +282,29 @@ public partial class BatchUpdateDialog : Window
         PasswordStrengthBar.Foreground = brush;
         PasswordStrengthLabel.Text = assessment.Label;
         PasswordStrengthLabel.Foreground = brush;
-        PasswordStrengthHint.Text = assessment.Hint;
+
+        var requiresStrong = ChangeAdPasswordCheck.IsChecked == true;
+        PasswordStrengthHint.Text = requiresStrong && assessment.Level != PasswordStrengthLevel.Strong
+            ? $"Strong password required for AD rotation — {assessment.Hint} (or click Suggest Strong)."
+            : assessment.Hint;
         PasswordStrengthPanel.Visibility = Visibility.Visible;
         PasswordStrengthHint.Visibility = Visibility.Visible;
     }
 
     private string GetCurrentNewPassword() =>
         _isPasswordRevealed ? NewPasswordRevealBox.Text : NewPasswordBox.Password;
+
+    private void FocusNewPasswordInput()
+    {
+        if (_isPasswordRevealed)
+        {
+            NewPasswordRevealBox.Focus();
+        }
+        else
+        {
+            NewPasswordBox.Focus();
+        }
+    }
 
     private static SolidColorBrush CreateFrozenBrush(string hex)
     {
@@ -401,6 +418,36 @@ public partial class BatchUpdateDialog : Window
                     MessageBoxImage.Warning);
                 ConfirmPasswordBox.Focus();
                 return;
+            }
+
+            var policyDecision = StrongPasswordGenerator.EvaluatePolicy(newPwd.AsSpan(), isChangingAdPassword: changeAd);
+            if (policyDecision.Action == PasswordPolicyAction.Block)
+            {
+                MessageBox.Show(
+                    this,
+                    $"{policyDecision.Message}\n\nClick 'Suggest Strong' to generate a 20-character AD & SQL-safe password automatically.",
+                    "Strong Password Required",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                FocusNewPasswordInput();
+                return;
+            }
+
+            if (policyDecision.Action == PasswordPolicyAction.WarnAndConfirm)
+            {
+                var proceedNonStrong = MessageBox.Show(
+                    this,
+                    policyDecision.Message,
+                    "Non-Strong Password Warning",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+
+                if (proceedNonStrong != MessageBoxResult.Yes)
+                {
+                    FocusNewPasswordInput();
+                    return;
+                }
             }
 
             if (!_isDemoMode)
