@@ -860,8 +860,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             var locked = AdHealth.IsLockedOut ? "LOCKED OUT" : "Unlocked";
             var enabled = AdHealth.IsEnabled ? "Enabled" : "Disabled";
+            var lastLogon = AdHealth.LastLogon is DateTime ll ? $"  |  Last Logon: {ll:yyyy-MM-dd HH:mm}" : string.Empty;
+            var lastBad = AdHealth.LastBadPasswordAttempt is DateTime lb ? $"  |  Last Bad Pwd: {lb:yyyy-MM-dd HH:mm}" : string.Empty;
 
-            return $"Account: {AdHealth.AccountInput}  |  State: {enabled} / {locked}  |  Password Expiry: {expiry}  |  Bad Logons: {AdHealth.BadLogonCount}";
+            return $"Account: {AdHealth.AccountInput}  |  State: {enabled} / {locked}  |  Password Expiry: {expiry}  |  Bad Logons: {AdHealth.BadLogonCount}{lastLogon}{lastBad}";
         }
     }
 

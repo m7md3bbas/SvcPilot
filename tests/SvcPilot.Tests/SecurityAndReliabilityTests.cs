@@ -230,6 +230,36 @@ public sealed class SecurityAndReliabilityTests
         }
     }
 
+    [Fact]
+    public void ActiveDirectoryService_ParseAdExpiryFileTime_HandlesDirectLongNegativeLowPartAndSentinels()
+    {
+        var expected = new DateTime(2027, 1, 24, 10, 9, 15, DateTimeKind.Local);
+        var fileTime = expected.ToFileTime();
+
+        // Direct long (returned by DirectorySearcher SearchScope.Base)
+        var parsedDirect = ActiveDirectoryService.ParseAdExpiryFileTime(fileTime);
+        Assert.Equal(expected, parsedDirect);
+
+        // Split HighPart / LowPart with signed Int32 (including negative LowPart bit pattern)
+        var high = (int)(fileTime >> 32);
+        var low = unchecked((int)(fileTime & 0xFFFFFFFFL));
+        var fakeComObj = new FakeLargeInteger(high, low);
+        var parsedSplit = ActiveDirectoryService.ParseAdExpiryFileTime(fakeComObj);
+        Assert.Equal(expected, parsedSplit);
+
+        // Explicit negative LowPart test case
+        var negLowFileTime = ((long)31297856 << 32) | unchecked((uint)(-1234567890));
+        var negLowParsed = ActiveDirectoryService.ConvertLargeIntegerToInt64(new FakeLargeInteger(31297856, -1234567890));
+        Assert.Equal(negLowFileTime, negLowParsed);
+
+        // AD sentinels for never-expires / unset must return null cleanly without throwing
+        Assert.Null(ActiveDirectoryService.ParseAdExpiryFileTime(null));
+        Assert.Null(ActiveDirectoryService.ParseAdExpiryFileTime(0L));
+        Assert.Null(ActiveDirectoryService.ParseAdExpiryFileTime(long.MaxValue));
+    }
+
+    private sealed record FakeLargeInteger(int HighPart, int LowPart);
+
     private sealed class CountingAdService : IActiveDirectoryService
     {
         private readonly Func<int> _onCall;
