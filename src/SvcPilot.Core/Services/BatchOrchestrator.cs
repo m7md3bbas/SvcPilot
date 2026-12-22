@@ -298,6 +298,20 @@ public sealed class BatchOrchestrator
                         return report;
                     }
 
+                    // Crash-safety hook: persist the newly rotated AD password immediately before updating services
+                    if (request.OnAdPasswordChanged is not null)
+                    {
+                        try
+                        {
+                            request.OnAdPasswordChanged(request.PasswordChars);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppDiagnostics.Error(nameof(BatchOrchestrator), "OnAdPasswordChanged persistence callback failed after AD rotation", ex);
+                            progress?.Report($"WARNING: AD password changed, but post-rotation vault callback failed: {ex.Message}");
+                        }
+                    }
+
                     // Refresh in-memory Connect As session password (profile default + any matching per-server overrides)
                     if (request.RemoteSession is not null)
                     {

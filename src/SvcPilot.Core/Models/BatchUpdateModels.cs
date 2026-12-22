@@ -39,6 +39,14 @@ public sealed class BatchUpdateRequest : IDisposable
     public bool RestartAffectedServices { get; init; }
     public bool CanaryFirstServerOnly { get; init; }
     public BatchResilienceOptions Resilience { get; init; } = new();
+
+    /// <summary>
+    /// Optional crash-safety callback invoked immediately after Active Directory accepts
+    /// the new password (before services begin updating), allowing callers such as the VM
+    /// automation service to persist the rotated password into encrypted storage right away.
+    /// </summary>
+    public Action<ReadOnlyMemory<char>>? OnAdPasswordChanged { get; init; }
+
     public string InitiatedBy { get; init; } =
         $"{Environment.UserDomainName}\\{Environment.UserName}";
 
