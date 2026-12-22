@@ -11,6 +11,9 @@ All notable changes to **SvcPilot** are documented in this file.
 - **Clearer Idle / Ready State:** The Services header and empty state now distinguish `"Ready to scan"` (before scanning) from `"No matching services found"` (after a scan returns 0 matches).
 
 ### Added
+- **Offline Strong Password Generator & Strength Meter (`BatchUpdateDialog`, `StrongPasswordGenerator`, `SecureClipboardService`):**
+  - One-click **Suggest Strong** generates a 20-character cryptographically random (`RandomNumberGenerator`) password guaranteed to satisfy Active Directory complexity while avoiding visually ambiguous characters (`0`/`O`, `1`/`l`/`I`) and script/SQL/WMI troublemakers (`"`, `'`, `\`, `;`, `%`, `$`, `&`, spaces).
+  - Includes inline **Show / Hide**, **Copy** with automatic 45-second clipboard auto-clear (SHA-256 verified so other copied items are never overwritten, plus cleanup on app exit), and a live **Password Strength** meter.
 - **50-Server / 1,000-Service Scale Optimizations & Interactive Demo Stress Lab:**
   - Parallel DNS pre-resolution during server imports (`ServerInventoryMerger`, up to 10-way parallel — ~8× faster on 50-server imports) and batched single-fencing + parallel release in `WmiTargetServerLockManager` / `DistributedLeaseHandle`.
   - Built-in **50-Server Stress Lab (1,000 simulated services)** toggle inside Demo Mode Settings so teams can stress-test UI scrolling, filtering, and 1,000-service batch updates safely before production.

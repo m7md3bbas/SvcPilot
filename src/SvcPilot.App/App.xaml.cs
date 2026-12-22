@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Principal;
 using System.Windows;
+using SvcPilot.App.Services;
 using SvcPilot.Core.Services;
 
 namespace SvcPilot.App;
@@ -85,6 +86,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        SecureClipboardService.ClearIfUnchanged();
         ReleaseSingleInstanceForRestart();
         base.OnExit(e);
     }

@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Media;
+using SvcPilot.App.Services;
 using SvcPilot.Core.Models;
 using SvcPilot.Core.Services;
 
@@ -10,6 +12,13 @@ public partial class BatchUpdateDialog : Window
     private readonly bool _isDemoMode;
     private readonly RemoteCredentialSession? _remoteSession;
     private readonly int _serverCount;
+    private bool _isPasswordRevealed;
+    private bool _syncingPasswordInput;
+
+    private static readonly SolidColorBrush WeakBrush = CreateFrozenBrush("#DC2626");
+    private static readonly SolidColorBrush FairBrush = CreateFrozenBrush("#D97706");
+    private static readonly SolidColorBrush GoodBrush = CreateFrozenBrush("#2563EB");
+    private static readonly SolidColorBrush StrongBrush = CreateFrozenBrush("#15803D");
 
     public BatchUpdateRequest? BuiltRequest { get; private set; }
 
@@ -88,7 +97,11 @@ public partial class BatchUpdateDialog : Window
         CurrentPasswordPanel.Visibility = changeAd ? Visibility.Visible : Visibility.Collapsed;
         CurrentPasswordBox.IsEnabled = !isDryRun;
         NewPasswordBox.IsEnabled = !isDryRun;
+        NewPasswordRevealBox.IsEnabled = !isDryRun;
         ConfirmPasswordBox.IsEnabled = !isDryRun;
+        SuggestPasswordButton.IsEnabled = !isDryRun;
+        ToggleRevealButton.IsEnabled = !isDryRun;
+        CopyPasswordButton.IsEnabled = !isDryRun && GetCurrentNewPassword().Length > 0;
 
         if (changeAd)
         {
@@ -110,6 +123,177 @@ public partial class BatchUpdateDialog : Window
             : changeAd
                 ? "Change AD & Update Services"
                 : "Apply Batch Update";
+    }
+
+    private void OnSuggestPasswordClick(object sender, RoutedEventArgs e)
+    {
+        var suggested = StrongPasswordGenerator.Generate();
+
+        _syncingPasswordInput = true;
+        try
+        {
+            NewPasswordBox.Password = suggested;
+            NewPasswordRevealBox.Text = suggested;
+            ConfirmPasswordBox.Password = suggested;
+        }
+        finally
+        {
+            _syncingPasswordInput = false;
+        }
+
+        SetPasswordRevealed(true);
+        UpdatePasswordStrengthUi(suggested);
+        GeneratorStatusText.Text =
+            "Generated a 20-character AD & SQL-safe password (both fields filled). Click Copy and store it in your password vault — SvcPilot never saves passwords.";
+        GeneratorStatusText.Visibility = Visibility.Visible;
+        CopyPasswordButton.Focus();
+    }
+
+    private void OnCopyPasswordClick(object sender, RoutedEventArgs e)
+    {
+        var pwd = GetCurrentNewPassword();
+        if (string.IsNullOrEmpty(pwd))
+        {
+            return;
+        }
+
+        if (SecureClipboardService.CopyWithAutoClear(pwd))
+        {
+            GeneratorStatusText.Text =
+                "Copied to clipboard — will auto-clear in 45 seconds if unchanged. Save it in your vault before applying.";
+            GeneratorStatusText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            GeneratorStatusText.Text =
+                "Could not access Windows clipboard right now. Click Show and copy manually.";
+            GeneratorStatusText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnToggleRevealClick(object sender, RoutedEventArgs e)
+    {
+        SetPasswordRevealed(!_isPasswordRevealed);
+    }
+
+    private void OnNewPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingPasswordInput)
+        {
+            return;
+        }
+
+        var pwd = NewPasswordBox.Password;
+        _syncingPasswordInput = true;
+        try
+        {
+            NewPasswordRevealBox.Text = pwd;
+        }
+        finally
+        {
+            _syncingPasswordInput = false;
+        }
+
+        UpdatePasswordStrengthUi(pwd);
+    }
+
+    private void OnNewPasswordRevealTextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (_syncingPasswordInput)
+        {
+            return;
+        }
+
+        var pwd = NewPasswordRevealBox.Text;
+        _syncingPasswordInput = true;
+        try
+        {
+            NewPasswordBox.Password = pwd;
+        }
+        finally
+        {
+            _syncingPasswordInput = false;
+        }
+
+        UpdatePasswordStrengthUi(pwd);
+    }
+
+    private void SetPasswordRevealed(bool reveal)
+    {
+        _isPasswordRevealed = reveal;
+        if (reveal)
+        {
+            _syncingPasswordInput = true;
+            try
+            {
+                NewPasswordRevealBox.Text = NewPasswordBox.Password;
+            }
+            finally
+            {
+                _syncingPasswordInput = false;
+            }
+
+            NewPasswordBox.Visibility = Visibility.Collapsed;
+            NewPasswordRevealBox.Visibility = Visibility.Visible;
+            ToggleRevealButton.Content = "Hide";
+        }
+        else
+        {
+            _syncingPasswordInput = true;
+            try
+            {
+                NewPasswordBox.Password = NewPasswordRevealBox.Text;
+            }
+            finally
+            {
+                _syncingPasswordInput = false;
+            }
+
+            NewPasswordRevealBox.Visibility = Visibility.Collapsed;
+            NewPasswordBox.Visibility = Visibility.Visible;
+            ToggleRevealButton.Content = "Show";
+        }
+    }
+
+    private void UpdatePasswordStrengthUi(string password)
+    {
+        var isDryRun = DryRunCheck.IsChecked == true;
+        CopyPasswordButton.IsEnabled = !isDryRun && password.Length > 0;
+
+        if (string.IsNullOrEmpty(password))
+        {
+            PasswordStrengthPanel.Visibility = Visibility.Collapsed;
+            PasswordStrengthHint.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var assessment = StrongPasswordGenerator.EvaluateStrength(password.AsSpan());
+        var brush = assessment.Level switch
+        {
+            PasswordStrengthLevel.Weak => WeakBrush,
+            PasswordStrengthLevel.Fair => FairBrush,
+            PasswordStrengthLevel.Good => GoodBrush,
+            PasswordStrengthLevel.Strong => StrongBrush,
+            _ => WeakBrush
+        };
+
+        PasswordStrengthBar.Value = assessment.Score;
+        PasswordStrengthBar.Foreground = brush;
+        PasswordStrengthLabel.Text = assessment.Label;
+        PasswordStrengthLabel.Foreground = brush;
+        PasswordStrengthHint.Text = assessment.Hint;
+        PasswordStrengthPanel.Visibility = Visibility.Visible;
+        PasswordStrengthHint.Visibility = Visibility.Visible;
+    }
+
+    private string GetCurrentNewPassword() =>
+        _isPasswordRevealed ? NewPasswordRevealBox.Text : NewPasswordBox.Password;
+
+    private static SolidColorBrush CreateFrozenBrush(string hex)
+    {
+        var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+        brush.Freeze();
+        return brush;
     }
 
     private void OnExecuteClick(object sender, RoutedEventArgs e)
@@ -168,7 +352,7 @@ public partial class BatchUpdateDialog : Window
         if (!isDryRun)
         {
             var currentPwd = CurrentPasswordBox.Password;
-            var newPwd = NewPasswordBox.Password;
+            var newPwd = GetCurrentNewPassword();
             var confirm = ConfirmPasswordBox.Password;
 
             if (changeAd && string.IsNullOrEmpty(currentPwd))
@@ -275,8 +459,17 @@ public partial class BatchUpdateDialog : Window
 
     private void ClearAllPasswordBoxes()
     {
-        CurrentPasswordBox.Clear();
-        NewPasswordBox.Clear();
-        ConfirmPasswordBox.Clear();
+        _syncingPasswordInput = true;
+        try
+        {
+            CurrentPasswordBox.Clear();
+            NewPasswordBox.Clear();
+            NewPasswordRevealBox.Clear();
+            ConfirmPasswordBox.Clear();
+        }
+        finally
+        {
+            _syncingPasswordInput = false;
+        }
     }
 }
