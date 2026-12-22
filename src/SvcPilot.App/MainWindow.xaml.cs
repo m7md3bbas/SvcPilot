@@ -402,7 +402,13 @@ public partial class MainWindow : Window
             $"Succeeded: {report.SucceededCount}\n" +
             (report.SkippedCount > 0 ? $"Skipped (gMSA): {report.SkippedCount}\n" : string.Empty) +
             $"Failed: {report.FailedCount}\n" +
+            (report.CircuitBreakerHaltedCount > 0 ? $"Halted by Circuit Breaker: {report.CircuitBreakerHaltedCount}\n" : string.Empty) +
+            (report.TotalRetryCount > 0 ? $"Transient Retries Performed: {report.TotalRetryCount}\n" : string.Empty) +
+            (report.WavesExecuted > 1 ? $"Execution Waves Completed: {report.WavesExecuted}\n" : string.Empty) +
             $"State Regressions (Running -> Not Running): {report.RegressionCount}" +
+            (report.CircuitBreakerTripped && !string.IsNullOrWhiteSpace(report.CircuitBreakerReason)
+                ? $"\n\nCIRCUIT BREAKER:\n{report.CircuitBreakerReason}"
+                : string.Empty) +
             (!string.IsNullOrWhiteSpace(report.LockStatusMessage)
                 ? $"\nTeam Locking: {report.LockStatusMessage}"
                 : string.Empty) +

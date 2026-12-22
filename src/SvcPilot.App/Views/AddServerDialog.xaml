@@ -44,7 +44,7 @@
                      ToolTip="e.g., Primary BI Database Server" />
         </StackPanel>
 
-        <StackPanel Margin="0,0,0,20">
+        <StackPanel Margin="0,0,0,12">
             <TextBlock Text="Environment"
                        FontSize="12"
                        FontWeight="Medium"
@@ -58,6 +58,22 @@
                 <ComboBoxItem Content="Staging" />
                 <ComboBoxItem Content="Development" />
                 <ComboBoxItem Content="Lab" />
+            </ComboBox>
+        </StackPanel>
+
+        <StackPanel Margin="0,0,0,20">
+            <TextBlock Text="Execution Wave (batch order)"
+                       FontSize="12"
+                       FontWeight="Medium"
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       Margin="0,0,0,5" />
+            <ComboBox x:Name="WaveCombo"
+                      Padding="8,6"
+                      FontSize="13"
+                      ToolTip="Controls cross-server order during batch updates: Wave 1 (Databases) runs first, then Wave 2 (ERP/App), then Wave 3 (Edge).">
+                <ComboBoxItem Content="Wave 1 — Core / Databases (Runs first)" Tag="1" IsSelected="True" />
+                <ComboBoxItem Content="Wave 2 — ERP / App Servers (After Wave 1)" Tag="2" />
+                <ComboBoxItem Content="Wave 3 — Edge / Workers (After Wave 2)" Tag="3" />
             </ComboBox>
         </StackPanel>
 

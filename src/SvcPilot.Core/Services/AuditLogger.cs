@@ -18,14 +18,21 @@ public static class AuditLogger
             $"svcpilot_{modeTag}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
 
         var sb = new StringBuilder();
-        sb.AppendLine("Timestamp,InitiatedBy,Mode,Server,ServiceName,DisplayName,ServiceKind,AccountUsed,UpdateMethod,BeforeState,AfterState,StateRegression,RestartRequested,Success,Message");
+        sb.AppendLine("Timestamp,InitiatedBy,Mode,Wave,Server,ServiceName,DisplayName,ServiceKind,AccountUsed,UpdateMethod,BeforeState,AfterState,StateRegression,RestartRequested,Attempts,Success,Message");
 
         foreach (var o in report.Outcomes)
         {
+            var status = o.Skipped
+                ? "SKIPPED"
+                : o.CircuitBreakerHalted
+                    ? "HALTED"
+                    : (o.Success ? "SUCCESS" : "FAILED");
+
             sb.AppendLine(string.Join(",",
                 Csv(o.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")),
                 Csv(report.InitiatedBy),
                 Csv(o.WasDryRun ? "DryRun" : "Live"),
+                Csv($"Wave {o.ExecutionWave}"),
                 Csv(o.ServerName),
                 Csv(o.ServiceName),
                 Csv(o.DisplayName),
@@ -36,7 +43,8 @@ public static class AuditLogger
                 Csv(o.AfterState),
                 Csv(o.HasStateRegression ? "YES" : "NO"),
                 Csv(o.RestartRequested ? "YES" : "NO"),
-                Csv(o.Skipped ? "SKIPPED" : (o.Success ? "SUCCESS" : "FAILED")),
+                Csv(o.Attempts.ToString()),
+                Csv(status),
                 Csv(o.Message)));
         }
 

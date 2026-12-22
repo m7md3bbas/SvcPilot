@@ -40,6 +40,7 @@ public sealed class DemoBackendProvider :
                     Hostname = s.Hostname,
                     DisplayName = s.DisplayName,
                     EnvironmentTag = s.EnvironmentTag,
+                    ExecutionWave = TargetServer.NormalizeWave(s.ExecutionWave),
                     Enabled = s.Enabled
                 })
                 .ToList();
@@ -62,11 +63,13 @@ public sealed class DemoBackendProvider :
             var host = $"{rolePrefix}-NODE-{srvIdx:D2}.contoso.local";
             var label = $"{rolePrefix} Cluster Node {srvIdx:D2}";
 
+            var wave = isSqlHost ? 1 : (rolePrefix == "APP" ? 2 : 3);
             servers.Add(new TargetServer
             {
                 Hostname = host,
                 DisplayName = label,
                 EnvironmentTag = env,
+                ExecutionWave = wave,
                 Enabled = true
             });
 
@@ -217,6 +220,7 @@ public sealed class DemoBackendProvider :
             Hostname = "SQL-SRV-01.contoso.local",
             DisplayName = "Primary SQL & BI Server",
             EnvironmentTag = "Production",
+            ExecutionWave = 1,
             Enabled = true
         },
         new TargetServer
@@ -224,6 +228,7 @@ public sealed class DemoBackendProvider :
             Hostname = "BI-APP-01.contoso.local",
             DisplayName = "BI Application Server",
             EnvironmentTag = "Production",
+            ExecutionWave = 2,
             Enabled = true
         },
         new TargetServer
@@ -231,6 +236,7 @@ public sealed class DemoBackendProvider :
             Hostname = "ETL-SRV-02.contoso.local",
             DisplayName = "ETL & Integration Node",
             EnvironmentTag = "Staging",
+            ExecutionWave = 3,
             Enabled = true
         }
     ];
@@ -265,11 +271,12 @@ public sealed class DemoBackendProvider :
                 ? list
                 : new List<ServiceItem>();
 
+            var serverWave = TargetServer.NormalizeWave(server.ExecutionWave);
             var matched = serverServices
                 .Where(s => scanAllCustomDomainAccounts
                     ? AccountMatcher.IsCustomDomainAccount(s.AccountName)
                     : AccountMatcher.Matches(s.AccountName, targetAccount))
-                .Select(s => CloneService(s, serverLabel))
+                .Select(s => CloneService(s, serverLabel, serverWave))
                 .OrderByDescending(s => s.IsStoppedAutoAlert)
                 .ThenByDescending(s => s.Kind == ServiceKind.SqlServerService)
                 .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -666,10 +673,11 @@ public sealed class DemoBackendProvider :
         }
     };
 
-    private static ServiceItem CloneService(ServiceItem s, string serverLabel) => new()
+    private static ServiceItem CloneService(ServiceItem s, string serverLabel, int serverWave) => new()
     {
         ServerName = s.ServerName,
         ServerLabel = string.IsNullOrWhiteSpace(serverLabel) ? s.ServerLabel : serverLabel,
+        ServerExecutionWave = TargetServer.NormalizeWave(serverWave),
         ServiceName = s.ServiceName,
         DisplayName = s.DisplayName,
         AccountName = s.AccountName,

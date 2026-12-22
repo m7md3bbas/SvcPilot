@@ -41,11 +41,18 @@ public partial class BatchUpdateDialog : Window
         var winCount = selectedServices.Count - sqlCount;
         var gmsaCount = selectedServices.Count(s => s.IsGmsaAccount);
 
+        var waveGroups = selectedServices
+            .GroupBy(s => TargetServer.NormalizeWave(s.ServerExecutionWave))
+            .OrderBy(g => g.Key)
+            .Select(g => $"Wave {g.Key} ({g.Select(s => s.ServerName).Distinct(StringComparer.OrdinalIgnoreCase).Count()} srv)")
+            .ToList();
+
         ScopeSummaryText.Text =
             $"Selected: {selectedServices.Count} service(s) across {_serverCount} server(s)";
         ScopeDetailText.Text =
             $"• {sqlCount} SQL Server service(s) -> updated via SQL Server WMI (SetServiceAccount)\n" +
-            $"• {winCount} Windows service(s) -> updated via Windows WMI (Win32_Service.Change)";
+            $"• {winCount} Windows service(s) -> updated via Windows WMI (Win32_Service.Change)" +
+            (waveGroups.Count > 1 ? $"\n• Execution order: {string.Join(" → ", waveGroups)}" : string.Empty);
 
         if (gmsaCount > 0)
         {
@@ -486,6 +493,18 @@ public partial class BatchUpdateDialog : Window
             passwordChars = newPwd.ToCharArray();
         }
 
+        var resilience = ResilienceCheck.IsChecked == true
+            ? (_isDemoMode
+                ? new BatchResilienceOptions
+                {
+                    EnableWaveOrdering = true,
+                    MaxTransientRetries = 2,
+                    BaseRetryDelayMs = 250,
+                    InterWaveStabilizationDelayMs = 500
+                }
+                : new BatchResilienceOptions())
+            : BatchResilienceOptions.Disabled;
+
         BuiltRequest = new BatchUpdateRequest
         {
             SelectedServices = _selectedServices,
@@ -497,7 +516,8 @@ public partial class BatchUpdateDialog : Window
             ValidateWithAdFirst = ValidateAdCheck.IsChecked == true,
             DryRun = isDryRun,
             RestartAffectedServices = RestartCheck.IsChecked == true,
-            CanaryFirstServerOnly = CanaryCheck.IsChecked == true
+            CanaryFirstServerOnly = CanaryCheck.IsChecked == true,
+            Resilience = resilience
         };
 
         ClearAllPasswordBoxes();

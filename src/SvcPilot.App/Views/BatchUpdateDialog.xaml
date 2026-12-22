@@ -238,6 +238,13 @@
                           FontSize="12.5"
                           Margin="0,0,0,7" />
 
+                <CheckBox x:Name="ResilienceCheck"
+                          Content="Smart resilience: Wave order (DB → App → Edge), transient retry (2×), &amp; circuit breakers"
+                          IsChecked="True"
+                          FontSize="12.5"
+                          Margin="0,0,0,7"
+                          ToolTip="Runs Wave 1 before Wave 2/3 with stabilization wait, retries transient glitches (never retries bad passwords), and trips circuit breakers on auth errors, offline servers, or failed upstream waves." />
+
                 <CheckBox x:Name="CanaryCheck"
                           Content="Canary mode: apply to first server only before rolling out to all"
                           FontSize="12.5" />
