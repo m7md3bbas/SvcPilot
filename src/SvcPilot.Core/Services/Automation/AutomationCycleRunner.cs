@@ -157,6 +157,7 @@ public sealed class AutomationCycleRunner
             {
                 foreach (var offline in offlineScans)
                 {
+                    var errText = offline.ErrorMessage ?? "Server unreachable via WMI.";
                     report.Failures.Add(new ServiceFailureDetail
                     {
                         ServerName = offline.Server.Hostname,
@@ -166,8 +167,8 @@ public sealed class AutomationCycleRunner
                         DisplayName = "Server Pre-Flight WMI Scan",
                         CurrentState = "Unreachable",
                         Attempts = 1,
-                        ErrorMessage = offline.ErrorMessage,
-                        SuggestedAction = EmailReportFormatter.BuildSuggestedAction(offline.ErrorMessage)
+                        ErrorMessage = errText,
+                        SuggestedAction = EmailReportFormatter.BuildSuggestedAction(errText)
                     });
                 }
 
@@ -339,6 +340,7 @@ public sealed class AutomationCycleRunner
                 {
                     if (!scan.Reachable)
                     {
+                        var scanErr = scan.ErrorMessage ?? "Server unreachable during post-rotation check.";
                         postFailures++;
                         AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
                         {
@@ -349,8 +351,8 @@ public sealed class AutomationCycleRunner
                             DisplayName = "Post-Rotation Verification Scan",
                             CurrentState = "Unreachable",
                             Attempts = 1,
-                            ErrorMessage = $"Server became unreachable during post-rotation check: {scan.ErrorMessage}",
-                            SuggestedAction = EmailReportFormatter.BuildSuggestedAction(scan.ErrorMessage)
+                            ErrorMessage = $"Server became unreachable during post-rotation check: {scanErr}",
+                            SuggestedAction = EmailReportFormatter.BuildSuggestedAction(scanErr)
                         });
                         continue;
                     }

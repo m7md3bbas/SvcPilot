@@ -44,7 +44,7 @@ jobs:
           dotnet restore SvcPilot.sln
           dotnet test SvcPilot.sln -c Release --verbosity normal
 
-      - name: Publish Single-File Portable Executable (win-x64)
+      - name: Publish Single-File Portable Desktop App (win-x64)
         run: |
           dotnet publish src/SvcPilot.App/SvcPilot.App.csproj `
             -c Release `
@@ -58,7 +58,21 @@ jobs:
             -p:DebugSymbols=false `
             -o dist/win-x64
 
-      - name: Package Release Bundle & Checksums
+      - name: Publish Single-File Headless VM Automation Service (win-x64)
+        run: |
+          dotnet publish src/SvcPilot.Service/SvcPilot.Service.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=${{ steps.version.outputs.ver }} `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o dist/service-win-x64
+
+      - name: Package Release Bundles & Checksums
         shell: pwsh
         run: |
           $tag = "${{ steps.version.outputs.tag }}"
@@ -74,12 +88,24 @@ jobs:
           $zipName = "SvcPilot-$tag-win-x64.zip"
           Compress-Archive -Path "$staging/*" -DestinationPath "dist/$zipName" -Force
 
+          $svcStaging = "dist/service-bundle"
+          New-Item -ItemType Directory -Path $svcStaging -Force | Out-Null
+          Copy-Item "dist/service-win-x64/SvcPilot.Service.exe" "$svcStaging/SvcPilot.Service.exe"
+          Copy-Item "scripts/Install-SvcPilotService.ps1" "$svcStaging/Install-SvcPilotService.ps1"
+          Copy-Item "scripts/Uninstall-SvcPilotService.ps1" "$svcStaging/Uninstall-SvcPilotService.ps1"
+          Copy-Item "docs/VM-AUTOMATION-SERVICE.md" "$svcStaging/VM-AUTOMATION-SERVICE.md"
+          Copy-Item "LICENSE" "$svcStaging/LICENSE"
+
+          $svcZipName = "SvcPilot-Service-$tag-win-x64.zip"
+          Compress-Archive -Path "$svcStaging/*" -DestinationPath "dist/$svcZipName" -Force
+
           $exeStandalone = "dist/SvcPilot-$tag-win-x64.exe"
           Copy-Item "dist/win-x64/SvcPilot.exe" $exeStandalone
 
           $hashes = @(
             "$( (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower() )  $zipName"
             "$( (Get-FileHash $exeStandalone -Algorithm SHA256).Hash.ToLower() )  SvcPilot-$tag-win-x64.exe"
+            "$( (Get-FileHash "dist/$svcZipName" -Algorithm SHA256).Hash.ToLower() )  $svcZipName"
           )
           $hashes | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
 
@@ -92,4 +118,5 @@ jobs:
           files: |
             dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.zip
             dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.exe
+            dist/SvcPilot-Service-${{ steps.version.outputs.tag }}-win-x64.zip
             dist/SHA256SUMS.txt
