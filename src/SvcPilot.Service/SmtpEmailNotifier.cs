@@ -83,26 +83,37 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
         char[] smtpPwdChars = Array.Empty<char>();
         try
         {
-            if (_vault.TryGetSecret(MachineVaultStore.SlotSmtpAuth, out var vaultUser, out smtpPwdChars) &&
-                smtpPwdChars.Length > 0)
+            if (!string.IsNullOrWhiteSpace(email.SmtpUsername))
             {
-                var effectiveUser = !string.IsNullOrWhiteSpace(email.SmtpUsername)
-                    ? email.SmtpUsername.Trim()
-                    : vaultUser;
-                smtp.UseDefaultCredentials = false;
-                smtp.Credentials = new NetworkCredential(effectiveUser, new string(smtpPwdChars));
-            }
-            else if (!string.IsNullOrWhiteSpace(email.SmtpUsername))
-            {
-                return (false, "SMTP username is set in automation.json, but no SMTP password is saved in vault. Run 'SvcPilot.Service.exe --set-smtp-password'.");
+                if (_vault.TryGetSecret(MachineVaultStore.SlotSmtpAuth, out _, out smtpPwdChars) &&
+                    smtpPwdChars.Length > 0)
+                {
+                    smtp.UseDefaultCredentials = false;
+                    smtp.Credentials = new NetworkCredential(email.SmtpUsername.Trim(), new string(smtpPwdChars));
+                }
+                else
+                {
+                    return (false, "SMTP username is set in automation.json, but no SMTP password is saved in vault. Run 'SvcPilot.Service.exe --set-smtp-password'.");
+                }
             }
             else
             {
+                // Empty SmtpUsername explicitly selects unauthenticated internal SMTP relay / Direct Send
                 smtp.UseDefaultCredentials = false;
             }
 
             await smtp.SendMailAsync(message, cancellationToken);
             return (true, $"Sent Outlook/SMTP notification to {recipientCount} recipient(s) via {email.SmtpHost}.");
+        }
+        catch (SmtpException ex)
+        {
+            AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"SMTP delivery failed via {email.SmtpHost}:{email.SmtpPort}", ex);
+            return (false, $"SMTP delivery failed ({email.SmtpHost}:{email.SmtpPort}): {ex.Message}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Unexpected email error via {email.SmtpHost}:{email.SmtpPort}", ex);
+            return (false, $"Email delivery failed: {ex.Message}");
         }
         finally
         {

@@ -203,9 +203,17 @@ internal static class Program
             Summary = "Test email from SvcPilot Automation Service — SMTP configuration is working."
         };
 
-        var (sent, msg) = await notifier.SendReportAsync(config, testReport, ReadOnlyMemory<char>.Empty);
-        Console.WriteLine(msg);
-        return sent ? 0 : 1;
+        try
+        {
+            var (sent, msg) = await notifier.SendReportAsync(config, testReport, ReadOnlyMemory<char>.Empty);
+            Console.WriteLine(msg);
+            return sent ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Test email failed: {ex.Message}");
+            return 1;
+        }
     }
 
     private static async Task<int> RunOnceInteractiveAsync(AutomationConfigStore configStore, bool forceRotate, bool demoFlag)
