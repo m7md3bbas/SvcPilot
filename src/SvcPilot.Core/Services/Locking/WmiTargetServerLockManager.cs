@@ -93,7 +93,7 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             foreach (var target in targets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var (user, pwd) = ResolveCredentials(scope);
+                var (user, pwd) = ResolveCredentials(scope, target.Host);
 
                 var (ok, candidateLease, blockingLease, errorMessage) = await TryWriteSingleLeaseAsync(
                     target.Host,
@@ -196,8 +196,6 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             return result;
         }
 
-        var remoteUser = remoteSession?.HasCredentials == true ? remoteSession.Username : null;
-        var remotePwd = remoteSession?.HasCredentials == true ? remoteSession.Password : ReadOnlyMemory<char>.Empty;
         var now = _utcNow();
         var sync = new object();
 
@@ -207,6 +205,9 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                var (remoteUser, remotePwd) = remoteSession is not null
+                    ? remoteSession.ResolveForServer(host)
+                    : (null, ReadOnlyMemory<char>.Empty);
                 var values = await _store.ListAllLeaseValuesAsync(host, remoteUser, remotePwd, cancellationToken)
                     .ConfigureAwait(false);
 
@@ -274,8 +275,9 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
 
         try
         {
-            var remoteUser = remoteSession?.HasCredentials == true ? remoteSession.Username : null;
-            var remotePwd = remoteSession?.HasCredentials == true ? remoteSession.Password : ReadOnlyMemory<char>.Empty;
+            var (remoteUser, remotePwd) = remoteSession is not null
+                ? remoteSession.ResolveForServer(lease.HostLocation)
+                : (null, ReadOnlyMemory<char>.Empty);
 
             await _store.DeleteLeaseValueAsync(
                 lease.HostLocation,
@@ -353,7 +355,7 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var (user, pwd) = ResolveCredentials(scope);
+                var (user, pwd) = ResolveCredentials(scope, candidate.HostLocation);
                 var verifyJson = await _store.ReadLeaseJsonAsync(
                     candidate.HostLocation,
                     candidate.StorageKey,
@@ -391,7 +393,7 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         BatchLockScope scope,
         CancellationToken cancellationToken)
     {
-        var (user, pwd) = ResolveCredentials(scope);
+        var (user, pwd) = ResolveCredentials(scope, lease.HostLocation);
         var currentJson = await _store.ReadLeaseJsonAsync(
             lease.HostLocation,
             lease.StorageKey,
@@ -434,7 +436,7 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         BatchLockScope scope,
         CancellationToken cancellationToken)
     {
-        var (user, pwd) = ResolveCredentials(scope);
+        var (user, pwd) = ResolveCredentials(scope, lease.HostLocation);
         var currentJson = await _store.ReadLeaseJsonAsync(
             lease.HostLocation,
             lease.StorageKey,
@@ -479,10 +481,17 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         }
     }
 
-    private static (string? User, ReadOnlyMemory<char> Password) ResolveCredentials(BatchLockScope scope) =>
-        scope.CredentialProvider is not null
+    private static (string? User, ReadOnlyMemory<char> Password) ResolveCredentials(BatchLockScope scope, string host)
+    {
+        if (scope.HostCredentialProvider is not null)
+        {
+            return scope.HostCredentialProvider(host);
+        }
+
+        return scope.CredentialProvider is not null
             ? scope.CredentialProvider()
             : (null, ReadOnlyMemory<char>.Empty);
+    }
 
     private static TimeSpan ClampTtl(TimeSpan ttl)
     {

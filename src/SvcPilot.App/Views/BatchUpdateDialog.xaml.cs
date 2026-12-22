@@ -61,11 +61,21 @@ public partial class BatchUpdateDialog : Window
             GmsaWarningText.Visibility = Visibility.Visible;
         }
 
+        var selectedOverrideCount = remoteSession is null
+            ? 0
+            : selectedServices
+                .Select(s => s.ServerName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count(h => remoteSession.HasServerOverride(h));
+        var overrideSuffix = selectedOverrideCount > 0
+            ? $" (+ {selectedOverrideCount} server-specific login override(s))"
+            : string.Empty;
+
         ModeHintText.Text = isDemoMode
             ? "DEMO MODE active: No real Active Directory or servers will be modified. (Tip: click Suggest Strong for 1-step AD rotation, or try 'wrongold' as current password to test abort.)"
             : remoteSession?.HasCredentials == true
-                ? $"LIVE MODE active: Authenticating remote servers as '{remoteSession.Username}' (Local Machine uses your Windows login)."
-                : "LIVE MODE active: Changes will be applied using your current Windows credentials.";
+                ? $"LIVE MODE active: Authenticating remote servers as '{remoteSession.Username}'{overrideSuffix} (Local Machine uses your Windows login)."
+                : $"LIVE MODE active: Changes will be applied using your current Windows credentials{overrideSuffix}.";
 
         DryRunCheck.IsChecked = defaultDryRun;
         UpdateUiState();

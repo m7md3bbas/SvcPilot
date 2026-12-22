@@ -12,9 +12,20 @@ public partial class ConnectAsDialog : Window
     public ConnectAsDialog(
         string? suggestedUsername,
         bool hasActiveCredentials,
-        bool isCurrentlyRemembered = false)
+        bool isCurrentlyRemembered = false,
+        string? targetServerLabel = null)
     {
         InitializeComponent();
+
+        if (!string.IsNullOrWhiteSpace(targetServerLabel))
+        {
+            Title = $"Server Login — {targetServerLabel}";
+            DialogHeadingText.Text = $"Login for {targetServerLabel}";
+            DialogSubtitleText.Text =
+                "Overrides the profile default Connect As login for this server only (ideal for cross-domain or local admin servers).";
+            ClearButton.Content = "Use Profile Default";
+            ClearButton.ToolTip = "Remove this server's override (and any saved DPAPI entry) and inherit the profile default login";
+        }
 
         if (!string.IsNullOrWhiteSpace(suggestedUsername))
         {

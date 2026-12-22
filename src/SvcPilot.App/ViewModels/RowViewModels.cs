@@ -56,6 +56,8 @@ public sealed class ServerRowViewModel : ViewModelBase
 {
     private bool _enabled;
     private int _executionWave;
+    private string _customAuthUsername = string.Empty;
+    private bool _isCustomAuthRemembered;
     private string _scanStatus = "Not scanned";
     private bool _hasError;
     private int _matchedCount;
@@ -74,6 +76,39 @@ public sealed class ServerRowViewModel : ViewModelBase
     public string DisplayName => Model.DisplayName;
     public string EnvironmentTag => Model.EnvironmentTag;
     public string EffectiveLabel => Model.EffectiveLabel;
+
+    public string CustomAuthUsername
+    {
+        get => _customAuthUsername;
+        set
+        {
+            var normalized = value?.Trim() ?? string.Empty;
+            if (SetProperty(ref _customAuthUsername, normalized))
+            {
+                OnPropertyChanged(nameof(HasCustomAuth));
+                OnPropertyChanged(nameof(AuthDisplayText));
+                OnPropertyChanged(nameof(AuthTooltip));
+            }
+        }
+    }
+
+    public bool IsCustomAuthRemembered
+    {
+        get => _isCustomAuthRemembered;
+        set
+        {
+            if (SetProperty(ref _isCustomAuthRemembered, value))
+            {
+                OnPropertyChanged(nameof(AuthTooltip));
+            }
+        }
+    }
+
+    public bool HasCustomAuth => !string.IsNullOrWhiteSpace(_customAuthUsername);
+    public string AuthDisplayText => HasCustomAuth ? _customAuthUsername : "Profile Default";
+    public string AuthTooltip => HasCustomAuth
+        ? $"Server-specific login: {_customAuthUsername} ({(_isCustomAuthRemembered ? "Remembered via Windows DPAPI" : "Session-only")}). Click to change or reset to Profile Default."
+        : "Inheriting profile default Connect As / Windows Login. Click to set a dedicated login for this server only.";
 
     public int ExecutionWave
     {

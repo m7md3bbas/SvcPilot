@@ -11,11 +11,13 @@
 
     <StackPanel Margin="24,20,24,22">
         <StackPanel Margin="0,0,0,16">
-            <TextBlock Text="Remote connection credentials"
+            <TextBlock x:Name="DialogHeadingText"
+                       Text="Remote connection credentials"
                        FontSize="18"
                        FontWeight="SemiBold"
                        Foreground="{StaticResource TextPrimaryBrush}" />
-            <TextBlock Text="Used to authenticate remote WMI, SQL Server WMI, and Active Directory connections. Local Machine always uses your local Windows token."
+            <TextBlock x:Name="DialogSubtitleText"
+                       Text="Used to authenticate remote WMI, SQL Server WMI, and Active Directory connections. Local Machine always uses your local Windows token."
                        FontSize="12"
                        Foreground="{StaticResource TextMutedBrush}"
                        TextWrapping="Wrap"
