@@ -59,7 +59,12 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 - **Active Directory Health Pill:** Automatically displays the account name and exact password expiration date (`AD (svc_app): 40d left (2027-01-24)`), cached with a 2-minute TTL and updated live when clicking any service row.
 - **Single-Instance App Mode:** Launching `SvcPilot.exe` again in the same Windows user session restores and focuses your open window instead of spawning duplicates, while supporting multi-admin RDP sessions and clean elevation handovers.
 - **Startup Service Health Monitor (`--startup`):** Optional Windows login scan alerting on stopped `Automatic` services, plus an opt-in **"Always run as Administrator on launch"** toggle that safely skips UAC during `--startup`.
-- **Built-in Demo / Simulation Mode:** Explore every workflow safely with sample `CONTOSO` servers without touching real infrastructure.
+- **Cross-Server Execution Waves (`Wave 1 DB → Wave 2 App/ERP → Wave 3 Edge`):** Order multi-server rotations so SQL Server database nodes update and stabilize before dependent ERP/application servers (e.g., Dynamics AX AOS, SSRS, BI apps) restart.
+- **Smart Retry & 3-Level Circuit Breaker:** Automatically retries transient WMI/SCM faults (`Error 1055`) with backoff while **never** retrying bad-password/logon errors (`Error 1069` / `1326`), tripping Global Auth/Lockout, Per-Server Unreachable, and Cross-Wave Dependency circuit breakers automatically.
+- **Per-Server Connect As Credentials:** Assign dedicated `DOMAIN\user` or local `.\Administrator` logins per server inline from the **Servers** tab (DPAPI-encrypted per profile) while other servers inherit the profile default.
+- **Offline Strong Password Generator & Policy:** One-click **Suggest Strong** generates 20-char cryptographically random (`RandomNumberGenerator`) AD & SQL-safe passwords with live strength scoring, Show/Hide, 45-second auto-clearing clipboard, and Strong-only enforcement during 1-step AD rotations.
+- **Headless VM Automation Windows Service (`SvcPilot.Service.exe`):** Optional self-healing background Windows Service (starts on VM boot with zero logged-in users, 5-second SCM auto-recovery if killed) for unattended Friday rotations, NTFS-locked DPAPI machine vaulting, 60-second post-rotation verification + auto-retry, and Exchange / Microsoft 365 HTML email reports — while keeping the portable desktop `SvcPilot.exe` **100% offline**. See [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md).
+- **Built-in Demo & 50-Server Stress Lab:** Explore every workflow safely with 3 standard `CONTOSO` servers or toggle the **50-Server Stress Lab (1,000 simulated services)** in Settings.
 
 ---
 
@@ -77,9 +82,9 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.7.0-win-x64.zip` (or the standalone `.exe`) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.8.0-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.8.0-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Extract and run `SvcPilot.exe` (no installation needed).
+3. Extract and run `SvcPilot.exe` (no installation needed), or follow [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md) to install `SvcPilot.Service.exe` on a management VM.
 
 > **Code Signing:** Free code signing for official GitHub Actions releases is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) *(program onboarding in progress — see [Code Signing Policy](SECURITY.md#code-signing-policy))*.
 
@@ -103,19 +108,22 @@ dotnet run --project src/SvcPilot.App/SvcPilot.App.csproj
 ```text
 SvcPilot/
 ├── src/
-│   ├── SvcPilot.Core/   # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Batch Engine)
-│   └── SvcPilot.App/    # .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
+│   ├── SvcPilot.Core/      # Reusable .NET 8 Windows library (WMI, SQL WMI, AD, DPAPI, Waves/Circuit-Breaker Batch Engine, Automation)
+│   ├── SvcPilot.App/       # 100% Offline .NET 8 WPF Fluent Desktop UI (MVVM + Constructor DI)
+│   └── SvcPilot.Service/   # Headless .NET 8 Windows Service for unattended VM Friday rotations & Outlook/SMTP alerting
+├── scripts/                # Self-healing Windows Service installer/uninstaller (5s SCM auto-recovery + ACL lockdown)
+├── docs/                   # VM Automation Service deployment guide
 ├── tests/
-│   └── SvcPilot.Tests/  # 74 xUnit tests (matching, concurrency, 50x20 scale stress, profiles, team locks, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/     # 121 xUnit tests (waves, retry, circuit breakers, automation, per-server creds, 50x20 scale, locks, DPAPI, SQL safety)
 ├── assets/
-│   ├── icon-512.png                # App icon
-│   ├── social-preview.jpg          # GitHub Social Preview banner (1280x640)
-│   └── screenshots/                # Demo Mode UI screenshots
-├── servers.example.json            # Sample server inventory template
-├── CHANGELOG.md                    # Release history
-├── SECURITY.md                     # Credential handling & security policy
-├── CONTRIBUTING.md                 # Contribution & PR guide
-└── LICENSE                         # GNU GPLv3 License
+│   ├── icon-512.png        # App icon
+│   ├── social-preview.jpg  # GitHub Social Preview banner (1280x640)
+│   └── screenshots/        # Demo Mode UI screenshots
+├── servers.example.json    # Sample server inventory template
+├── CHANGELOG.md            # Release history
+├── SECURITY.md             # Credential handling & security policy
+├── CONTRIBUTING.md         # Contribution & PR guide
+└── LICENSE                 # GNU GPLv3 License
 ```
 
 ---
@@ -124,10 +132,11 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v1.7 (Current):** Isolated per-server scanning (auto-scan new servers without resetting others, inline Scan per row, ghost-service cleanup), Network Profiles (Office LAN vs. VPN with isolated server lists & per-profile DPAPI Connect As), Cancel Scan, mid-batch close guard, and end-to-end UX polish.
+- **v1.8 (Current):** Cross-server Execution Waves (DB → App/ERP → Edge), Smart Transient Retry & 3-Level Circuit Breakers (Auth/Lockout, Per-Server Unreachable, Cross-Wave Dependency), Per-Server Connect As credentials (DPAPI), and headless `SvcPilot.Service.exe` VM Windows Service with Friday scheduling, 60-second post-rotation verification, and Exchange/Outlook email alerts.
+- **v1.7:** Isolated per-server scanning, Network Profiles (Office LAN vs. VPN), Strong Password Generator & Strong-only AD rotation policy, manual scan on launch by default, Live AD expiry fix, mixed gMSA skip fix, and 50-server / 1,000-service scale optimizations + Stress Lab.
 - **v1.6:** Team Distributed Locking (always-on local mutex, zero-share Server WMI lease locks + optional Coordinator Server, SMB Shared Folder atomic locks, background heartbeat renewal, Active Team Locks inspector & Force Unlock), Single-Instance App Mode, and GNU GPLv3 relicensing.
 - **v1.5:** Studio-grade HD SvcPilot branding, multi-keyword service name filtering, Server filter dropdown, click-to-sort columns, opt-in auto-elevation, hybrid parallel-across-servers / sequential-per-server batch engine, DPAPI Remember Me, strict SQL WMI safety guard, and 1-step AD rotation.
-- **v1.8 (Planned):** Windows Scheduled Tasks & IIS Application Pools discovery/updates, Active Directory OU server import, System Tray monitor, and optional CLI (`SvcPilot.Cli`).
+- **v1.9 (Planned):** On-demand Server Diagnostics (Active RDP Sessions, recent service events `7036`/`7040`/`7045`, Bad-Password / Lockout Hunter `4625`/`4740`), Windows Scheduled Tasks & IIS App Pools, and AD OU server import.
 
 ---
 

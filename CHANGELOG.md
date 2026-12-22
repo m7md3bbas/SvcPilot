@@ -2,7 +2,7 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
-## [Unreleased] - v1.8.0 (In Progress)
+## [1.8.0] - 2026-12-22
 ### Added
 - **Headless VM Automation Windows Service (`SvcPilot.Service`, `AutomationCycleRunner`, `MachineVaultStore`, `RotationScheduleEvaluator`, `SmtpEmailNotifier`):**
   - Runs automatically on VM boot (`Automatic (Delayed Start)`) with zero logged-in users and self-healing **5-second SCM auto-recovery** (`scripts/Install-SvcPilotService.ps1`) if killed or crashed.
