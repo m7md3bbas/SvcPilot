@@ -1,5 +1,6 @@
 using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
+using System.Reflection;
 using System.Runtime.Versioning;
 using SvcPilot.Core.Models;
 
@@ -90,12 +91,19 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
             info.IsEnabled = user.Enabled ?? false;
             info.IsLockedOut = user.IsAccountLockedOut();
             info.BadLogonCount = user.BadLogonCount;
+            info.LastLogon = user.LastLogon?.ToLocalTime();
+            info.LastBadPasswordAttempt = user.LastBadPasswordAttempt?.ToLocalTime();
             info.PasswordLastSet = user.LastPasswordSet?.ToLocalTime();
             info.PasswordNeverExpires = user.PasswordNeverExpires;
 
             if (!info.PasswordNeverExpires)
             {
-                info.PasswordExpiresOn = TryReadComputedPasswordExpiry(user);
+                info.PasswordExpiresOn = TryReadComputedPasswordExpiry(
+                    user,
+                    info.PasswordLastSet,
+                    domain,
+                    directoryAuthAccount,
+                    directoryAuthPassword);
             }
 
             if (info.IsLockedOut)
@@ -118,7 +126,9 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
             {
                 info.StatusMessage = info.PasswordNeverExpires
                     ? "Healthy — Account active (Password Never Expires). Consider migrating to gMSA."
-                    : $"Healthy — Password expires on {info.PasswordExpiresOn:yyyy-MM-dd}.";
+                    : info.PasswordExpiresOn is DateTime exp && info.DaysUntilPasswordExpires is int healthyDays
+                        ? $"Healthy — Password expires on {exp:yyyy-MM-dd} ({healthyDays}d left)."
+                        : "Healthy — Account active (password expiration date unavailable from domain controller).";
             }
         }
         catch (Exception ex)
@@ -293,42 +303,173 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
             : null;
     }
 
-    private static DateTime? TryReadComputedPasswordExpiry(UserPrincipal user)
+    private static DateTime? TryReadComputedPasswordExpiry(
+        UserPrincipal user,
+        DateTime? passwordLastSet,
+        string domain,
+        string? directoryAuthAccount,
+        string? directoryAuthPassword)
+    {
+        if (user.GetUnderlyingObject() is DirectoryEntry entry)
+        {
+            // Tier 1 (Primary): DirectorySearcher SearchScope.Base returns msDS-UserPasswordExpiryTimeComputed
+            // directly as a plain 64-bit long (avoids .NET 8 COM __ComObject property reflection issues).
+            try
+            {
+                using var searcher = new DirectorySearcher(
+                    entry,
+                    "(objectClass=*)",
+                    ["msDS-UserPasswordExpiryTimeComputed"],
+                    SearchScope.Base);
+
+                var result = searcher.FindOne();
+                if (result is not null &&
+                    result.Properties["msDS-UserPasswordExpiryTimeComputed"] is { Count: > 0 } prop)
+                {
+                    var parsed = ParseAdExpiryFileTime(prop[0]);
+                    if (parsed.HasValue)
+                    {
+                        return parsed;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(nameof(ActiveDirectoryService), "DirectorySearcher lookup for msDS-UserPasswordExpiryTimeComputed failed; trying fallback", ex);
+            }
+
+            // Tier 2 (Fallback): DirectoryEntry RefreshCache + COM BindingFlags.GetProperty InvokeMember
+            try
+            {
+                entry.RefreshCache(["msDS-UserPasswordExpiryTimeComputed"]);
+                var raw = entry.Properties["msDS-UserPasswordExpiryTimeComputed"]?.Value;
+                var parsed = ParseAdExpiryFileTime(raw);
+                if (parsed.HasValue)
+                {
+                    return parsed;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(nameof(ActiveDirectoryService), "DirectoryEntry RefreshCache fallback for msDS-UserPasswordExpiryTimeComputed failed", ex);
+            }
+        }
+
+        // Tier 3 (Fallback): Compute from PasswordLastSet + domain maxPwdAge
+        if (passwordLastSet.HasValue)
+        {
+            return TryComputeExpiryFromDomainMaxPwdAge(
+                passwordLastSet.Value,
+                domain,
+                directoryAuthAccount,
+                directoryAuthPassword);
+        }
+
+        return null;
+    }
+
+    private static DateTime? TryComputeExpiryFromDomainMaxPwdAge(
+        DateTime passwordLastSet,
+        string domain,
+        string? directoryAuthAccount,
+        string? directoryAuthPassword)
     {
         try
         {
-            if (user.GetUnderlyingObject() is not DirectoryEntry entry)
+            var effectiveDomain = string.IsNullOrWhiteSpace(domain) && !string.IsNullOrWhiteSpace(directoryAuthAccount)
+                ? AccountMatcher.ParseAccount(directoryAuthAccount).Domain
+                : domain;
+
+            var ldapPath = string.IsNullOrWhiteSpace(effectiveDomain)
+                ? "LDAP://RootDSE"
+                : $"LDAP://{effectiveDomain}";
+
+            using var domainEntry = !string.IsNullOrWhiteSpace(directoryAuthAccount) && !string.IsNullOrEmpty(directoryAuthPassword)
+                ? new DirectoryEntry(ldapPath, directoryAuthAccount, directoryAuthPassword)
+                : new DirectoryEntry(ldapPath);
+
+            if (ldapPath.EndsWith("RootDSE", StringComparison.OrdinalIgnoreCase))
             {
-                return null;
+                var defaultNc = domainEntry.Properties["defaultNamingContext"]?.Value?.ToString();
+                if (string.IsNullOrWhiteSpace(defaultNc))
+                {
+                    return null;
+                }
+
+                using var ncEntry = !string.IsNullOrWhiteSpace(directoryAuthAccount) && !string.IsNullOrEmpty(directoryAuthPassword)
+                    ? new DirectoryEntry($"LDAP://{defaultNc}", directoryAuthAccount, directoryAuthPassword)
+                    : new DirectoryEntry($"LDAP://{defaultNc}");
+
+                return ReadExpiryFromDomainMaxPwdAgeEntry(ncEntry, passwordLastSet);
             }
 
-            entry.RefreshCache(new[] { "msDS-UserPasswordExpiryTimeComputed" });
-            var raw = entry.Properties["msDS-UserPasswordExpiryTimeComputed"]?.Value;
-            if (raw is null)
-            {
-                return null;
-            }
-
-            long fileTime = ConvertLargeIntegerToInt64(raw);
-            if (fileTime <= 0 || fileTime == long.MaxValue)
-            {
-                return null;
-            }
-
-            return DateTime.FromFileTime(fileTime);
+            return ReadExpiryFromDomainMaxPwdAgeEntry(domainEntry, passwordLastSet);
         }
         catch (Exception ex)
         {
-            AppDiagnostics.Warn(nameof(ActiveDirectoryService), "Could not read msDS-UserPasswordExpiryTimeComputed", ex);
+            AppDiagnostics.Warn(nameof(ActiveDirectoryService), "Could not read domain maxPwdAge fallback", ex);
             return null;
         }
     }
 
-    private static long ConvertLargeIntegerToInt64(object largeInt)
+    private static DateTime? ReadExpiryFromDomainMaxPwdAgeEntry(DirectoryEntry domainEntry, DateTime passwordLastSet)
     {
+        using var searcher = new DirectorySearcher(
+            domainEntry,
+            "(objectClass=*)",
+            ["maxPwdAge"],
+            SearchScope.Base);
+
+        var result = searcher.FindOne();
+        if (result is null || result.Properties["maxPwdAge"] is not { Count: > 0 } prop)
+        {
+            return null;
+        }
+
+        var ticks = ConvertLargeIntegerToInt64(prop[0]);
+        if (ticks >= 0 || ticks == long.MinValue)
+        {
+            return null;
+        }
+
+        return passwordLastSet.AddTicks(Math.Abs(ticks));
+    }
+
+    public static DateTime? ParseAdExpiryFileTime(object? rawValue)
+    {
+        if (rawValue is null)
+        {
+            return null;
+        }
+
+        var fileTime = ConvertLargeIntegerToInt64(rawValue);
+        if (fileTime <= 0 || fileTime == long.MaxValue)
+        {
+            return null;
+        }
+
+        try
+        {
+            return DateTime.FromFileTime(fileTime);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    public static long ConvertLargeIntegerToInt64(object largeInt)
+    {
+        ArgumentNullException.ThrowIfNull(largeInt);
+
         if (largeInt is long direct)
         {
             return direct;
+        }
+
+        if (largeInt is int directInt)
+        {
+            return directInt;
         }
 
         var type = largeInt.GetType();
@@ -338,7 +479,15 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
         {
             int high = Convert.ToInt32(highProp.GetValue(largeInt));
             int low = Convert.ToInt32(lowProp.GetValue(largeInt));
-            return ((long)high << 32) | (uint)low;
+            return ((long)high << 32) | unchecked((uint)low);
+        }
+
+        // COM System.__ComObject (IADsLargeInteger) does not expose interface properties to Type.GetProperty in .NET 8
+        if (type.IsCOMObject)
+        {
+            int high = Convert.ToInt32(type.InvokeMember("HighPart", BindingFlags.GetProperty, null, largeInt, null));
+            int low = Convert.ToInt32(type.InvokeMember("LowPart", BindingFlags.GetProperty, null, largeInt, null));
+            return ((long)high << 32) | unchecked((uint)low);
         }
 
         return Convert.ToInt64(largeInt);

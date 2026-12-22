@@ -18,6 +18,8 @@ public sealed class AccountHealthInfo
     public bool IsEnabled { get; set; }
     public bool IsLockedOut { get; set; }
     public int BadLogonCount { get; set; }
+    public DateTime? LastLogon { get; set; }
+    public DateTime? LastBadPasswordAttempt { get; set; }
     public DateTime? PasswordLastSet { get; set; }
     public DateTime? PasswordExpiresOn { get; set; }
     public bool PasswordNeverExpires { get; set; }
