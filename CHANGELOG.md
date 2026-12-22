@@ -4,6 +4,9 @@ All notable changes to **SvcPilot** are documented in this file.
 
 ## [Unreleased] - v1.8.0 (In Progress)
 ### Added
+- **Per-Server Connect As Credentials (`PerServerCredentialStore`, `RemoteCredentialSession`):**
+  - Assign a dedicated administrator login (`DOMAIN\user`, `user@domain`, or `.\Administrator`) to individual servers directly from the **Login** column in the **Servers** tab while remaining servers inherit the profile default.
+  - Optional per-profile Windows DPAPI encryption (`server-creds.dpapi`), automatically honored across isolated scanning, batch updates, pre-flight reachability, Start Stopped, and WMI Team Locking — plus automatic DPAPI password refresh after 1-step AD rotations.
 - **Cross-Server Execution Waves (`Wave 1 DB/Core → Wave 2 App/ERP → Wave 3 Edge`):**
   - Assign servers to Wave 1, 2, or 3 inline in the **Servers** grid, in **Add Server**, or via optional 4th CSV import column (`Wave`).
   - `BatchOrchestrator` updates Wave 1 completely (with stabilization wait after restarts) before starting Wave 2 (e.g., Dynamics AX AOS / BI apps) and Wave 3.

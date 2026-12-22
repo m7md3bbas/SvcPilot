@@ -142,6 +142,14 @@ public sealed class ProfileStore
             : Path.Combine(BaseDirectory, "Profiles", safeId, "connectas.dpapi");
     }
 
+    public string GetPerServerCredentialStorePath(string profileId)
+    {
+        var safeId = SanitizeProfileId(profileId);
+        return safeId.Equals(ConnectionProfile.DefaultProfileId, StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(BaseDirectory, "server-creds.dpapi")
+            : Path.Combine(BaseDirectory, "Profiles", safeId, "server-creds.dpapi");
+    }
+
     public void DeleteProfileData(string profileId)
     {
         var safeId = SanitizeProfileId(profileId);

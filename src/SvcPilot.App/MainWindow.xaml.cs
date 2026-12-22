@@ -113,6 +113,48 @@ public partial class MainWindow : Window
         await _viewModel.ScanSingleServerAsync(serverRow);
     }
 
+    private void OnServerAuthClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsBusy ||
+            sender is not FrameworkElement { Tag: ServerRowViewModel serverRow })
+        {
+            return;
+        }
+
+        var suggested = serverRow.HasCustomAuth
+            ? serverRow.CustomAuthUsername
+            : _viewModel.HasRemoteCredentials
+                ? _viewModel.RemoteSession.Username
+                : _viewModel.TargetAccount;
+
+        var dialog = new ConnectAsDialog(
+            suggested,
+            hasActiveCredentials: serverRow.HasCustomAuth,
+            isCurrentlyRemembered: serverRow.IsCustomAuthRemembered,
+            targetServerLabel: serverRow.EffectiveLabel)
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        if (dialog.ClearedToWindowsLogin)
+        {
+            _viewModel.ClearServerCredentials(serverRow);
+        }
+        else if (!string.IsNullOrWhiteSpace(dialog.ResultUsername) && dialog.ResultPasswordChars.Length > 0)
+        {
+            _viewModel.SetServerCredentials(
+                serverRow,
+                dialog.ResultUsername,
+                dialog.ResultPasswordChars,
+                dialog.RememberMe);
+        }
+    }
+
     private void OnRestartAsAdminClick(object sender, RoutedEventArgs e)
     {
         var exePath = Environment.ProcessPath;

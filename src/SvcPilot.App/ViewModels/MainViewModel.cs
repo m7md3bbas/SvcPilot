@@ -24,11 +24,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private readonly StartupRegistrationService _startupService;
     private readonly Func<string, ServerInventoryStore> _inventoryStoreFactory;
     private readonly Func<string, IProtectedCredentialStore> _credentialStoreFactory;
+    private readonly Func<string, IPerServerCredentialStore> _perServerCredentialStoreFactory;
     private readonly RemoteCredentialSession _remoteSession = new();
     private readonly AdHealthCacheService _adHealthCache = new();
 
     private ServerInventoryStore _inventoryStore;
     private IProtectedCredentialStore _credentialStore;
+    private IPerServerCredentialStore _perServerCredentialStore;
     private ProfileCatalog _profileCatalog;
     private ConnectionProfile _activeProfile;
 
@@ -115,6 +117,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 ? credentialStore
                 : new ProtectedCredentialStore(_profileStore.GetCredentialStorePath(profileId));
 
+        _perServerCredentialStoreFactory = profileId =>
+            new PerServerCredentialStore(_profileStore.GetPerServerCredentialStorePath(profileId));
+
         _settings = _settingsStore.Load();
         _settings.RunAtWindowsStartup = _startupService.IsEnabled();
 
@@ -124,6 +129,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         _inventoryStore = _inventoryStoreFactory(_activeProfile.Id);
         _credentialStore = _credentialStoreFactory(_activeProfile.Id);
+        _perServerCredentialStore = _perServerCredentialStoreFactory(_activeProfile.Id);
 
         if (!_settings.IsDemoMode)
         {
@@ -971,12 +977,75 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public void ClearRemoteCredentials()
     {
-        _remoteSession.Clear();
+        _remoteSession.ClearProfileDefault();
         _credentialStore.Clear();
         _isRemoteCredentialRemembered = false;
         _adHealthCache.Clear();
         NotifyRemoteCredentialProperties();
-        LogActivity("Cleared remote connection credentials (and any saved DPAPI file); reverted to Windows login.");
+        LogActivity("Cleared profile default Connect As credentials (reverted to Windows login; any per-server overrides remain active).");
+    }
+
+    public void SetServerCredentials(
+        ServerRowViewModel serverRow,
+        string username,
+        char[] passwordChars,
+        bool rememberMe,
+        bool autoScanServer = true)
+    {
+        if (serverRow is null || string.IsNullOrWhiteSpace(username) || passwordChars.Length == 0)
+        {
+            return;
+        }
+
+        var host = serverRow.Hostname.Trim();
+        var cleanUser = username.Trim();
+        _remoteSession.SetServerOverride(host, cleanUser, passwordChars);
+
+        var remembered = false;
+        if (rememberMe)
+        {
+            try
+            {
+                var (_, resolvedPwd) = _remoteSession.ResolveForServer(host);
+                _perServerCredentialStore.SaveServer(host, cleanUser, resolvedPwd.Span);
+                remembered = true;
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(nameof(MainViewModel), $"Failed saving DPAPI per-server credentials for '{host}'", ex);
+                LogActivity($"Warning: could not persist DPAPI login for {serverRow.EffectiveLabel} (session-only): {ex.Message}");
+            }
+        }
+        else
+        {
+            _perServerCredentialStore.RemoveServer(host);
+        }
+
+        serverRow.CustomAuthUsername = cleanUser;
+        serverRow.IsCustomAuthRemembered = remembered;
+        LogActivity(remembered
+            ? $"Set dedicated login '{cleanUser}' for {serverRow.EffectiveLabel} (remembered via Windows DPAPI)."
+            : $"Set dedicated login '{cleanUser}' for {serverRow.EffectiveLabel} (session-only).");
+
+        if (autoScanServer && !IsBusy)
+        {
+            RunSafeAsync(() => ScanSingleServerAsync(serverRow), "PerServerLoginScan");
+        }
+    }
+
+    public void ClearServerCredentials(ServerRowViewModel serverRow)
+    {
+        if (serverRow is null)
+        {
+            return;
+        }
+
+        var host = serverRow.Hostname.Trim();
+        _remoteSession.ClearServerOverride(host);
+        _perServerCredentialStore.RemoveServer(host);
+        serverRow.CustomAuthUsername = string.Empty;
+        serverRow.IsCustomAuthRemembered = false;
+        LogActivity($"Cleared dedicated login for {serverRow.EffectiveLabel}; reverted to Profile Default.");
     }
 
     public void Dispose()
@@ -1092,8 +1161,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             var scanner = GetScanner();
-            var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
-            var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
 
             using var throttle = new SemaphoreSlim(MaxConcurrentServerScans);
             var tasks = targetServers.Select(async srvRow =>
@@ -1104,6 +1171,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     srvRow.IsScanning = true;
                     srvRow.ScanStatus = "Scanning...";
                     srvRow.HasError = false;
+                    var (remoteUser, remotePwd) = _remoteSession.ResolveForServer(srvRow.Hostname);
                     var result = await scanner.ScanServerAsync(
                         srvRow.Model,
                         TargetAccount,
@@ -1320,7 +1388,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 var rotatedAcct = report.Outcomes.FirstOrDefault(o => !o.Skipped)?.AccountUsed;
                 if (!string.IsNullOrWhiteSpace(rotatedAcct))
                 {
-                    // Re-encrypt remembered DPAPI credential if the rotated account is our remembered login
+                    // Re-encrypt remembered DPAPI credentials if the rotated account matches profile default or per-server overrides
                     if (_isRemoteCredentialRemembered &&
                         _remoteSession.HasCredentials &&
                         AccountMatcher.Matches(_remoteSession.Username, rotatedAcct))
@@ -1332,6 +1400,27 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                         catch (Exception ex)
                         {
                             AppDiagnostics.Warn(nameof(MainViewModel), "Could not refresh saved DPAPI credential after rotation", ex);
+                        }
+                    }
+
+                    foreach (var srvRow in Servers)
+                    {
+                        if (srvRow.IsCustomAuthRemembered &&
+                            srvRow.HasCustomAuth &&
+                            AccountMatcher.Matches(srvRow.CustomAuthUsername, rotatedAcct))
+                        {
+                            try
+                            {
+                                var (ovUser, ovPwd) = _remoteSession.ResolveForServer(srvRow.Hostname);
+                                if (!string.IsNullOrWhiteSpace(ovUser) && !ovPwd.IsEmpty)
+                                {
+                                    _perServerCredentialStore.SaveServer(srvRow.Hostname, ovUser, ovPwd.Span);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                AppDiagnostics.Warn(nameof(MainViewModel), $"Could not refresh per-server DPAPI login for '{srvRow.Hostname}' after rotation", ex);
+                            }
                         }
                     }
 
@@ -1386,8 +1475,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         try
         {
             var updater = GetUpdater();
-            var remoteUser = _remoteSession.HasCredentials ? _remoteSession.Username : null;
-            var remotePwd = _remoteSession.HasCredentials ? _remoteSession.Password : ReadOnlyMemory<char>.Empty;
             var started = 0;
             var failed = 0;
 
@@ -1396,6 +1483,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 StatusMessage = $"Starting {row.DisplayName} on {row.ServerDisplayPrimary}...";
                 try
                 {
+                    var (remoteUser, remotePwd) = _remoteSession.ResolveForServer(row.ServerName);
                     var (ok, afterState, msg) = await updater.StartServiceAsync(row.Model, remoteUser, remotePwd);
                     row.State = afterState;
                     row.LastActionSuccess = ok;
@@ -1553,6 +1641,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
 
             var row = new ServerRowViewModel(srv);
+            if (_remoteSession.TryGetServerOverrideUsername(host, out var overrideUser))
+            {
+                row.CustomAuthUsername = overrideUser;
+                row.IsCustomAuthRemembered = _perServerCredentialStore.HasSavedServer(host);
+            }
+
             if (previousStates.TryGetValue(host, out var prev))
             {
                 row.ScanStatus = prev.ScanStatus;
@@ -1715,6 +1809,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         _remoteSession.Clear();
         _credentialStore.Clear();
+        _perServerCredentialStore.ClearAll();
         _profileStore.DeleteProfileData(toRemove.Id);
 
         _profileCatalog.Profiles.Remove(toRemove);
@@ -1738,6 +1833,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         _inventoryStore = _inventoryStoreFactory(targetProfile.Id);
         _credentialStore = _credentialStoreFactory(targetProfile.Id);
+        _perServerCredentialStore = _perServerCredentialStoreFactory(targetProfile.Id);
 
         _settings.TargetAccount = targetProfile.TargetAccount;
         _settings.ScanAllCustomDomainAccounts = targetProfile.ScanAllCustomDomainAccounts;
@@ -1782,6 +1878,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             _isRemoteCredentialRemembered = false;
         }
+
+        var perServerSaved = _perServerCredentialStore.LoadAll();
+        foreach (var (host, (user, pwd)) in perServerSaved)
+        {
+            _remoteSession.SetServerOverride(host, user, pwd);
+        }
+
+        if (perServerSaved.Count > 0)
+        {
+            LogActivity($"Loaded {perServerSaved.Count} remembered per-server login override(s) in profile '{_activeProfile.Name}' (Windows DPAPI).");
+        }
     }
 
     private void SaveProfileCatalog()
@@ -1807,6 +1914,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         SelectedServer.PropertyChanged -= OnServerRowPropertyChanged;
         Servers.Remove(SelectedServer);
         _serverHostIndex.Remove(name);
+        _remoteSession.ClearServerOverride(name);
+        _perServerCredentialStore.RemoveServer(name);
         SelectedServer = null;
         SaveServersIfLiveMode();
 

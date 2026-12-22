@@ -80,6 +80,12 @@ public sealed class BatchLockScope
     /// ensuring lock renewal and release continue working even if 1-step AD rotation updated the password mid-batch.
     /// </summary>
     public Func<(string? User, ReadOnlyMemory<char> Password)>? CredentialProvider { get; init; }
+
+    /// <summary>
+    /// Optional host-aware credential resolver that honors per-server Connect As overrides before
+    /// falling back to the profile default login.
+    /// </summary>
+    public Func<string, (string? User, ReadOnlyMemory<char> Password)>? HostCredentialProvider { get; init; }
 }
 
 public sealed class LockAcquireResult

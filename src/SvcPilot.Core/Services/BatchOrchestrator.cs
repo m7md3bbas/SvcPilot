@@ -164,6 +164,24 @@ public sealed class BatchOrchestrator
                         }
 
                         return (null, ReadOnlyMemory<char>.Empty);
+                    },
+                    HostCredentialProvider = host =>
+                    {
+                        if (request.RemoteSession is not null)
+                        {
+                            var resolved = request.RemoteSession.ResolveForServer(host);
+                            if (!string.IsNullOrWhiteSpace(resolved.Username) && !resolved.Password.IsEmpty)
+                            {
+                                return resolved;
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(postRotationFallbackUser))
+                        {
+                            return (postRotationFallbackUser, request.PasswordChars);
+                        }
+
+                        return (null, ReadOnlyMemory<char>.Empty);
                     }
                 };
 
@@ -241,8 +259,7 @@ public sealed class BatchOrchestrator
 
                     var unreachableMessages = await CheckServersReachableInParallelAsync(
                         rotationServers,
-                        dirAuthUser,
-                        dirAuthPwd,
+                        request.RemoteSession,
                         cancellationToken);
 
                     if (unreachableMessages.Count > 0)
@@ -281,13 +298,14 @@ public sealed class BatchOrchestrator
                         return report;
                     }
 
-                    // Refresh in-memory Connect As session password (or fallback credential for lock renewal/release)
-                    if (request.RemoteSession?.HasCredentials == true &&
-                        AccountMatcher.Matches(request.RemoteSession.Username, rotatedAccount))
+                    // Refresh in-memory Connect As session password (profile default + any matching per-server overrides)
+                    if (request.RemoteSession is not null)
                     {
-                        request.RemoteSession.UpdatePassword(request.PasswordChars);
+                        request.RemoteSession.UpdateMatchingPasswords(rotatedAccount, request.PasswordChars);
                     }
-                    else if (AccountMatcher.Matches(request.InitiatedBy, rotatedAccount))
+
+                    if (request.RemoteSession?.HasCredentials != true &&
+                        AccountMatcher.Matches(request.InitiatedBy, rotatedAccount))
                     {
                         postRotationFallbackUser = rotatedAccount;
                     }
@@ -516,8 +534,7 @@ public sealed class BatchOrchestrator
 
     private async Task<List<string>> CheckServersReachableInParallelAsync(
         IReadOnlyList<string> distinctServers,
-        string? remoteAuthAccount,
-        ReadOnlyMemory<char> remoteAuthPassword,
+        RemoteCredentialSession? remoteSession,
         CancellationToken cancellationToken)
     {
         using var throttle = new SemaphoreSlim(_maxParallelServers);
@@ -526,10 +543,14 @@ public sealed class BatchOrchestrator
             await throttle.WaitAsync(cancellationToken);
             try
             {
+                var (remoteUser, remotePwd) = remoteSession is not null
+                    ? remoteSession.ResolveForServer(srv)
+                    : (null, ReadOnlyMemory<char>.Empty);
+
                 return await _updater.CheckServerReachableAsync(
                     srv,
-                    remoteAuthAccount,
-                    remoteAuthPassword,
+                    remoteUser,
+                    remotePwd,
                     cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -648,7 +669,7 @@ public sealed class BatchOrchestrator
                 continue;
             }
 
-            var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, accountToUse);
+            var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
             var attemptsUsed = 0;
             var finalSuccess = false;
             var finalAfterState = beforeState;
@@ -901,13 +922,18 @@ public sealed class BatchOrchestrator
 
     private static (string? User, ReadOnlyMemory<char> Password) ResolveRemoteAuth(
         BatchUpdateRequest request,
+        string serverName,
         string accountToUse)
     {
-        if (request.RemoteSession?.HasCredentials == true)
+        if (request.RemoteSession is not null)
         {
-            return AccountMatcher.Matches(request.RemoteSession.Username, accountToUse)
-                ? (accountToUse, request.PasswordChars)
-                : (request.RemoteSession.Username, request.RemoteSession.Password);
+            var (resolvedUser, resolvedPwd) = request.RemoteSession.ResolveForServer(serverName);
+            if (!string.IsNullOrWhiteSpace(resolvedUser) && !resolvedPwd.IsEmpty)
+            {
+                return AccountMatcher.Matches(resolvedUser, accountToUse)
+                    ? (accountToUse, request.PasswordChars)
+                    : (resolvedUser, resolvedPwd);
+            }
         }
 
         if (AccountMatcher.Matches(request.InitiatedBy, accountToUse))
