@@ -4,6 +4,11 @@ All notable changes to **SvcPilot** are documented in this file.
 
 ## [Unreleased] - v1.8.0 (In Progress)
 ### Added
+- **Headless VM Automation Windows Service (`SvcPilot.Service`, `AutomationCycleRunner`, `MachineVaultStore`, `RotationScheduleEvaluator`, `SmtpEmailNotifier`):**
+  - Runs automatically on VM boot (`Automatic (Delayed Start)`) with zero logged-in users and self-healing **5-second SCM auto-recovery** (`scripts/Install-SvcPilotService.ps1`) if killed or crashed.
+  - **Smart Friday Schedule:** Rotates automatically inside your preferred day/hour window when `<= 7` days remain (catching mid-week expirations on the preceding Friday), plus daily urgent alerts when `<= 2` days remain and immediate alerts on AD lockout/disable.
+  - **Pre-Flight Safety & Crash-Safe Vault:** Aborts before changing AD if any server is unreachable; persists newly generated 20-char Strong passwords to an NTFS-hardened DPAPI Machine Vault (`SYSTEM` + `Administrators` only) the millisecond AD rotation succeeds, before updating services.
+  - **60-Second Post-Rotation Verification & Auto-Retry:** Re-scans updated servers after stabilization, automatically retries any stopped Automatic service once, and delivers clear HTML/Outlook status & failure reports via Exchange / Microsoft 365 SMTP (keeping desktop `SvcPilot.exe` 100% offline).
 - **Per-Server Connect As Credentials (`PerServerCredentialStore`, `RemoteCredentialSession`):**
   - Assign a dedicated administrator login (`DOMAIN\user`, `user@domain`, or `.\Administrator`) to individual servers directly from the **Login** column in the **Servers** tab while remaining servers inherit the profile default.
   - Optional per-profile Windows DPAPI encryption (`server-creds.dpapi`), automatically honored across isolated scanning, batch updates, pre-flight reachability, Start Stopped, and WMI Team Locking — plus automatic DPAPI password refresh after 1-step AD rotations.

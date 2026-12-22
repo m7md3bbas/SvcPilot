@@ -1,0 +1,174 @@
+using System.Net;
+using System.Text;
+using SvcPilot.Core.Models;
+
+namespace SvcPilot.Core.Services;
+
+public interface IAutomationNotifier
+{
+    Task<(bool Sent, string StatusMessage)> SendReportAsync(
+        AutomationConfig config,
+        AutomationRunReport report,
+        ReadOnlyMemory<char> rotatedPasswordIfAllowed,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Formats clear, human-readable Outlook/HTML and plain-text reports for IT teams.
+/// Pure string formatting in SvcPilot.Core (zero network calls) so desktop SvcPilot.exe stays 100% offline.
+/// </summary>
+public static class EmailReportFormatter
+{
+    public static string BuildSubject(AutomationRunReport report)
+    {
+        var acct = string.IsNullOrWhiteSpace(report.TargetAccount) ? "Service Account" : report.TargetAccount;
+        return report.Status switch
+        {
+            AutomationRunStatus.Succeeded =>
+                $"[SvcPilot OK] Password rotated & {report.ServicesSucceeded} service(s) verified Running — {acct}",
+            AutomationRunStatus.PartialFailure =>
+                $"[SvcPilot ACTION REQUIRED] {report.ServicesFailed} service failure(s) after rotation — {acct}",
+            AutomationRunStatus.AbortedBeforeAdChange =>
+                $"[SvcPilot ABORTED] Rotation skipped before AD change — {acct}",
+            AutomationRunStatus.EmergencyAlertSent =>
+                $"[SvcPilot URGENT] Password expires in {report.DaysUntilPasswordExpires} day(s) — {acct}",
+            AutomationRunStatus.CriticalAlertSent =>
+                $"[SvcPilot CRITICAL] Account locked out or disabled — {acct}",
+            _ =>
+                $"[SvcPilot ALERT] Automation run error — {acct}"
+        };
+    }
+
+    public static string BuildHtmlBody(
+        AutomationConfig config,
+        AutomationRunReport report,
+        ReadOnlySpan<char> rotatedPasswordIfAllowed)
+    {
+        var (bannerBg, bannerBorder, bannerFg, title) = report.Status switch
+        {
+            AutomationRunStatus.Succeeded => ("#ECFDF5", "#A7F3D0", "#065F46", "Rotation Complete — All Services Verified Running"),
+            AutomationRunStatus.PartialFailure => ("#FEF2F2", "#FECACA", "#991B1B", "Action Required — One or More Services Failed"),
+            AutomationRunStatus.AbortedBeforeAdChange => ("#FFFBEB", "#FDE68A", "#92400E", "Rotation Aborted Safely Before Changing Active Directory"),
+            AutomationRunStatus.EmergencyAlertSent => ("#FFFBEB", "#FDE68A", "#92400E", "Urgent — Service Account Password Expiring Soon"),
+            AutomationRunStatus.CriticalAlertSent => ("#FEF2F2", "#FECACA", "#991B1B", "Critical — Active Directory Account Locked Out or Disabled"),
+            _ => ("#FEF2F2", "#FECACA", "#991B1B", "SvcPilot Automation Error")
+        };
+
+        var sb = new StringBuilder(2048);
+        sb.AppendLine("<!DOCTYPE html><html><body style=\"font-family:'Segoe UI',Arial,sans-serif;color:#111827;font-size:14px;line-height:1.5;\">");
+        sb.AppendLine($"<div style=\"background:{bannerBg};border:1px solid {bannerBorder};border-radius:8px;padding:14px 18px;margin-bottom:16px;\">");
+        sb.AppendLine($"<div style=\"font-size:16px;font-weight:700;color:{bannerFg};\">{Enc(title)}</div>");
+        sb.AppendLine($"<div style=\"margin-top:4px;color:{bannerFg};\">{Enc(report.Summary)}</div>");
+        sb.AppendLine("</div>");
+
+        sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;max-width:720px;margin-bottom:16px;\">");
+        AppendKvRow(sb, "Account", report.TargetAccount);
+        AppendKvRow(sb, "Run Time", $"{report.StartedAt:yyyy-MM-dd HH:mm:ss} → {report.CompletedAt:HH:mm:ss} ({Math.Max(1, (int)(report.CompletedAt - report.StartedAt).TotalSeconds)}s)");
+        AppendKvRow(sb, "AD Password Changed", report.AdPasswordRotated ? "Yes (20-char Strong password)" : "No (AD untouched)");
+        if (report.NextPasswordExpiresOn is DateTime nextExp)
+        {
+            AppendKvRow(sb, "Next Expiry", $"{nextExp:yyyy-MM-dd} ({report.DaysUntilPasswordExpires} day(s) left)");
+        }
+
+        if (report.TotalServicesTargeted > 0)
+        {
+            AppendKvRow(sb, "Services Summary",
+                $"{report.ServicesSucceeded} succeeded, {report.ServicesFailed} failed, {report.ServicesSkippedGmsa} skipped (gMSA) across {report.TotalServersChecked} server(s) ({report.WavesExecuted} wave(s))");
+        }
+
+        if (report.PostVerificationPerformed)
+        {
+            var verifyText = report.PostVerificationPassed
+                ? (report.ServicesRecoveredOnPostCheck > 0
+                    ? $"Passed ({report.ServicesRecoveredOnPostCheck} service(s) auto-recovered on post-check retry)"
+                    : "Passed — all Automatic services verified Running")
+                : "FAILED — see failed services table below";
+            AppendKvRow(sb, "Post-Rotation Health Check", verifyText);
+        }
+
+        if (report.CircuitBreakerTripped && !string.IsNullOrWhiteSpace(report.CircuitBreakerReason))
+        {
+            AppendKvRow(sb, "Circuit Breaker", report.CircuitBreakerReason);
+        }
+
+        sb.AppendLine("</table>");
+
+        if (config.Email.IncludeNewPasswordInEmail && report.AdPasswordRotated && !rotatedPasswordIfAllowed.IsEmpty)
+        {
+            var pwdText = new string(rotatedPasswordIfAllowed);
+            sb.AppendLine("<div style=\"background:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;padding:12px 16px;margin-bottom:16px;\">");
+            sb.AppendLine("<div style=\"font-weight:700;margin-bottom:4px;\">New Service Account Password (Confidential — IT Team Only)</div>");
+            sb.AppendLine($"<div style=\"font-family:Consolas,monospace;font-size:15px;background:#FFFFFF;border:1px solid #E2E8F0;padding:8px 10px;border-radius:4px;\">{Enc(pwdText)}</div>");
+            sb.AppendLine("</div>");
+        }
+
+        if (report.Failures.Count > 0)
+        {
+            sb.AppendLine("<h3 style=\"color:#991B1B;margin:16px 0 8px 0;\">Failed / Stopped Services Requiring Attention</h3>");
+            sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;font-size:13px;\">");
+            sb.AppendLine("<tr style=\"background:#F3F4F6;text-align:left;\">");
+            sb.AppendLine("<th style=\"border:1px solid #E5E7EB;padding:8px;\">Wave</th>");
+            sb.AppendLine("<th style=\"border:1px solid #E5E7EB;padding:8px;\">Server</th>");
+            sb.AppendLine("<th style=\"border:1px solid #E5E7EB;padding:8px;\">Service</th>");
+            sb.AppendLine("<th style=\"border:1px solid #E5E7EB;padding:8px;\">State</th>");
+            sb.AppendLine("<th style=\"border:1px solid #E5E7EB;padding:8px;\">Reason &amp; Suggested Action</th>");
+            sb.AppendLine("</tr>");
+
+            foreach (var f in report.Failures)
+            {
+                var srv = string.IsNullOrWhiteSpace(f.ServerLabel) || f.ServerLabel.Equals(f.ServerName, StringComparison.OrdinalIgnoreCase)
+                    ? f.ServerName
+                    : $"{f.ServerLabel} ({f.ServerName})";
+                var svc = string.IsNullOrWhiteSpace(f.DisplayName) ? f.ServiceName : $"{f.DisplayName} ({f.ServiceName})";
+                var detail = string.IsNullOrWhiteSpace(f.SuggestedAction)
+                    ? f.ErrorMessage
+                    : $"{f.ErrorMessage} — Next step: {f.SuggestedAction}";
+
+                sb.AppendLine("<tr>");
+                sb.AppendLine($"<td style=\"border:1px solid #E5E7EB;padding:8px;\">Wave {f.Wave}</td>");
+                sb.AppendLine($"<td style=\"border:1px solid #E5E7EB;padding:8px;font-weight:600;\">{Enc(srv)}</td>");
+                sb.AppendLine($"<td style=\"border:1px solid #E5E7EB;padding:8px;\">{Enc(svc)}</td>");
+                sb.AppendLine($"<td style=\"border:1px solid #E5E7EB;padding:8px;color:#B91C1C;font-weight:600;\">{Enc(f.CurrentState)}</td>");
+                sb.AppendLine($"<td style=\"border:1px solid #E5E7EB;padding:8px;\">{Enc(detail)}</td>");
+                sb.AppendLine("</tr>");
+            }
+
+            sb.AppendLine("</table>");
+        }
+
+        if (!string.IsNullOrWhiteSpace(report.AuditCsvPath))
+        {
+            sb.AppendLine($"<p style=\"color:#6B7280;font-size:12px;margin-top:14px;\">Audit CSV on VM: <code>{Enc(report.AuditCsvPath)}</code></p>");
+        }
+
+        sb.AppendLine("<p style=\"color:#9CA3AF;font-size:11px;margin-top:16px;\">Sent automatically by SvcPilot Automation Service.</p>");
+        sb.AppendLine("</body></html>");
+        return sb.ToString();
+    }
+
+    public static string BuildSuggestedAction(string errorMessage)
+    {
+        var category = ResilienceClassifier.Classify(errorMessage);
+        return category switch
+        {
+            FailureCategory.AuthenticationOrLockout =>
+                "Verify account is unlocked in AD and check whether the service has the updated password.",
+            FailureCategory.ServerUnreachable =>
+                "Check server power, VPN/firewall (TCP 135 + WMI), and ensure Windows Management Instrumentation is running.",
+            FailureCategory.SafetyBlocked =>
+                "Check SQL Server Configuration Manager / SQL WMI provider or service StartMode (Disabled/gMSA).",
+            _ =>
+                "Inspect Windows Event Viewer (System log Events 7000/7024/7031) on the target server and start the service after verifying dependencies (e.g., SQL Server)."
+        };
+    }
+
+    private static void AppendKvRow(StringBuilder sb, string key, string value)
+    {
+        sb.AppendLine("<tr>");
+        sb.AppendLine($"<td style=\"border-bottom:1px solid #E5E7EB;padding:6px 12px 6px 0;font-weight:600;color:#374151;width:210px;\">{Enc(key)}</td>");
+        sb.AppendLine($"<td style=\"border-bottom:1px solid #E5E7EB;padding:6px 0;color:#111827;\">{Enc(value)}</td>");
+        sb.AppendLine("</tr>");
+    }
+
+    private static string Enc(string? value) => WebUtility.HtmlEncode(value ?? string.Empty);
+}
