@@ -31,8 +31,14 @@ public sealed class ServerInventoryStore
         try
         {
             var json = File.ReadAllText(FilePath);
-            return JsonSerializer.Deserialize<List<TargetServer>>(json, JsonOptions)
+            var list = JsonSerializer.Deserialize<List<TargetServer>>(json, JsonOptions)
                 ?? new List<TargetServer>();
+            foreach (var srv in list)
+            {
+                srv.ExecutionWave = TargetServer.NormalizeWave(srv.ExecutionWave);
+            }
+
+            return list;
         }
         catch (Exception ex)
         {
@@ -71,8 +77,14 @@ public sealed class ServerInventoryStore
 
         if (ext == ".json")
         {
-            return JsonSerializer.Deserialize<List<TargetServer>>(content, JsonOptions)
+            var list = JsonSerializer.Deserialize<List<TargetServer>>(content, JsonOptions)
                 ?? new List<TargetServer>();
+            foreach (var srv in list)
+            {
+                srv.ExecutionWave = TargetServer.NormalizeWave(srv.ExecutionWave);
+            }
+
+            return list;
         }
 
         var imported = new List<TargetServer>();
@@ -108,11 +120,36 @@ public sealed class ServerInventoryStore
                 EnvironmentTag = parts.Count > 2 && !string.IsNullOrWhiteSpace(parts[2])
                     ? parts[2].Trim()
                     : "Production",
+                ExecutionWave = parts.Count > 3 ? ParseWaveField(parts[3]) : TargetServer.MinWave,
                 Enabled = true
             });
         }
 
         return imported;
+    }
+
+    private static int ParseWaveField(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return TargetServer.MinWave;
+        }
+
+        var trimmed = raw.Trim();
+        if (int.TryParse(trimmed, out var num))
+        {
+            return TargetServer.NormalizeWave(num);
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsDigit(ch))
+            {
+                return TargetServer.NormalizeWave(ch - '0');
+            }
+        }
+
+        return TargetServer.MinWave;
     }
 
     private static List<string> ParseCsvLine(string line)

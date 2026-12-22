@@ -119,6 +119,7 @@ public sealed class ServerInventoryMerger
                     target.EnvironmentTag = incoming.EnvironmentTag;
                 }
 
+                target.ExecutionWave = TargetServer.NormalizeWave(incoming.ExecutionWave);
                 target.Enabled = incoming.Enabled;
                 RegisterKeys(keyToIndex, keys, existingIndex);
                 updated++;
@@ -196,6 +197,7 @@ public sealed class ServerInventoryMerger
         Hostname = s.Hostname.Trim(),
         DisplayName = s.DisplayName?.Trim() ?? string.Empty,
         EnvironmentTag = string.IsNullOrWhiteSpace(s.EnvironmentTag) ? "Production" : s.EnvironmentTag.Trim(),
+        ExecutionWave = TargetServer.NormalizeWave(s.ExecutionWave),
         Enabled = s.Enabled
     };
 

@@ -12,6 +12,7 @@ public sealed class ServiceItem
 {
     public string ServerName { get; set; } = string.Empty;
     public string ServerLabel { get; set; } = string.Empty;
+    public int ServerExecutionWave { get; set; } = TargetServer.MinWave;
     public string ServiceName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string AccountName { get; set; } = string.Empty;

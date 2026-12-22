@@ -2,6 +2,17 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [Unreleased] - v1.8.0 (In Progress)
+### Added
+- **Cross-Server Execution Waves (`Wave 1 DB/Core → Wave 2 App/ERP → Wave 3 Edge`):**
+  - Assign servers to Wave 1, 2, or 3 inline in the **Servers** grid, in **Add Server**, or via optional 4th CSV import column (`Wave`).
+  - `BatchOrchestrator` updates Wave 1 completely (with stabilization wait after restarts) before starting Wave 2 (e.g., Dynamics AX AOS / BI apps) and Wave 3.
+- **Smart Transient Retry & 3-Level Circuit Breaker (`BatchOrchestrator`, `ResilienceClassifier`):**
+  - Retries transient errors (`Error 1055` SCM busy, transient WMI faults) up to 2× with backoff while **never** retrying logon/password errors (`Error 1069` / `1326` / `Access Denied`).
+  - **Global Auth/Lockout Circuit Breaker:** Halts remaining servers after 2 auth failures to prevent AD account lockouts.
+  - **Per-Server Unreachable Circuit Breaker:** Fails fast on an offline server's remaining services without slowing down healthy servers.
+  - **Cross-Wave Dependency Circuit Breaker:** Holds Wave 2+ (e.g., AX AOS) if an upstream Wave 1 (SQL Server) service fails after retries, and surfaces `Wave`, `Attempts`, and `HALTED` status in Batch Summary & CSV audits.
+
 ## [1.7.2] - 2026-12-22
 ### Fixed
 - **Live Active Directory Password Expiration Display (`ActiveDirectoryService`):** Fixed a .NET 8 COM interop issue where reading `msDS-UserPasswordExpiryTimeComputed` via `DirectoryEntry` returned `null`, causing the AD Health badge to hide the expiry date and days remaining. Switched to `DirectorySearcher` (`SearchScope.Base`) with COM `InvokeMember` and domain `maxPwdAge` fallbacks, and added `LastLogon` / `LastBadPasswordAttempt` to the AD Health tooltip.

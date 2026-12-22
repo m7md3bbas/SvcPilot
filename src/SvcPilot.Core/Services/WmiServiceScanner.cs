@@ -97,6 +97,7 @@ public sealed class WmiServiceScanner : IServiceScanner
                     {
                         ServerName = host,
                         ServerLabel = serverLabel,
+                        ServerExecutionWave = TargetServer.NormalizeWave(server.ExecutionWave),
                         ServiceName = serviceName,
                         DisplayName = displayName,
                         AccountName = startName,

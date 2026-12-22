@@ -359,7 +359,12 @@ public sealed class BatchOrchestratorTests
             SelectedServices = services,
             PasswordChars = "StrongP@ss2026!".ToCharArray(),
             ValidateWithAdFirst = false,
-            DryRun = false
+            DryRun = false,
+            Resilience = new BatchResilienceOptions
+            {
+                BaseRetryDelayMs = 10,
+                InterWaveStabilizationDelayMs = 10
+            }
         };
 
         var report = await orchestrator.ExecuteBatchAsync(request);
@@ -393,7 +398,12 @@ public sealed class BatchOrchestratorTests
             PasswordChars = "StrongP@ss2026!".ToCharArray(),
             ValidateWithAdFirst = true,
             DryRun = false,
-            RestartAffectedServices = true
+            RestartAffectedServices = true,
+            Resilience = new BatchResilienceOptions
+            {
+                BaseRetryDelayMs = 10,
+                InterWaveStabilizationDelayMs = 10
+            }
         };
 
         var report = await orchestrator.ExecuteBatchAsync(request);

@@ -27,11 +27,17 @@ public partial class AddServerDialog : Window
             return;
         }
 
+        var wave = WaveCombo.SelectedItem is System.Windows.Controls.ComboBoxItem { Tag: string tag } &&
+                   int.TryParse(tag, out var parsedWave)
+            ? TargetServer.NormalizeWave(parsedWave)
+            : TargetServer.MinWave;
+
         CreatedServer = new TargetServer
         {
             Hostname = host,
             DisplayName = DisplayNameBox.Text.Trim(),
             EnvironmentTag = string.IsNullOrWhiteSpace(EnvCombo.Text) ? "Production" : EnvCombo.Text.Trim(),
+            ExecutionWave = wave,
             Enabled = true
         };
 

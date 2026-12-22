@@ -13,6 +13,11 @@ public sealed record TeamLockModeOption(TeamLockMode Mode, string Title, string 
     public override string ToString() => Title;
 }
 
+public sealed record WaveOption(int Wave, string ShortLabel, string Description)
+{
+    public override string ToString() => ShortLabel;
+}
+
 public sealed class ActiveLockRowViewModel
 {
     public ActiveLockRowViewModel(LockLease model)
@@ -50,6 +55,7 @@ public sealed class ActiveLockRowViewModel
 public sealed class ServerRowViewModel : ViewModelBase
 {
     private bool _enabled;
+    private int _executionWave;
     private string _scanStatus = "Not scanned";
     private bool _hasError;
     private int _matchedCount;
@@ -59,6 +65,7 @@ public sealed class ServerRowViewModel : ViewModelBase
     {
         Model = model;
         _enabled = model.Enabled;
+        _executionWave = TargetServer.NormalizeWave(model.ExecutionWave);
     }
 
     public TargetServer Model { get; }
@@ -67,6 +74,19 @@ public sealed class ServerRowViewModel : ViewModelBase
     public string DisplayName => Model.DisplayName;
     public string EnvironmentTag => Model.EnvironmentTag;
     public string EffectiveLabel => Model.EffectiveLabel;
+
+    public int ExecutionWave
+    {
+        get => _executionWave;
+        set
+        {
+            var normalized = TargetServer.NormalizeWave(value);
+            if (SetProperty(ref _executionWave, normalized))
+            {
+                Model.ExecutionWave = normalized;
+            }
+        }
+    }
 
     public bool Enabled
     {

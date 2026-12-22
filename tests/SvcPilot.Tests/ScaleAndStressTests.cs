@@ -170,7 +170,12 @@ public sealed class ScaleAndStressTests
             PasswordChars = "ScaleTestP@ss2026!".ToCharArray(),
             ValidateWithAdFirst = true,
             DryRun = false,
-            RestartAffectedServices = true
+            RestartAffectedServices = true,
+            Resilience = new BatchResilienceOptions
+            {
+                BaseRetryDelayMs = 5,
+                InterWaveStabilizationDelayMs = 5
+            }
         })
         {
             report = await orchestrator.ExecuteBatchAsync(req);

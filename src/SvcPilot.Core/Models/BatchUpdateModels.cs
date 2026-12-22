@@ -38,6 +38,7 @@ public sealed class BatchUpdateRequest : IDisposable
     public bool DryRun { get; init; }
     public bool RestartAffectedServices { get; init; }
     public bool CanaryFirstServerOnly { get; init; }
+    public BatchResilienceOptions Resilience { get; init; } = new();
     public string InitiatedBy { get; init; } =
         $"{Environment.UserDomainName}\\{Environment.UserName}";
 
@@ -75,8 +76,11 @@ public sealed class ServiceUpdateOutcome
     public string AfterState { get; set; } = "Unknown";
     public bool WasDryRun { get; set; }
     public bool RestartRequested { get; set; }
+    public int ExecutionWave { get; set; } = TargetServer.MinWave;
+    public int Attempts { get; set; } = 1;
     public bool Success { get; set; }
     public bool Skipped { get; set; }
+    public bool CircuitBreakerHalted { get; set; }
     public string Message { get; set; } = string.Empty;
 
     public bool HasStateRegression =>
@@ -100,6 +104,9 @@ public sealed class BatchUpdateReport
     public string AdPasswordChangeMessage { get; set; } = string.Empty;
     public bool LockBlocked { get; set; }
     public string LockStatusMessage { get; set; } = string.Empty;
+    public bool CircuitBreakerTripped { get; set; }
+    public string CircuitBreakerReason { get; set; } = string.Empty;
+    public int WavesExecuted { get; set; }
     public string? CanaryServerApplied { get; set; }
     public List<ServiceUpdateOutcome> Outcomes { get; set; } = new();
 
@@ -107,5 +114,7 @@ public sealed class BatchUpdateReport
     public int SucceededCount => Outcomes.Count(o => o.Success);
     public int SkippedCount => Outcomes.Count(o => o.Skipped);
     public int FailedCount => Outcomes.Count(o => !o.Success && !o.Skipped);
+    public int CircuitBreakerHaltedCount => Outcomes.Count(o => o.CircuitBreakerHalted);
+    public int TotalRetryCount => Outcomes.Sum(o => Math.Max(0, o.Attempts - 1));
     public int RegressionCount => Outcomes.Count(o => o.HasStateRegression);
 }

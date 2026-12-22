@@ -155,6 +155,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 "Uses strictly atomic lock files on a shared Windows network folder (e.g., \\\\FILESERVER\\TeamShare\\SvcPilotLocks) for both AD account and per-server locks.")
         ];
         TeamLockTtlOptions = [5, 10, 15, 20, 30];
+        ServerWaveOptions =
+        [
+            new WaveOption(1, "Wave 1 (DB)", "Runs first — SQL Server & core infrastructure"),
+            new WaveOption(2, "Wave 2 (App)", "Runs after Wave 1 is healthy — Dynamics AX, SSRS, BI apps"),
+            new WaveOption(3, "Wave 3 (Edge)", "Runs after Wave 2 is healthy — edge, tax, web & worker nodes")
+        ];
 
         FilteredServices = CollectionViewSource.GetDefaultView(Services);
         FilteredServices.Filter = FilterServiceRow;
@@ -231,6 +237,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ActiveLockRowViewModel> ActiveTeamLocks { get; }
     public IReadOnlyList<TeamLockModeOption> TeamLockModeOptions { get; }
     public IReadOnlyList<int> TeamLockTtlOptions { get; }
+    public IReadOnlyList<WaveOption> ServerWaveOptions { get; }
     public BulkObservableCollection<ServiceRowViewModel> Services { get; }
     public ICollectionView FilteredServices { get; }
     public ObservableCollection<string> ActivityLog { get; }
@@ -1290,7 +1297,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     row.LastActionSuccess = outcome.Skipped ? null : outcome.Success;
                     row.LastActionResult = outcome.WasDryRun
                         ? $"[Dry-Run] {outcome.Message}"
-                        : outcome.Skipped
+                        : outcome.Skipped || outcome.CircuitBreakerHalted
                             ? outcome.Message
                             : $"{outcome.BeforeState} → {outcome.AfterState}: {outcome.Message}";
                 }
@@ -1337,11 +1344,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             RecomputeSummaryCounters();
             FilteredServices.Refresh();
             var skippedPart = report.SkippedCount > 0 ? $", {report.SkippedCount} skipped (gMSA)" : string.Empty;
+            var retryPart = report.TotalRetryCount > 0 ? $", {report.TotalRetryCount} retry(s)" : string.Empty;
+            var breakerPart = report.CircuitBreakerTripped ? " — Circuit Breaker tripped!" : string.Empty;
             StatusMessage = report.LockBlocked
                 ? report.LockStatusMessage
                 : report.WasDryRun
                     ? $"Dry-Run complete: {report.SucceededCount}/{report.TotalTargeted} eligible service(s) previewed{skippedPart}."
-                    : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded{skippedPart}, {report.FailedCount} failed, {report.RegressionCount} state regression(s).";
+                    : $"Batch finished: {report.SucceededCount}/{report.TotalTargeted} succeeded{skippedPart}, {report.FailedCount} failed{retryPart}, {report.RegressionCount} regression(s){breakerPart}.";
 
             return report;
         }
@@ -1960,6 +1969,21 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private void OnServerRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ServerRowViewModel.ExecutionWave) && sender is ServerRowViewModel waveRow)
+        {
+            SaveServersIfLiveMode();
+            foreach (var svcRow in Services)
+            {
+                if (svcRow.ServerName.Equals(waveRow.Hostname, StringComparison.OrdinalIgnoreCase))
+                {
+                    svcRow.Model.ServerExecutionWave = waveRow.ExecutionWave;
+                }
+            }
+
+            LogActivity($"Updated {waveRow.EffectiveLabel} to {TargetServer.GetWaveLabel(waveRow.ExecutionWave)}.");
+            return;
+        }
+
         if (e.PropertyName == nameof(ServerRowViewModel.Enabled) && sender is ServerRowViewModel row)
         {
             SaveServersIfLiveMode();
