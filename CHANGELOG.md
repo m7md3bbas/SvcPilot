@@ -2,6 +2,28 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.8.2] - 2026-12-23
+### Added
+- **Write-Ahead Vault Durability & Crash Recovery (`AtomicFileWriter`, `MachineVaultStore`, `BatchOrchestrator`):**
+  - `AtomicFileWriter` now forces an OS disk flush (`FileStream.Flush(flushToDisk: true)`) before atomic swap/rename, with atomic `.bak` backup retention (`File.Replace`) for critical files.
+  - `MachineVaultStore` keeps an ACL-hardened `vault.dpapi.bak`, auto-recovers if the primary file is truncated, and **fails closed** on unrecoverable corruption instead of silently wiping other stored secrets.
+  - New passwords are now staged in `ad_account_pending` **before** calling Active Directory (`OnBeforeAdPasswordChange`); if disk/vault write fails, rotation aborts before touching AD.
+- **Persistent Job State & Automatic Partial-Failure Reconciliation (`RotationJobStore`, `AutomationCycleRunner`, `EmailReportFormatter`):**
+  - Persists crash-safe per-service checkpoints in `active-job.json` (zero passwords stored) and append-only execution history in `job-history.jsonl`.
+  - If AD rotation succeeds but some servers fail or the VM restarts mid-run, the worker automatically resumes **only** failed/pending services using the **exact same vaulted password** (never generating a second password or re-rotating AD), sends `[SvcPilot RECONCILED]` when complete, or escalates after `MaxReconciliationAttempts`.
+- **Read-Only Readiness & Lockout-Risk Preflight (`--preflight-check`, `PreflightCheckRunner`, `WmiNonServiceConsumerScanner`):**
+  - Verifies AD health, vaulted credentials, server WMI reachability, SQL WMI safety, SMTP settings, and scans target servers for **Scheduled Tasks** and **IIS Application Pools** running under the rotating account to warn against post-rotation AD lockouts.
+- **Windows Event Log Auditing, Worker Health Heartbeat & Audit Retention (`WindowsEventAudit`, `RotationBackgroundService`, `AuditLogger`):**
+  - Logs structured events (rotations, reconciliations, circuit breakers, failures, `--reveal-ad-password` Event ID `4001`, password-emailed audit Event ID `4002`) to the Windows Application Event Log.
+  - Publishes `health.json` heartbeat + `SvcPilot.Service.exe --health` CLI exit-code check, and prunes expired `svcpilot_*.csv` logs via `AuditRetentionDays` (default 90 days).
+- **Multi-Instance Isolated Service Deployment (`scripts/Install-SvcPilotService.ps1`, `Uninstall-SvcPilotService.ps1`):**
+  - Supports `-InstanceName` and `-DataDirectory` (wiring explicit `--config` & `--service-name` into the Windows Service `binPath` plus automatic pre-upgrade config/vault snapshots) so multiple AD domains can run completely isolated services.
+- **Controlled Lab Validation Plan (`docs/PRODUCTION-LAB-TEST-PLAN.md`) & Real Local Windows WMI Integration Tests (`WindowsRealIntegrationTests`).**
+
+### Improved
+- **Time-Zone-Aware Scheduling & Missed-Window Alerts (`RotationScheduleEvaluator`):** Added `TimeZoneId` support, fixed cross-midnight maintenance windows (e.g., `Friday 22:00 → Saturday 02:00`), and added `NotifyOnMissedWindow` alerting.
+- **Active Directory DC Failover Retry & Exponential Backoff (`ActiveDirectoryService`, `BatchOrchestrator`, `SmtpEmailNotifier`):** Added optional `PreferredDomainController` + transient DC retry on `PrincipalServerDownException` / `ERROR_DS_SERVER_DOWN`, and upgraded retry delays to capped exponential backoff with jitter.
+
 ## [1.8.1] - 2026-12-23
 ### Fixed
 - **Shared-Account Dependent Service Coordination (`BatchOrchestrator`, `WmiServiceUpdater`, `ServiceRestartContext`):** Fixed a critical production edge case where restarting a parent service (e.g., `MSSQLSERVER`) prematurely tried to restart a sibling dependent service (`SQLSERVERAGENT`) sharing the same rotating AD account before the dependent received the new password. Services within each server now execute in topological parent-before-dependent order, deferring restart of batch-queued dependents until their own credentials are updated and then starting them cleanly with the new password.

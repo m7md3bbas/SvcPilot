@@ -1,11 +1,14 @@
 <#
 .SYNOPSIS
-    Stops and removes the SvcPilot Automation Windows Service (preserves C:\ProgramData\SvcPilot data by default).
+    Stops and removes the SvcPilot Automation Windows Service (preserves data directory by default).
+.PARAMETER InstanceName
+    Optional instance suffix matching Install-SvcPilotService.ps1 -InstanceName (e.g., "AD2").
 #>
 [CmdletBinding()]
 param(
+    [string]$InstanceName = "",
     [switch]$PurgeData,
-    [string]$DataDirectory = "C:\ProgramData\SvcPilot"
+    [string]$DataDirectory = ""
 )
 
 Set-StrictMode -Version Latest
@@ -16,16 +19,21 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw "Please run this script in an elevated Administrator PowerShell window."
 }
 
-$serviceName = "SvcPilotService"
+$cleanInstance = $InstanceName.Trim()
+$serviceName = if ($cleanInstance) { "SvcPilotService-$cleanInstance" } else { "SvcPilotService" }
+if ([string]::IsNullOrWhiteSpace($DataDirectory)) {
+    $DataDirectory = if ($cleanInstance) { "C:\ProgramData\SvcPilot-$cleanInstance" } else { "C:\ProgramData\SvcPilot" }
+}
+
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne 'Stopped') {
         Write-Host "Stopping $serviceName..." -ForegroundColor Yellow
         Stop-Service -Name $serviceName -Force
-        $existing.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+        $existing.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
     }
 
-    sc.exe delete $serviceName | Out-Host
+    sc.exe delete $serviceName | Out-Null
     Write-Host "Service '$serviceName' removed." -ForegroundColor Green
 }
 else {

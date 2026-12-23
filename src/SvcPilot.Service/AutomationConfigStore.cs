@@ -27,7 +27,7 @@ public sealed class AutomationConfigStore
     {
         if (!File.Exists(FilePath))
         {
-            var fresh = new AutomationConfig();
+            var fresh = CreateDefaultForConfigPath(FilePath);
             Save(fresh);
             return fresh;
         }
@@ -35,13 +35,38 @@ public sealed class AutomationConfigStore
         try
         {
             var json = File.ReadAllText(FilePath);
-            return JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions) ?? new AutomationConfig();
+            return JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions) ?? CreateDefaultForConfigPath(FilePath);
         }
         catch (Exception ex)
         {
             AppDiagnostics.Error(nameof(AutomationConfigStore), $"Could not parse '{FilePath}'; using safe disabled defaults", ex);
+            return CreateDefaultForConfigPath(FilePath);
+        }
+    }
+
+    /// <summary>
+    /// Creates a starter configuration whose inventory, vault, audit, state, job, and health paths
+    /// all live inside the same directory as <paramref name="configFilePath"/>, enabling isolated
+    /// multi-AD / multi-instance deployments via <c>--config</c>.
+    /// </summary>
+    public static AutomationConfig CreateDefaultForConfigPath(string configFilePath)
+    {
+        var baseDir = Path.GetDirectoryName(configFilePath);
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
             return new AutomationConfig();
         }
+
+        return new AutomationConfig
+        {
+            ServerInventoryPath = Path.Combine(baseDir, "servers.json"),
+            VaultFilePath = Path.Combine(baseDir, "vault.dpapi"),
+            AuditLogDirectory = Path.Combine(baseDir, "AuditLogs"),
+            StateFilePath = Path.Combine(baseDir, "last-run.json"),
+            ActiveJobFilePath = Path.Combine(baseDir, "active-job.json"),
+            JobHistoryFilePath = Path.Combine(baseDir, "job-history.jsonl"),
+            HealthFilePath = Path.Combine(baseDir, "health.json")
+        };
     }
 
     public void Save(AutomationConfig config)

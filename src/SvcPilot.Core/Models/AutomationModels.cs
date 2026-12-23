@@ -5,7 +5,24 @@ public enum ScheduleAction
     None = 0,
     RunScheduledRotation = 1,
     SendEmergencyExpiryAlert = 2,
-    SendAccountCriticalAlert = 3
+    SendAccountCriticalAlert = 3,
+    SendMissedWindowAlert = 4
+}
+
+public enum RotationJobPhase
+{
+    PendingAdChange = 0,
+    PropagatingServices = 1,
+    Completed = 2,
+    EscalatedIncomplete = 3
+}
+
+public enum ServiceJobEntryStatus
+{
+    Pending = 0,
+    Succeeded = 1,
+    SkippedGmsa = 2,
+    Failed = 3
 }
 
 public sealed record ScheduleDecision(ScheduleAction Action, string Reason);
@@ -53,18 +70,26 @@ public sealed class AutomationConfig
     public string VaultFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "vault.dpapi");
     public string AuditLogDirectory { get; set; } = Path.Combine(DefaultBaseDirectory, "AuditLogs");
     public string StateFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "last-run.json");
+    public string ActiveJobFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "active-job.json");
+    public string JobHistoryFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "job-history.jsonl");
+    public string HealthFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "health.json");
 
     // Schedule: prefers Friday maintenance window when <= 7 days remain (so a mid-week expiry never slips past Friday)
+    public string TimeZoneId { get; set; } = string.Empty;
+    public string PreferredDomainController { get; set; } = string.Empty;
     public DayOfWeek PreferredRotationDay { get; set; } = DayOfWeek.Friday;
     public int RotationWindowStartHour { get; set; } = 2;
     public int RotationWindowEndHour { get; set; } = 5;
     public int RotateOnPreferredDayWhenDaysLeftAtMost { get; set; } = 7;
     public int EmergencyAlertDaysLeftThreshold { get; set; } = 2;
+    public bool NotifyOnMissedWindow { get; set; } = true;
     public int CheckIntervalMinutes { get; set; } = 30;
     public int MinimumHoursBetweenRotations { get; set; } = 24;
 
-    // Execution, Post-Rotation Health Verification & Team Locking
+    // Execution, Post-Rotation Health Verification, Reconciliation & Retention
     public int MaxParallelServers { get; set; } = 4;
+    public int MaxReconciliationAttempts { get; set; } = 6;
+    public int AuditRetentionDays { get; set; } = 90;
     public bool RestartAffectedServices { get; set; } = true;
     public int PostRotationVerificationDelaySeconds { get; set; } = 60;
     public bool RetryStoppedAutoServicesAfterVerification { get; set; } = true;
@@ -99,13 +124,101 @@ public sealed class ServiceFailureDetail
     public string SuggestedAction { get; set; } = string.Empty;
 }
 
+public sealed class ServiceJobEntry
+{
+    public string ServerName { get; set; } = string.Empty;
+    public string ServerLabel { get; set; } = string.Empty;
+    public int ExecutionWave { get; set; } = TargetServer.MinWave;
+    public string ServiceName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public ServiceKind ServiceKind { get; set; }
+    public string? SqlWmiNamespace { get; set; }
+    public string? SqlServiceTypeName { get; set; }
+    public string AccountName { get; set; } = string.Empty;
+    public string OriginalState { get; set; } = "Unknown";
+    public string StartMode { get; set; } = "Unknown";
+    public List<string> DependentServices { get; set; } = new();
+    public ServiceJobEntryStatus Status { get; set; } = ServiceJobEntryStatus.Pending;
+    public int Attempts { get; set; }
+    public string LastState { get; set; } = "Unknown";
+    public string LastMessage { get; set; } = string.Empty;
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+
+    public string UniqueKey => ServiceItem.BuildUniqueKey(ServerName, ServiceName);
+
+    public ServiceItem ToServiceItem() => new()
+    {
+        ServerName = ServerName,
+        ServerLabel = ServerLabel,
+        ServerExecutionWave = TargetServer.NormalizeWave(ExecutionWave),
+        ServiceName = ServiceName,
+        DisplayName = DisplayName,
+        AccountName = AccountName,
+        State = string.IsNullOrWhiteSpace(LastState) || LastState == "Unknown" ? OriginalState : LastState,
+        StartMode = StartMode,
+        Kind = ServiceKind,
+        SqlWmiNamespace = SqlWmiNamespace,
+        SqlServiceTypeName = SqlServiceTypeName,
+        DependentServices = [.. DependentServices],
+        IsGmsaAccount = Services.AccountMatcher.IsGmsaAccount(AccountName)
+    };
+}
+
+/// <summary>
+/// Durable checkpoint of an in-flight or partially failed rotation job (NEVER stores passwords).
+/// Enables crash recovery and automatic reconciliation of only failed/pending servers using
+/// the exact same password already stored in the encrypted machine vault.
+/// </summary>
+public sealed class RotationJobRecord
+{
+    public string JobId { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    public string TargetAccount { get; set; } = string.Empty;
+    public RotationJobPhase Phase { get; set; } = RotationJobPhase.PendingAdChange;
+    public bool AdPasswordChanged { get; set; }
+    public DateTime StartedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? CompletedUtc { get; set; }
+    public int ReconciliationAttempts { get; set; }
+    public string? AuditCsvPath { get; set; }
+    public List<ServiceJobEntry> Services { get; set; } = new();
+
+    public int PendingOrFailedCount =>
+        Services.Count(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed);
+
+    public int SucceededCount =>
+        Services.Count(s => s.Status == ServiceJobEntryStatus.Succeeded);
+}
+
+public sealed class WorkerHealthSnapshot
+{
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime StartedUtc { get; set; } = DateTime.UtcNow;
+    public string ServiceVersion { get; set; } = string.Empty;
+    public string MachineName { get; set; } = Environment.MachineName;
+    public bool AutomationEnabled { get; set; }
+    public string TargetAccount { get; set; } = string.Empty;
+    public string LastStatus { get; set; } = "Starting";
+    public string LastSummary { get; set; } = string.Empty;
+    public DateTime? LastCycleCompletedUtc { get; set; }
+    public DateTime? NextCheckUtc { get; set; }
+    public bool HasIncompleteJob { get; set; }
+    public string? ActiveJobId { get; set; }
+    public int ActiveJobRemainingServices { get; set; }
+    public bool VaultReadable { get; set; }
+    public int ConsecutiveErrors { get; set; }
+}
+
 public sealed class AutomationRunReport
 {
+    public string JobId { get; set; } = string.Empty;
     public DateTime StartedAt { get; set; } = DateTime.Now;
     public DateTime CompletedAt { get; set; } = DateTime.Now;
     public AutomationRunStatus Status { get; set; } = AutomationRunStatus.Skipped;
     public string TargetAccount { get; set; } = string.Empty;
     public bool AdPasswordRotated { get; set; }
+    public bool WasReconciliationResume { get; set; }
+    public int ReconciliationAttempt { get; set; }
+    public int RemainingIncompleteCount { get; set; }
     public bool VaultUpdatedAfterRotation { get; set; }
     public DateTime? NextPasswordExpiresOn { get; set; }
     public int? DaysUntilPasswordExpires { get; set; }

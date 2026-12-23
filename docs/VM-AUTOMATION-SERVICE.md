@@ -39,11 +39,19 @@
    ```
    *(If you use a separate admin account for WMI connections, also run `--set-connectas-password`.)*
 
-6. Verify Outlook/SMTP email delivery and test safely in Demo Mode:
+6. Run read-only preflight check (verifies AD, WMI, SQL WMI, Scheduled Tasks & IIS App Pools), verify Outlook/SMTP email delivery, and test safely in Demo Mode:
    ```powershell
+   .\SvcPilot.Service.exe --preflight-check
    .\SvcPilot.Service.exe --test-email
    .\SvcPilot.Service.exe --force-rotate --demo
+   .\SvcPilot.Service.exe --health
    ```
+
+> **Multiple Active Directories:** Run completely isolated Windows Services per AD using `-InstanceName`:
+> ```powershell
+> .\Install-SvcPilotService.ps1 -InstanceName "AD2" -DataDirectory "C:\ProgramData\SvcPilot-AD2"
+> ```
+> Before enabling unattended production rotation, complete every scenario in [Controlled Lab Validation Plan](PRODUCTION-LAB-TEST-PLAN.md).
 
 ---
 

@@ -4,17 +4,24 @@ using SvcPilot.Core.Models;
 namespace SvcPilot.Core.Services;
 
 /// <summary>
-/// Executes a single unattended automation check/rotation cycle:
-/// 1. Checks AD health & evaluates Friday schedule / emergency expiry rules
-/// 2. Scans all enabled servers in parallel (aborts before touching AD if any server is unreachable)
-/// 3. Rotates AD password to a fresh 20-char Strong password with crash-safe vault persistence
-/// 4. Propagates to all services using Waves + Transient Retry + 3-Level Circuit Breaker + Team Locking
-/// 5. Waits PostRotationVerificationDelaySeconds, re-scans all updated servers, auto-retries any stopped Automatic service once
-/// 6. Exports audit CSV, sends clear HTML/Outlook notification, and persists AutomationRunState atomically.
+/// Executes a single unattended automation check, crash recovery, partial-failure reconciliation,
+/// or fresh scheduled rotation cycle:
+/// 0. Checks for an incomplete active job (<c>active-job.json</c>) from a prior partial failure or crash:
+///    - If crashed mid-AD-change (<c>PendingAdChange</c>), reconciles <c>ad_account_pending</c> vs AD.
+///    - If propagating (<c>PropagatingServices</c>), resumes ONLY failed/pending services using the exact
+///      same vaulted password — NEVER generating a second password or re-rotating AD.
+/// 1. Checks AD health & evaluates time-zone-aware schedule / emergency expiry / missed-window rules.
+/// 2. Scans all enabled servers in parallel (aborts before touching AD if any server is unreachable).
+/// 3. Stages a fresh 20-char Strong password in <c>ad_account_pending</c> BEFORE touching AD (write-ahead),
+///    rotates AD, promotes secret to <c>ad_account</c>, checkpoints each server incrementally,
+///    and verifies services after stabilization.
+/// 4. Exports audit CSV, appends structured <c>job-history.jsonl</c>, sends Outlook/SMTP report,
+///    and persists <c>last-run.json</c> atomically.
 /// </summary>
 public sealed class AutomationCycleRunner
 {
     private const int MaxParallelScans = 6;
+    private const int IncompleteEscalationCooldownHours = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -58,6 +65,9 @@ public sealed class AutomationCycleRunner
         var state = LoadState(config.StateFilePath);
         state.LastCheckUtc = nowLocal.ToUniversalTime();
 
+        var activeJobPath = ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
+        var historyPath = ResolveCompanionPath(config.JobHistoryFilePath, "job-history.jsonl", config.StateFilePath);
+
         var report = new AutomationRunReport
         {
             StartedAt = nowLocal,
@@ -71,6 +81,28 @@ public sealed class AutomationCycleRunner
             report.CompletedAt = _nowLocalProvider();
             SaveState(config.StateFilePath, state, report);
             return report;
+        }
+
+        // Phase 0: Check for an incomplete rotation job (crash recovery or partial-failure reconciliation)
+        var existingJob = RotationJobStore.LoadActiveJob(activeJobPath);
+        if (existingJob is not null &&
+            AccountMatcher.Matches(existingJob.TargetAccount, report.TargetAccount) &&
+            existingJob.Phase != RotationJobPhase.Completed)
+        {
+            var recovered = await TryRecoverOrReconcileExistingJobAsync(
+                config,
+                existingJob,
+                activeJobPath,
+                historyPath,
+                state,
+                forceRotateNow,
+                progress,
+                cancellationToken);
+
+            if (recovered is not null)
+            {
+                return recovered;
+            }
         }
 
         using var remoteSession = BuildRemoteSession(config, out var currentAdPasswordChars);
@@ -104,7 +136,9 @@ public sealed class AutomationCycleRunner
                 return report;
             }
 
-            if (decision.Action is ScheduleAction.SendEmergencyExpiryAlert or ScheduleAction.SendAccountCriticalAlert)
+            if (decision.Action is ScheduleAction.SendEmergencyExpiryAlert
+                or ScheduleAction.SendAccountCriticalAlert
+                or ScheduleAction.SendMissedWindowAlert)
             {
                 report.Status = decision.Action == ScheduleAction.SendAccountCriticalAlert
                     ? AutomationRunStatus.CriticalAlertSent
@@ -140,6 +174,7 @@ public sealed class AutomationCycleRunner
                 report.Summary = $"Aborted before AD change: no enabled servers found in '{config.ServerInventoryPath}'.";
                 report.CompletedAt = _nowLocalProvider();
                 await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
@@ -201,26 +236,22 @@ public sealed class AutomationCycleRunner
                 return report;
             }
 
-            // 3. Generate fresh 20-char Strong password and execute 1-step AD rotation + Waves + Retry + Circuit Breaker
+            // 3. Create durable job record & generate fresh 20-char Strong password with write-ahead vault staging
+            var jobRecord = RotationJobStore.CreateFromMatchedServices(report.TargetAccount, matchedServices);
+            report.JobId = jobRecord.JobId;
+            var jobSync = new object();
+
             var newPasswordChars = StrongPasswordGenerator.GenerateChars(StrongPasswordGenerator.DefaultLength);
-            var notifyPasswordCopy = newPasswordChars.ToArray(); // kept only until optional email send, then zeroed in finally!
+            var notifyPasswordCopy = newPasswordChars.ToArray(); // zeroed in finally!
             try
             {
-                var lockManager = _lockManagerOverride ?? BatchLockManagerFactory.Create(
-                    new AppSettings
-                    {
-                        TeamLockMode = config.TeamLockMode,
-                        TeamLockCoordinatorServer = config.TeamLockCoordinatorServer,
-                        TeamLockSharedFolder = config.TeamLockSharedFolder,
-                        TeamLockTtlMinutes = config.TeamLockTtlMinutes
-                    },
-                    config.IsDemoMode);
-
+                var lockManager = CreateLockManager(config);
                 var orchestrator = new BatchOrchestrator(
                     _adService,
                     _updater,
                     maxParallelServers: config.MaxParallelServers,
                     lockManager: lockManager);
+
                 BatchUpdateReport batchReport;
 
                 using (var req = new BatchUpdateRequest
@@ -236,11 +267,25 @@ public sealed class AutomationCycleRunner
                     CanaryFirstServerOnly = false,
                     Resilience = config.Resilience ?? new BatchResilienceOptions(),
                     InitiatedBy = $"SvcPilot.Service ({Environment.MachineName})",
+                    OnBeforeAdPasswordChange = freshPwd =>
+                    {
+                        // Write-ahead durability: persist pending secret + active job BEFORE calling Active Directory!
+                        // If either write fails, throw -> BatchOrchestrator aborts before touching AD.
+                        _vault.SetSecret(MachineVaultStore.SlotAdAccountPending, report.TargetAccount, freshPwd.Span);
+                        lock (jobSync)
+                        {
+                            jobRecord.Phase = RotationJobPhase.PendingAdChange;
+                            jobRecord.AdPasswordChanged = false;
+                            RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
+                        }
+                    },
                     OnAdPasswordChanged = freshPwd =>
                     {
-                        // Crash-safety: save newly rotated AD password to encrypted vault IMMEDIATELY before updating services!
+                        // Promote staged secret -> active secret and flip job checkpoint to PropagatingServices immediately!
                         _vault.SetSecret(MachineVaultStore.SlotAdAccount, report.TargetAccount, freshPwd.Span);
+                        _vault.RemoveSecret(MachineVaultStore.SlotAdAccountPending);
                         report.VaultUpdatedAfterRotation = true;
+
                         if (_vault.TryGetSecret(MachineVaultStore.SlotConnectAs, out var caUser, out var caPwd))
                         {
                             Array.Clear(caPwd);
@@ -248,6 +293,24 @@ public sealed class AutomationCycleRunner
                             {
                                 _vault.SetSecret(MachineVaultStore.SlotConnectAs, caUser, freshPwd.Span);
                             }
+                        }
+
+                        lock (jobSync)
+                        {
+                            jobRecord.Phase = RotationJobPhase.PropagatingServices;
+                            jobRecord.AdPasswordChanged = true;
+                            RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
+                        }
+
+                        state.LastSuccessfulRotationUtc = _nowLocalProvider().ToUniversalTime();
+                        SaveState(config.StateFilePath, state, report);
+                    },
+                    OnServerCompleted = (_, serverOutcomes) =>
+                    {
+                        lock (jobSync)
+                        {
+                            RotationJobStore.ApplyOutcomes(jobRecord, serverOutcomes);
+                            RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
                         }
                     }
                 })
@@ -268,6 +331,7 @@ public sealed class AutomationCycleRunner
                 try
                 {
                     report.AuditCsvPath = AuditLogger.ExportBatchReportCsv(batchReport, config.AuditLogDirectory);
+                    jobRecord.AuditCsvPath = report.AuditCsvPath;
                 }
                 catch (Exception ex)
                 {
@@ -276,6 +340,10 @@ public sealed class AutomationCycleRunner
 
                 if (batchReport.LockBlocked || !report.AdPasswordRotated)
                 {
+                    // AD was never changed — clean up write-ahead pending slot & job file cleanly
+                    TryRemoveSecretSafe(MachineVaultStore.SlotAdAccountPending);
+                    RotationJobStore.ClearActiveJob(activeJobPath);
+
                     report.Status = AutomationRunStatus.AbortedBeforeAdChange;
                     report.Summary = batchReport.LockBlocked
                         ? $"Rotation blocked by active team lock (AD untouched): {batchReport.LockStatusMessage}"
@@ -287,24 +355,14 @@ public sealed class AutomationCycleRunner
                     return report;
                 }
 
-                // Collect any batch-phase failures
-                var serverByHost = servers.ToDictionary(s => s.Hostname, StringComparer.OrdinalIgnoreCase);
-                foreach (var outcome in batchReport.Outcomes.Where(o => !o.Success && !o.Skipped))
+                // Ensure all outcomes (including circuit-breaker-halted waves) are synced into jobRecord
+                lock (jobSync)
                 {
-                    serverByHost.TryGetValue(outcome.ServerName, out var srvMeta);
-                    report.Failures.Add(new ServiceFailureDetail
-                    {
-                        ServerName = outcome.ServerName,
-                        ServerLabel = srvMeta?.DisplayName ?? outcome.ServerName,
-                        Wave = outcome.ExecutionWave,
-                        ServiceName = outcome.ServiceName,
-                        DisplayName = outcome.DisplayName,
-                        CurrentState = outcome.AfterState,
-                        Attempts = outcome.Attempts,
-                        ErrorMessage = outcome.Message,
-                        SuggestedAction = EmailReportFormatter.BuildSuggestedAction(outcome.Message)
-                    });
+                    RotationJobStore.ApplyOutcomes(jobRecord, batchReport.Outcomes);
+                    RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
                 }
+
+                CollectBatchFailures(report, batchReport, servers);
 
                 // 4. Refresh updated AD expiry date
                 var refreshedDirUser = remoteSession.HasCredentials ? remoteSession.Username : report.TargetAccount;
@@ -320,120 +378,30 @@ public sealed class AutomationCycleRunner
                     report.DaysUntilPasswordExpires = updatedAd.DaysUntilPasswordExpires;
                 }
 
-                // Track which services were successfully updated AND expected to remain Running.
-                // Never auto-start a service whose Stage 4 credential update failed/halted (it may still hold the OLD password!)
-                // and never unexpectedly boot a service that was already Stopped before rotation began.
-                var expectedRunningKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var outcome in batchReport.Outcomes)
-                {
-                    if (outcome.Success && !outcome.Skipped &&
-                        (outcome.BeforeState.Equals("Running", StringComparison.OrdinalIgnoreCase) ||
-                         outcome.AfterState.Equals("Running", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        expectedRunningKeys.Add(ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName));
-                    }
-                }
-
-                // 5. Post-Rotation Stability Verification (wait 60s -> re-scan -> auto-retry stopped Automatic services once)
-                var verifyDelaySec = Math.Clamp(config.PostRotationVerificationDelaySeconds, 0, 300);
-                if (verifyDelaySec > 0)
-                {
-                    progress?.Report($"Waiting {verifyDelaySec}s for post-rotation service stability verification...");
-                    await Task.Delay(TimeSpan.FromSeconds(verifyDelaySec), cancellationToken);
-                }
-
-                report.PostVerificationPerformed = true;
-                var touchedHostSet = matchedServices
-                    .Select(s => s.ServerName)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var touchedServers = servers.Where(s => touchedHostSet.Contains(s.Hostname)).ToList();
-
-                progress?.Report($"Running post-rotation health verification across {touchedServers.Count} server(s)...");
-                var postScans = await ScanServersInParallelAsync(
+                // 5. Post-Rotation Stability Verification
+                var touchedServers = ResolveTouchedServers(servers, matchedServices);
+                await RunPostRotationVerificationAsync(
+                    config,
+                    report,
+                    jobRecord,
+                    batchReport,
                     touchedServers,
-                    report.TargetAccount,
                     remoteSession,
+                    notifyPasswordCopy,
                     scanParallelism,
+                    progress,
                     cancellationToken);
 
-                var postFailures = 0;
-                foreach (var scan in postScans)
-                {
-                    if (!scan.Reachable)
-                    {
-                        var scanErr = scan.ErrorMessage ?? "Server unreachable during post-rotation check.";
-                        postFailures++;
-                        AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
-                        {
-                            ServerName = scan.Server.Hostname,
-                            ServerLabel = scan.Server.DisplayName,
-                            Wave = TargetServer.NormalizeWave(scan.Server.ExecutionWave),
-                            ServiceName = "(Post-Check Scan)",
-                            DisplayName = "Post-Rotation Verification Scan",
-                            CurrentState = "Unreachable",
-                            Attempts = 1,
-                            ErrorMessage = $"Server became unreachable during post-rotation check: {scanErr}",
-                            SuggestedAction = EmailReportFormatter.BuildSuggestedAction(scanErr)
-                        });
-                        continue;
-                    }
-
-                    foreach (var svc in scan.Services.Where(s => s.IsStoppedAutoAlert && expectedRunningKeys.Contains(s.UniqueKey)))
-                    {
-                        var recovered = false;
-                        var retryMessage = "Automatic service was found Stopped during post-rotation stability check.";
-
-                        if (config.RetryStoppedAutoServicesAfterVerification)
-                        {
-                            progress?.Report($"[Post-Check Retry] Starting stopped Automatic service {svc.ServerName}/{svc.ServiceName}...");
-                            var (authUser, authPwd) = remoteSession.ResolveForServer(svc.ServerName);
-                            if (string.IsNullOrWhiteSpace(authUser))
-                            {
-                                authUser = report.TargetAccount;
-                                authPwd = notifyPasswordCopy.AsMemory();
-                            }
-
-                            var (ok, afterState, startMsg) = await _updater.StartServiceAsync(
-                                svc,
-                                authUser,
-                                authPwd,
-                                cancellationToken);
-
-                            if (ok && afterState.Equals("Running", StringComparison.OrdinalIgnoreCase))
-                            {
-                                recovered = true;
-                                report.ServicesRecoveredOnPostCheck++;
-                            }
-                            else
-                            {
-                                retryMessage = $"Automatic service stopped after rotation and retry start failed: {startMsg}";
-                            }
-                        }
-
-                        if (!recovered)
-                        {
-                            postFailures++;
-                            AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
-                            {
-                                ServerName = svc.ServerName,
-                                ServerLabel = svc.ServerLabel,
-                                Wave = svc.ServerExecutionWave,
-                                ServiceName = svc.ServiceName,
-                                DisplayName = svc.DisplayName,
-                                CurrentState = "Stopped",
-                                Attempts = config.RetryStoppedAutoServicesAfterVerification ? 2 : 1,
-                                ErrorMessage = retryMessage,
-                                SuggestedAction = EmailReportFormatter.BuildSuggestedAction(retryMessage)
-                            });
-                        }
-                    }
-                }
-
-                report.PostVerificationPassed = postFailures == 0;
                 report.ServicesFailed = report.Failures.Count;
+                report.RemainingIncompleteCount = jobRecord.PendingOrFailedCount;
 
-                if (report.Failures.Count == 0 && !report.CircuitBreakerTripped)
+                if (report.Failures.Count == 0 && !report.CircuitBreakerTripped && jobRecord.PendingOrFailedCount == 0)
                 {
+                    jobRecord.Phase = RotationJobPhase.Completed;
+                    jobRecord.CompletedUtc = _nowLocalProvider().ToUniversalTime();
+                    RotationJobStore.AppendJobHistory(historyPath, jobRecord, report);
+                    RotationJobStore.ClearActiveJob(activeJobPath);
+
                     report.Status = AutomationRunStatus.Succeeded;
                     report.Summary =
                         $"Password rotated for '{report.TargetAccount}'. All {report.ServicesSucceeded} service(s) across {touchedServers.Count} server(s) " +
@@ -442,11 +410,15 @@ public sealed class AutomationCycleRunner
                 }
                 else
                 {
+                    // Keep active-job.json on disk so the next tick automatically reconciles ONLY remaining failed/pending services!
+                    jobRecord.Phase = RotationJobPhase.PropagatingServices;
+                    RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
+                    RotationJobStore.AppendJobHistory(historyPath, jobRecord, report);
+
                     report.Status = AutomationRunStatus.PartialFailure;
                     report.Summary =
-                        $"AD password rotated for '{report.TargetAccount}', but {report.Failures.Count} service issue(s) need attention " +
-                        $"({report.ServicesSucceeded}/{report.TotalServicesTargeted} updated).";
-                    // Record rotation timestamp so the next tick won't rotate AD a second time while IT fixes the failed service!
+                        $"AD password rotated for '{report.TargetAccount}', but {report.Failures.Count} service issue(s) remain " +
+                        $"({jobRecord.SucceededCount}/{jobRecord.Services.Count} succeeded). Automatic reconciliation will retry ONLY the remaining services on the next check using the same vaulted password.";
                     state.LastSuccessfulRotationUtc = _nowLocalProvider().ToUniversalTime();
                     state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
                 }
@@ -472,6 +444,579 @@ public sealed class AutomationCycleRunner
             }
         }
     }
+
+    private async Task<AutomationRunReport?> TryRecoverOrReconcileExistingJobAsync(
+        AutomationConfig config,
+        RotationJobRecord job,
+        string activeJobPath,
+        string historyPath,
+        AutomationRunState state,
+        bool forceReconcileNow,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var nowLocal = _nowLocalProvider();
+        var nowUtc = nowLocal.ToUniversalTime();
+
+        // Case 0A: Crash happened during Stage 3 (PendingAdChange) — check whether AD accepted ad_account_pending!
+        if (job.Phase == RotationJobPhase.PendingAdChange)
+        {
+            progress?.Report($"[Crash Recovery] Found interrupted job '{job.JobId}' in PendingAdChange phase — verifying Active Directory state...");
+
+            if (_vault.TryGetSecret(MachineVaultStore.SlotAdAccountPending, out var pendingUser, out var pendingPwd))
+            {
+                try
+                {
+                    var (pendingValid, _) = await _adService.ValidateCredentialsAsync(
+                        job.TargetAccount,
+                        pendingPwd,
+                        null,
+                        default,
+                        cancellationToken);
+
+                    if (pendingValid)
+                    {
+                        progress?.Report($"[Crash Recovery] Pending password IS active in AD — promoting vault secret and resuming job '{job.JobId}'.");
+                        _vault.SetSecret(MachineVaultStore.SlotAdAccount, job.TargetAccount, pendingPwd);
+                        _vault.RemoveSecret(MachineVaultStore.SlotAdAccountPending);
+
+                        if (_vault.TryGetSecret(MachineVaultStore.SlotConnectAs, out var caUser, out var caPwd))
+                        {
+                            Array.Clear(caPwd);
+                            if (AccountMatcher.Matches(caUser, job.TargetAccount))
+                            {
+                                _vault.SetSecret(MachineVaultStore.SlotConnectAs, caUser, pendingPwd);
+                            }
+                        }
+
+                        job.Phase = RotationJobPhase.PropagatingServices;
+                        job.AdPasswordChanged = true;
+                        RotationJobStore.SaveActiveJob(activeJobPath, job);
+                        state.LastSuccessfulRotationUtc = nowUtc;
+                    }
+                    else
+                    {
+                        // Check if old password is still valid -> AD was never changed before crash!
+                        var oldStillValid = false;
+                        if (_vault.TryGetSecret(MachineVaultStore.SlotAdAccount, out _, out var oldPwd))
+                        {
+                            try
+                            {
+                                (oldStillValid, _) = await _adService.ValidateCredentialsAsync(
+                                    job.TargetAccount,
+                                    oldPwd,
+                                    null,
+                                    default,
+                                    cancellationToken);
+                            }
+                            finally
+                            {
+                                Array.Clear(oldPwd);
+                            }
+                        }
+
+                        if (oldStillValid)
+                        {
+                            progress?.Report($"[Crash Recovery] AD still holds previous password — clearing aborted pending job '{job.JobId}' cleanly.");
+                            TryRemoveSecretSafe(MachineVaultStore.SlotAdAccountPending);
+                            RotationJobStore.ClearActiveJob(activeJobPath);
+                            return null; // Continue normal schedule evaluation!
+                        }
+
+                        // Neither validated (AD DC temporarily unreachable) -> preserve job safely and retry next tick
+                        var deferred = new AutomationRunReport
+                        {
+                            JobId = job.JobId,
+                            StartedAt = nowLocal,
+                            CompletedAt = _nowLocalProvider(),
+                            Status = AutomationRunStatus.Error,
+                            TargetAccount = job.TargetAccount,
+                            WasReconciliationResume = true,
+                            RemainingIncompleteCount = job.PendingOrFailedCount,
+                            Summary = $"Crash recovery deferred for job '{job.JobId}': could not verify pending vs current password against Active Directory (DC unavailable). Will retry on next check."
+                        };
+                        SaveState(config.StateFilePath, state, deferred);
+                        return deferred;
+                    }
+                }
+                finally
+                {
+                    Array.Clear(pendingPwd);
+                }
+            }
+            else
+            {
+                // No pending secret exists -> clean up orphaned PendingAdChange checkpoint
+                RotationJobStore.ClearActiveJob(activeJobPath);
+                return null;
+            }
+        }
+
+        // Case 0B: Escalated or active PropagatingServices job — reconcile ONLY remaining Pending/Failed services!
+        var maxReconcile = Math.Clamp(config.MaxReconciliationAttempts, 1, 50);
+        if (!forceReconcileNow &&
+            (job.Phase == RotationJobPhase.EscalatedIncomplete || job.ReconciliationAttempts >= maxReconcile))
+        {
+            if (job.Phase != RotationJobPhase.EscalatedIncomplete)
+            {
+                job.Phase = RotationJobPhase.EscalatedIncomplete;
+                RotationJobStore.SaveActiveJob(activeJobPath, job);
+            }
+
+            var shouldAlert = !state.LastAlertSentUtc.HasValue ||
+                              (nowUtc - state.LastAlertSentUtc.Value).TotalHours >= IncompleteEscalationCooldownHours;
+
+            var escalatedReport = new AutomationRunReport
+            {
+                JobId = job.JobId,
+                StartedAt = nowLocal,
+                CompletedAt = _nowLocalProvider(),
+                Status = AutomationRunStatus.PartialFailure,
+                TargetAccount = job.TargetAccount,
+                WasReconciliationResume = true,
+                ReconciliationAttempt = job.ReconciliationAttempts,
+                RemainingIncompleteCount = job.PendingOrFailedCount,
+                TotalServicesTargeted = job.Services.Count,
+                ServicesSucceeded = job.SucceededCount,
+                ServicesFailed = job.PendingOrFailedCount,
+                AuditCsvPath = job.AuditCsvPath,
+                Summary =
+                    $"Incomplete rotation job '{job.JobId}' exhausted {maxReconcile} automatic reconciliation attempt(s) with " +
+                    $"{job.PendingOrFailedCount}/{job.Services.Count} service(s) still unfinished. Manual IT intervention required (or run --force-rotate after fixing servers)."
+            };
+
+            PopulateFailuresFromJob(escalatedReport, job);
+
+            if (shouldAlert)
+            {
+                await TryNotifyAsync(config, escalatedReport, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+            }
+
+            SaveState(config.StateFilePath, state, escalatedReport);
+            return escalatedReport;
+        }
+
+        // Perform automatic reconciliation of ONLY Pending/Failed services using the EXACT SAME password in vault.dpapi!
+        return await ExecuteReconciliationPassAsync(
+            config,
+            job,
+            activeJobPath,
+            historyPath,
+            state,
+            progress,
+            cancellationToken);
+    }
+
+    private async Task<AutomationRunReport> ExecuteReconciliationPassAsync(
+        AutomationConfig config,
+        RotationJobRecord job,
+        string activeJobPath,
+        string historyPath,
+        AutomationRunState state,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var nowLocal = _nowLocalProvider();
+        job.ReconciliationAttempts++;
+        job.Phase = RotationJobPhase.PropagatingServices;
+        RotationJobStore.SaveActiveJob(activeJobPath, job);
+
+        var report = new AutomationRunReport
+        {
+            JobId = job.JobId,
+            StartedAt = nowLocal,
+            TargetAccount = job.TargetAccount,
+            AdPasswordRotated = false,
+            WasReconciliationResume = true,
+            ReconciliationAttempt = job.ReconciliationAttempts
+        };
+
+        using var remoteSession = BuildRemoteSession(config, out var vaultedPasswordChars);
+        try
+        {
+            if (vaultedPasswordChars.Length == 0)
+            {
+                report.Status = AutomationRunStatus.Error;
+                report.RemainingIncompleteCount = job.PendingOrFailedCount;
+                report.Summary = $"Reconciliation #{job.ReconciliationAttempts} failed for job '{job.JobId}': vaulted AD password is missing.";
+                report.CompletedAt = _nowLocalProvider();
+                SaveState(config.StateFilePath, state, report);
+                return report;
+            }
+
+            var remainingEntries = job.Services
+                .Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed)
+                .ToList();
+
+            if (remainingEntries.Count == 0)
+            {
+                job.Phase = RotationJobPhase.Completed;
+                job.CompletedUtc = _nowLocalProvider().ToUniversalTime();
+                RotationJobStore.AppendJobHistory(historyPath, job, report);
+                RotationJobStore.ClearActiveJob(activeJobPath);
+
+                report.Status = AutomationRunStatus.Succeeded;
+                report.ServicesSucceeded = job.SucceededCount;
+                report.Summary = $"Job '{job.JobId}' already had 0 pending services and is now marked Completed.";
+                report.CompletedAt = _nowLocalProvider();
+                SaveState(config.StateFilePath, state, report);
+                return report;
+            }
+
+            progress?.Report(
+                $"[Reconciliation #{job.ReconciliationAttempts}] Resuming job '{job.JobId}': " +
+                $"{remainingEntries.Count} remaining service(s) across " +
+                $"{remainingEntries.Select(e => e.ServerName).Distinct(StringComparer.OrdinalIgnoreCase).Count()} server(s) " +
+                "(reusing vaulted AD password — AD will NOT be rotated again)...");
+
+            var allServers = LoadEnabledServers(config);
+            var serverByHost = allServers.ToDictionary(s => s.Hostname, StringComparer.OrdinalIgnoreCase);
+            var remainingHosts = remainingEntries
+                .Select(e => e.ServerName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var serversToScan = remainingHosts
+                .Select(h => serverByHost.TryGetValue(h, out var meta)
+                    ? meta
+                    : new TargetServer
+                    {
+                        Hostname = h,
+                        DisplayName = remainingEntries.First(e => e.ServerName.Equals(h, StringComparison.OrdinalIgnoreCase)).ServerLabel,
+                        ExecutionWave = remainingEntries.First(e => e.ServerName.Equals(h, StringComparison.OrdinalIgnoreCase)).ExecutionWave,
+                        Enabled = true
+                    })
+                .ToList();
+
+            report.TotalServersChecked = serversToScan.Count;
+            var scanParallelism = Math.Clamp(config.MaxParallelServers * 2, MaxParallelScans, 16);
+            var scans = await ScanServersInParallelAsync(
+                serversToScan,
+                job.TargetAccount,
+                remoteSession,
+                scanParallelism,
+                cancellationToken);
+
+            var liveByKey = new Dictionary<string, ServiceItem>(StringComparer.OrdinalIgnoreCase);
+            var unreachableByHost = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var scan in scans)
+            {
+                if (!scan.Reachable)
+                {
+                    unreachableByHost[scan.Server.Hostname] = scan.ErrorMessage ?? "Server still unreachable via WMI.";
+                    continue;
+                }
+
+                foreach (var svc in scan.Services)
+                {
+                    liveByKey[svc.UniqueKey] = svc;
+                }
+            }
+
+            var servicesToRetry = new List<ServiceItem>();
+            foreach (var entry in remainingEntries)
+            {
+                if (unreachableByHost.TryGetValue(entry.ServerName, out var offlineErr))
+                {
+                    entry.Status = ServiceJobEntryStatus.Failed;
+                    entry.LastState = "Unreachable";
+                    entry.LastMessage = offlineErr;
+                    entry.UpdatedUtc = DateTime.UtcNow;
+                    continue;
+                }
+
+                servicesToRetry.Add(liveByKey.TryGetValue(entry.UniqueKey, out var liveSvc)
+                    ? liveSvc
+                    : entry.ToServiceItem());
+            }
+
+            var jobSync = new object();
+            BatchUpdateReport? batchReport = null;
+
+            if (servicesToRetry.Count > 0)
+            {
+                var lockManager = CreateLockManager(config);
+                var orchestrator = new BatchOrchestrator(
+                    _adService,
+                    _updater,
+                    maxParallelServers: config.MaxParallelServers,
+                    lockManager: lockManager);
+
+                using var req = new BatchUpdateRequest
+                {
+                    SelectedServices = servicesToRetry,
+                    PasswordChars = vaultedPasswordChars.ToArray(),
+                    RemoteSession = remoteSession,
+                    ChangeAdPasswordFirst = false, // CRITICAL: NEVER change AD password again during reconciliation!
+                    ValidateWithAdFirst = true,
+                    DryRun = false,
+                    RestartAffectedServices = config.RestartAffectedServices,
+                    CanaryFirstServerOnly = false,
+                    Resilience = config.Resilience ?? new BatchResilienceOptions(),
+                    InitiatedBy = $"SvcPilot.Service Reconcile ({Environment.MachineName})",
+                    OnServerCompleted = (_, serverOutcomes) =>
+                    {
+                        lock (jobSync)
+                        {
+                            RotationJobStore.ApplyOutcomes(job, serverOutcomes);
+                            RotationJobStore.SaveActiveJob(activeJobPath, job);
+                        }
+                    }
+                };
+
+                batchReport = await orchestrator.ExecuteBatchAsync(req, progress, cancellationToken);
+
+                if (batchReport.LockBlocked)
+                {
+                    report.Status = AutomationRunStatus.PartialFailure;
+                    report.RemainingIncompleteCount = job.PendingOrFailedCount;
+                    report.Summary = $"Reconciliation #{job.ReconciliationAttempts} for job '{job.JobId}' deferred: {batchReport.LockStatusMessage}";
+                    report.CompletedAt = _nowLocalProvider();
+                    SaveState(config.StateFilePath, state, report);
+                    return report;
+                }
+
+                lock (jobSync)
+                {
+                    RotationJobStore.ApplyOutcomes(job, batchReport.Outcomes);
+                    RotationJobStore.SaveActiveJob(activeJobPath, job);
+                }
+
+                report.WavesExecuted = batchReport.WavesExecuted;
+                report.TotalRetries = batchReport.TotalRetryCount;
+                report.CircuitBreakerTripped = batchReport.CircuitBreakerTripped;
+                report.CircuitBreakerReason = batchReport.CircuitBreakerReason;
+
+                try
+                {
+                    report.AuditCsvPath = AuditLogger.ExportBatchReportCsv(batchReport, config.AuditLogDirectory);
+                    job.AuditCsvPath = report.AuditCsvPath;
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Warn(nameof(AutomationCycleRunner), "Could not export reconciliation audit CSV", ex);
+                }
+
+                // Post-check newly reconciled servers
+                var reconciledServers = ResolveTouchedServers(serversToScan, servicesToRetry);
+                await RunPostRotationVerificationAsync(
+                    config,
+                    report,
+                    job,
+                    batchReport,
+                    reconciledServers,
+                    remoteSession,
+                    vaultedPasswordChars,
+                    scanParallelism,
+                    progress,
+                    cancellationToken);
+            }
+
+            PopulateFailuresFromJob(report, job);
+
+            report.TotalServicesTargeted = job.Services.Count;
+            report.ServicesSucceeded = job.SucceededCount;
+            report.ServicesFailed = report.Failures.Count;
+            report.RemainingIncompleteCount = job.PendingOrFailedCount;
+
+            if (job.PendingOrFailedCount == 0 && report.Failures.Count == 0)
+            {
+                job.Phase = RotationJobPhase.Completed;
+                job.CompletedUtc = _nowLocalProvider().ToUniversalTime();
+                RotationJobStore.AppendJobHistory(historyPath, job, report);
+                RotationJobStore.ClearActiveJob(activeJobPath);
+
+                report.Status = AutomationRunStatus.Succeeded;
+                report.Summary =
+                    $"Reconciliation #{job.ReconciliationAttempts} succeeded for job '{job.JobId}': " +
+                    $"all {job.SucceededCount}/{job.Services.Count} service(s) for '{job.TargetAccount}' are now updated and verified using the same vaulted password.";
+                report.CompletedAt = _nowLocalProvider();
+                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                SaveState(config.StateFilePath, state, report);
+                return report;
+            }
+
+            var maxReconcile = Math.Clamp(config.MaxReconciliationAttempts, 1, 50);
+            var justExhausted = job.ReconciliationAttempts >= maxReconcile;
+            if (justExhausted)
+            {
+                job.Phase = RotationJobPhase.EscalatedIncomplete;
+            }
+
+            RotationJobStore.SaveActiveJob(activeJobPath, job);
+            RotationJobStore.AppendJobHistory(historyPath, job, report);
+
+            report.Status = AutomationRunStatus.PartialFailure;
+            report.Summary = justExhausted
+                ? $"Reconciliation exhausted ({job.ReconciliationAttempts}/{maxReconcile}) for job '{job.JobId}': {job.PendingOrFailedCount}/{job.Services.Count} service(s) still need manual IT attention."
+                : $"Reconciliation #{job.ReconciliationAttempts}/{maxReconcile} for job '{job.JobId}': {job.SucceededCount}/{job.Services.Count} succeeded, {job.PendingOrFailedCount} remaining (will retry on next check).";
+            report.CompletedAt = _nowLocalProvider();
+
+            var nowUtc = _nowLocalProvider().ToUniversalTime();
+            var canAlert = justExhausted ||
+                           !state.LastAlertSentUtc.HasValue ||
+                           (nowUtc - state.LastAlertSentUtc.Value).TotalHours >= IncompleteEscalationCooldownHours;
+            if (canAlert)
+            {
+                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                state.LastAlertSentUtc = nowUtc;
+            }
+
+            SaveState(config.StateFilePath, state, report);
+            return report;
+        }
+        finally
+        {
+            if (vaultedPasswordChars.Length > 0)
+            {
+                Array.Clear(vaultedPasswordChars, 0, vaultedPasswordChars.Length);
+            }
+        }
+    }
+
+    private async Task RunPostRotationVerificationAsync(
+        AutomationConfig config,
+        AutomationRunReport report,
+        RotationJobRecord job,
+        BatchUpdateReport batchReport,
+        List<TargetServer> touchedServers,
+        RemoteCredentialSession remoteSession,
+        char[] activePasswordChars,
+        int scanParallelism,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var expectedRunningKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var outcome in batchReport.Outcomes)
+        {
+            if (outcome.Success && !outcome.Skipped &&
+                (outcome.BeforeState.Equals("Running", StringComparison.OrdinalIgnoreCase) ||
+                 outcome.AfterState.Equals("Running", StringComparison.OrdinalIgnoreCase)))
+            {
+                expectedRunningKeys.Add(ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName));
+            }
+        }
+
+        var verifyDelaySec = Math.Clamp(config.PostRotationVerificationDelaySeconds, 0, 300);
+        if (verifyDelaySec > 0)
+        {
+            progress?.Report($"Waiting {verifyDelaySec}s for post-rotation service stability verification...");
+            await Task.Delay(TimeSpan.FromSeconds(verifyDelaySec), cancellationToken);
+        }
+
+        report.PostVerificationPerformed = true;
+        progress?.Report($"Running post-rotation health verification across {touchedServers.Count} server(s)...");
+        var postScans = await ScanServersInParallelAsync(
+            touchedServers,
+            report.TargetAccount,
+            remoteSession,
+            scanParallelism,
+            cancellationToken);
+
+        var jobByKey = job.Services.ToDictionary(s => s.UniqueKey, StringComparer.OrdinalIgnoreCase);
+        var postFailures = 0;
+
+        foreach (var scan in postScans)
+        {
+            if (!scan.Reachable)
+            {
+                var scanErr = scan.ErrorMessage ?? "Server unreachable during post-rotation check.";
+                postFailures++;
+                AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+                {
+                    ServerName = scan.Server.Hostname,
+                    ServerLabel = scan.Server.DisplayName,
+                    Wave = TargetServer.NormalizeWave(scan.Server.ExecutionWave),
+                    ServiceName = "(Post-Check Scan)",
+                    DisplayName = "Post-Rotation Verification Scan",
+                    CurrentState = "Unreachable",
+                    Attempts = 1,
+                    ErrorMessage = $"Server became unreachable during post-rotation check: {scanErr}",
+                    SuggestedAction = EmailReportFormatter.BuildSuggestedAction(scanErr)
+                });
+                continue;
+            }
+
+            foreach (var svc in scan.Services.Where(s => s.IsStoppedAutoAlert && expectedRunningKeys.Contains(s.UniqueKey)))
+            {
+                var recovered = false;
+                var retryMessage = "Automatic service was found Stopped during post-rotation stability check.";
+
+                if (config.RetryStoppedAutoServicesAfterVerification)
+                {
+                    progress?.Report($"[Post-Check Retry] Starting stopped Automatic service {svc.ServerName}/{svc.ServiceName}...");
+                    var (authUser, authPwd) = remoteSession.ResolveForServer(svc.ServerName);
+                    if (string.IsNullOrWhiteSpace(authUser))
+                    {
+                        authUser = report.TargetAccount;
+                        authPwd = activePasswordChars.AsMemory();
+                    }
+
+                    var (ok, afterState, startMsg) = await _updater.StartServiceAsync(
+                        svc,
+                        authUser,
+                        authPwd,
+                        cancellationToken);
+
+                    if (ok && afterState.Equals("Running", StringComparison.OrdinalIgnoreCase))
+                    {
+                        recovered = true;
+                        report.ServicesRecoveredOnPostCheck++;
+                        if (jobByKey.TryGetValue(svc.UniqueKey, out var jobEntry))
+                        {
+                            jobEntry.Status = ServiceJobEntryStatus.Succeeded;
+                            jobEntry.LastState = "Running";
+                            jobEntry.LastMessage = "Recovered on post-rotation stability check.";
+                            jobEntry.UpdatedUtc = DateTime.UtcNow;
+                        }
+                    }
+                    else
+                    {
+                        retryMessage = $"Automatic service stopped after rotation and retry start failed: {startMsg}";
+                    }
+                }
+
+                if (!recovered)
+                {
+                    postFailures++;
+                    if (jobByKey.TryGetValue(svc.UniqueKey, out var jobEntry))
+                    {
+                        jobEntry.Status = ServiceJobEntryStatus.Failed;
+                        jobEntry.LastState = "Stopped";
+                        jobEntry.LastMessage = retryMessage;
+                        jobEntry.UpdatedUtc = DateTime.UtcNow;
+                    }
+
+                    AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+                    {
+                        ServerName = svc.ServerName,
+                        ServerLabel = svc.ServerLabel,
+                        Wave = svc.ServerExecutionWave,
+                        ServiceName = svc.ServiceName,
+                        DisplayName = svc.DisplayName,
+                        CurrentState = "Stopped",
+                        Attempts = config.RetryStoppedAutoServicesAfterVerification ? 2 : 1,
+                        ErrorMessage = retryMessage,
+                        SuggestedAction = EmailReportFormatter.BuildSuggestedAction(retryMessage)
+                    });
+                }
+            }
+        }
+
+        report.PostVerificationPassed = postFailures == 0;
+    }
+
+    private IBatchLockManager CreateLockManager(AutomationConfig config) =>
+        _lockManagerOverride ?? BatchLockManagerFactory.Create(
+            new AppSettings
+            {
+                TeamLockMode = config.TeamLockMode,
+                TeamLockCoordinatorServer = config.TeamLockCoordinatorServer,
+                TeamLockSharedFolder = config.TeamLockSharedFolder,
+                TeamLockTtlMinutes = config.TeamLockTtlMinutes
+            },
+            config.IsDemoMode);
 
     private RemoteCredentialSession BuildRemoteSession(AutomationConfig config, out char[] currentAdPasswordChars)
     {
@@ -501,6 +1046,62 @@ public sealed class AutomationCycleRunner
     {
         var store = new ServerInventoryStore(config.ServerInventoryPath);
         return store.Load().Where(s => s.Enabled).ToList();
+    }
+
+    private static List<TargetServer> ResolveTouchedServers(
+        List<TargetServer> servers,
+        List<ServiceItem> targetedServices)
+    {
+        var touchedHostSet = targetedServices
+            .Select(s => s.ServerName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return servers.Where(s => touchedHostSet.Contains(s.Hostname)).ToList();
+    }
+
+    private static void CollectBatchFailures(
+        AutomationRunReport report,
+        BatchUpdateReport batchReport,
+        List<TargetServer> servers)
+    {
+        var serverByHost = servers.ToDictionary(s => s.Hostname, StringComparer.OrdinalIgnoreCase);
+        foreach (var outcome in batchReport.Outcomes.Where(o => !o.Success && !o.Skipped))
+        {
+            serverByHost.TryGetValue(outcome.ServerName, out var srvMeta);
+            AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+            {
+                ServerName = outcome.ServerName,
+                ServerLabel = srvMeta?.DisplayName ?? outcome.ServerName,
+                Wave = outcome.ExecutionWave,
+                ServiceName = outcome.ServiceName,
+                DisplayName = outcome.DisplayName,
+                CurrentState = outcome.AfterState,
+                Attempts = outcome.Attempts,
+                ErrorMessage = outcome.Message,
+                SuggestedAction = EmailReportFormatter.BuildSuggestedAction(outcome.Message)
+            });
+        }
+    }
+
+    private static void PopulateFailuresFromJob(AutomationRunReport report, RotationJobRecord job)
+    {
+        foreach (var entry in job.Services.Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed))
+        {
+            var err = string.IsNullOrWhiteSpace(entry.LastMessage)
+                ? "Service credential update still pending after previous failure or worker restart."
+                : entry.LastMessage;
+            AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+            {
+                ServerName = entry.ServerName,
+                ServerLabel = entry.ServerLabel,
+                Wave = entry.ExecutionWave,
+                ServiceName = entry.ServiceName,
+                DisplayName = entry.DisplayName,
+                CurrentState = entry.LastState,
+                Attempts = Math.Max(1, entry.Attempts),
+                ErrorMessage = err,
+                SuggestedAction = EmailReportFormatter.BuildSuggestedAction(err)
+            });
+        }
     }
 
     private async Task<List<ServerScanResult>> ScanServersInParallelAsync(
@@ -561,6 +1162,33 @@ public sealed class AutomationCycleRunner
             report.NotificationSent = false;
             report.NotificationStatus = $"Notification failed: {ex.Message}";
         }
+    }
+
+    private void TryRemoveSecretSafe(string slotName)
+    {
+        try
+        {
+            _vault.RemoveSecret(slotName);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(AutomationCycleRunner), $"Could not clean up vault slot '{slotName}'", ex);
+        }
+    }
+
+    public static string ResolveCompanionPath(string configuredPath, string defaultFileName, string stateFilePath)
+    {
+        var defaultPath = Path.Combine(AutomationConfig.DefaultBaseDirectory, defaultFileName);
+        if (!string.IsNullOrWhiteSpace(configuredPath) &&
+            !configuredPath.Equals(defaultPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return configuredPath;
+        }
+
+        var stateDir = Path.GetDirectoryName(stateFilePath);
+        return string.IsNullOrWhiteSpace(stateDir)
+            ? defaultPath
+            : Path.Combine(stateDir, defaultFileName);
     }
 
     private static void AddOrReplaceFailure(List<ServiceFailureDetail> list, ServiceFailureDetail detail)

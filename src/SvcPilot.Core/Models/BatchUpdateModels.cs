@@ -41,11 +41,25 @@ public sealed class BatchUpdateRequest : IDisposable
     public BatchResilienceOptions Resilience { get; init; } = new();
 
     /// <summary>
+    /// Optional write-ahead persistence hook invoked strictly BEFORE Active Directory is asked
+    /// to change the password. If this callback throws, Stage 3 is aborted and Active Directory
+    /// is never touched — guaranteeing a crash or disk failure can never strand a rotated password
+    /// only in RAM.
+    /// </summary>
+    public Action<ReadOnlyMemory<char>>? OnBeforeAdPasswordChange { get; init; }
+
+    /// <summary>
     /// Optional crash-safety callback invoked immediately after Active Directory accepts
     /// the new password (before services begin updating), allowing callers such as the VM
-    /// automation service to persist the rotated password into encrypted storage right away.
+    /// automation service to promote the pending secret and checkpoint the active job right away.
     /// </summary>
     public Action<ReadOnlyMemory<char>>? OnAdPasswordChanged { get; init; }
+
+    /// <summary>
+    /// Optional incremental progress callback invoked after each server finishes updating in Stage 4,
+    /// allowing durable per-server job state persistence for partial-failure / crash reconciliation.
+    /// </summary>
+    public Action<string, IReadOnlyList<ServiceUpdateOutcome>>? OnServerCompleted { get; init; }
 
     public string InitiatedBy { get; init; } =
         $"{Environment.UserDomainName}\\{Environment.UserName}";

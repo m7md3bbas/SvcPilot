@@ -24,12 +24,14 @@ public interface IMachineVaultStore
 public sealed class MachineVaultStore : IMachineVaultStore
 {
     public const string SlotAdAccount = "ad_account";
+    public const string SlotAdAccountPending = "ad_account_pending";
     public const string SlotConnectAs = "connect_as";
     public const string SlotSmtpAuth = "smtp_auth";
 
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("SvcPilot.MachineVault.v1");
 
     public string FilePath { get; }
+    public string BackupFilePath => FilePath + ".bak";
     private readonly bool _applyStrictAdminAcls;
 
     public MachineVaultStore(string? customFilePath = null, bool applyStrictAdminAcls = true)
@@ -43,12 +45,12 @@ public sealed class MachineVaultStore : IMachineVaultStore
 
     public bool HasSecret(string slotName)
     {
-        if (string.IsNullOrWhiteSpace(slotName) || !File.Exists(FilePath))
+        if (string.IsNullOrWhiteSpace(slotName) || (!File.Exists(FilePath) && !File.Exists(BackupFilePath)))
         {
             return false;
         }
 
-        var map = ReadMap();
+        var map = ReadMap(throwOnCorruptExisting: false);
         return map.TryGetValue(slotName.Trim(), out var entry) && !string.IsNullOrEmpty(entry.Password);
     }
 
@@ -57,12 +59,12 @@ public sealed class MachineVaultStore : IMachineVaultStore
         username = string.Empty;
         passwordChars = Array.Empty<char>();
 
-        if (string.IsNullOrWhiteSpace(slotName) || !File.Exists(FilePath))
+        if (string.IsNullOrWhiteSpace(slotName) || (!File.Exists(FilePath) && !File.Exists(BackupFilePath)))
         {
             return false;
         }
 
-        var map = ReadMap();
+        var map = ReadMap(throwOnCorruptExisting: false);
         if (!map.TryGetValue(slotName.Trim(), out var entry) || string.IsNullOrEmpty(entry.Password))
         {
             return false;
@@ -80,7 +82,9 @@ public sealed class MachineVaultStore : IMachineVaultStore
             throw new ArgumentException("Slot name and non-empty password are required.");
         }
 
-        var map = ReadMap();
+        // Fail-closed: if an existing vault file is unreadable/corrupt and its backup is also unreadable,
+        // NEVER treat it as empty and silently wipe other saved secrets!
+        var map = ReadMap(throwOnCorruptExisting: true);
         map[slotName.Trim()] = new VaultEntry
         {
             Username = username?.Trim() ?? string.Empty,
@@ -93,12 +97,12 @@ public sealed class MachineVaultStore : IMachineVaultStore
 
     public void RemoveSecret(string slotName)
     {
-        if (string.IsNullOrWhiteSpace(slotName) || !File.Exists(FilePath))
+        if (string.IsNullOrWhiteSpace(slotName) || (!File.Exists(FilePath) && !File.Exists(BackupFilePath)))
         {
             return;
         }
 
-        var map = ReadMap();
+        var map = ReadMap(throwOnCorruptExisting: true);
         if (!map.Remove(slotName.Trim()))
         {
             return;
@@ -106,7 +110,8 @@ public sealed class MachineVaultStore : IMachineVaultStore
 
         if (map.Count == 0)
         {
-            File.Delete(FilePath);
+            if (File.Exists(FilePath)) File.Delete(FilePath);
+            if (File.Exists(BackupFilePath)) File.Delete(BackupFilePath);
         }
         else
         {
@@ -114,28 +119,90 @@ public sealed class MachineVaultStore : IMachineVaultStore
         }
     }
 
-    private Dictionary<string, VaultEntry> ReadMap()
+    private Dictionary<string, VaultEntry> ReadMap(bool throwOnCorruptExisting)
     {
         var empty = new Dictionary<string, VaultEntry>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(FilePath))
+        var hasPrimary = File.Exists(FilePath);
+        var hasBackup = File.Exists(BackupFilePath);
+
+        if (!hasPrimary && !hasBackup)
         {
             return empty;
         }
 
+        Exception? primaryError = null;
+        if (hasPrimary)
+        {
+            if (TryDecryptFile(FilePath, out var loaded, out primaryError))
+            {
+                return loaded;
+            }
+
+            AppDiagnostics.Warn(nameof(MachineVaultStore), $"Could not decrypt primary machine vault at '{FilePath}'; attempting backup recovery", primaryError);
+        }
+
+        if (hasBackup)
+        {
+            if (TryDecryptFile(BackupFilePath, out var backupLoaded, out var backupError))
+            {
+                AppDiagnostics.Warn(nameof(MachineVaultStore), $"Recovered machine vault cleanly from backup '{BackupFilePath}'.");
+                return backupLoaded;
+            }
+
+            AppDiagnostics.Error(nameof(MachineVaultStore), $"Could not decrypt backup machine vault at '{BackupFilePath}'", backupError);
+            if (throwOnCorruptExisting)
+            {
+                throw new InvalidOperationException(
+                    $"Existing machine vault '{FilePath}' and its backup could not be decrypted. Refusing to overwrite to protect stored credentials.",
+                    primaryError ?? backupError);
+            }
+
+            return empty;
+        }
+
+        if (throwOnCorruptExisting)
+        {
+            throw new InvalidOperationException(
+                $"Existing machine vault '{FilePath}' could not be decrypted. Refusing to overwrite to protect stored credentials.",
+                primaryError);
+        }
+
+        return empty;
+    }
+
+    private static bool TryDecryptFile(
+        string path,
+        out Dictionary<string, VaultEntry> map,
+        out Exception? error)
+    {
+        map = new Dictionary<string, VaultEntry>(StringComparer.OrdinalIgnoreCase);
+        error = null;
         byte[]? plain = null;
+
         try
         {
-            var encrypted = File.ReadAllBytes(FilePath);
+            var encrypted = File.ReadAllBytes(path);
+            if (encrypted.Length == 0)
+            {
+                error = new InvalidDataException($"Vault file '{path}' is empty (0 bytes).");
+                return false;
+            }
+
             plain = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.LocalMachine);
             var loaded = JsonSerializer.Deserialize<Dictionary<string, VaultEntry>>(plain);
-            return loaded is null
-                ? empty
-                : new Dictionary<string, VaultEntry>(loaded, StringComparer.OrdinalIgnoreCase);
+            if (loaded is null)
+            {
+                error = new InvalidDataException($"Vault file '{path}' contained null JSON payload.");
+                return false;
+            }
+
+            map = new Dictionary<string, VaultEntry>(loaded, StringComparer.OrdinalIgnoreCase);
+            return true;
         }
         catch (Exception ex)
         {
-            AppDiagnostics.Warn(nameof(MachineVaultStore), $"Could not decrypt machine vault at '{FilePath}'", ex);
-            return empty;
+            error = ex;
+            return false;
         }
         finally
         {
@@ -153,11 +220,15 @@ public sealed class MachineVaultStore : IMachineVaultStore
         {
             plain = JsonSerializer.SerializeToUtf8Bytes(map);
             var encrypted = ProtectedData.Protect(plain, Entropy, DataProtectionScope.LocalMachine);
-            AtomicFileWriter.WriteAllBytes(FilePath, encrypted);
+            AtomicFileWriter.WriteAllBytes(FilePath, encrypted, keepBackup: true);
 
             if (_applyStrictAdminAcls)
             {
                 TryApplyStrictAdminFileAcl(FilePath);
+                if (File.Exists(BackupFilePath))
+                {
+                    TryApplyStrictAdminFileAcl(BackupFilePath);
+                }
             }
         }
         finally
@@ -171,10 +242,16 @@ public sealed class MachineVaultStore : IMachineVaultStore
 
     /// <summary>
     /// Restricts the vault file ACL strictly to NT AUTHORITY\SYSTEM and BUILTIN\Administrators
-    /// (removes inherited read permissions for regular Users). Best-effort when non-elevated in dev/tests.
+    /// (removes inherited read permissions for regular Users). Skipped safely when running
+    /// under a non-elevated UAC split token so the current process cannot lock itself out.
     /// </summary>
     private static void TryApplyStrictAdminFileAcl(string path)
     {
+        if (!IsElevatedOrSystem())
+        {
+            return;
+        }
+
         try
         {
             var fileInfo = new FileInfo(path);
@@ -208,6 +285,24 @@ public sealed class MachineVaultStore : IMachineVaultStore
         catch (Exception ex)
         {
             AppDiagnostics.Warn(nameof(MachineVaultStore), "Could not harden NTFS ACLs on machine vault file", ex);
+        }
+    }
+
+    private static bool IsElevatedOrSystem()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.IsSystem)
+            {
+                return true;
+            }
+
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
         }
     }
 

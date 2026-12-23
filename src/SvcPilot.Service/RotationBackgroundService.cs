@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SvcPilot.Core.Models;
@@ -7,13 +8,22 @@ namespace SvcPilot.Service;
 
 /// <summary>
 /// Always-on Windows Service worker that runs automatically on OS boot (even with no user logged in),
-/// evaluates the Friday rotation & emergency expiry schedule on a periodic tick, and executes
-/// unattended rotations via <see cref="AutomationCycleRunner"/>.
+/// evaluates the Friday rotation &amp; emergency expiry schedule on a periodic tick, reconciles any
+/// incomplete rotation jobs after partial failures or VM crashes, writes a live <c>health.json</c>
+/// heartbeat, prunes expired audit CSVs, and logs structured events to Windows Event Viewer.
 /// </summary>
 public sealed class RotationBackgroundService : BackgroundService
 {
+    private static readonly JsonSerializerOptions HealthJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly AutomationConfigStore _configStore;
     private readonly ILogger<RotationBackgroundService> _logger;
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+    private int _consecutiveErrors;
 
     public RotationBackgroundService(
         AutomationConfigStore configStore,
@@ -26,6 +36,20 @@ public sealed class RotationBackgroundService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("SvcPilot Automation Service started. Config path: {ConfigPath}", _configStore.FilePath);
+        WindowsEventAudit.WriteInfo(
+            WindowsEventAudit.EventServiceLifecycle,
+            $"SvcPilot Automation Service started (Config: {_configStore.FilePath}).");
+
+        // Publish initial startup health heartbeat immediately
+        try
+        {
+            var bootConfig = _configStore.LoadOrCreateDefault();
+            WriteHealthSnapshot(bootConfig, "Starting", "Waiting 10s for VM network & AD stabilization...", nextCheckUtc: DateTime.UtcNow.AddSeconds(10));
+        }
+        catch
+        {
+            // Non-fatal on boot
+        }
 
         // Short boot stabilization pause so network interfaces and AD domain controllers are ready after VM reboot
         try
@@ -40,16 +64,30 @@ public sealed class RotationBackgroundService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             var intervalMinutes = 30;
+            AutomationConfig? config = null;
+
             try
             {
-                var config = _configStore.LoadOrCreateDefault();
+                config = _configStore.LoadOrCreateDefault();
                 intervalMinutes = Math.Clamp(config.CheckIntervalMinutes, 5, 1440);
 
+                // Periodic audit CSV retention cleanup
+                var pruned = AuditLogger.PruneOldAuditFiles(config.AuditLogDirectory, config.AuditRetentionDays);
+                if (pruned > 0)
+                {
+                    _logger.LogInformation("Pruned {Count} expired audit CSV file(s) older than {Days} day(s).", pruned, config.AuditRetentionDays);
+                }
+
                 var report = await RunSingleCycleAsync(config, forceRotate: false, stoppingToken);
+                _consecutiveErrors = report.Status == AutomationRunStatus.Error ? _consecutiveErrors + 1 : 0;
+
                 _logger.LogInformation(
                     "Cycle completed: Status={Status} | Summary={Summary}",
                     report.Status,
                     report.Summary);
+
+                WindowsEventAudit.WriteCycleReport(report);
+                WriteHealthSnapshot(config, report.Status.ToString(), report.Summary, DateTime.UtcNow.AddMinutes(intervalMinutes));
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -57,8 +95,15 @@ public sealed class RotationBackgroundService : BackgroundService
             }
             catch (Exception ex)
             {
+                _consecutiveErrors++;
                 AppDiagnostics.Error(nameof(RotationBackgroundService), "Unhandled error during automation tick", ex);
                 _logger.LogError(ex, "Unhandled error during automation tick; will retry on next scheduled check.");
+                WindowsEventAudit.WriteError("Unhandled error during scheduled automation tick", ex);
+
+                if (config is not null)
+                {
+                    WriteHealthSnapshot(config, "Error", ex.Message, DateTime.UtcNow.AddMinutes(intervalMinutes));
+                }
             }
 
             try
@@ -72,6 +117,47 @@ public sealed class RotationBackgroundService : BackgroundService
         }
 
         _logger.LogInformation("SvcPilot Automation Service stopped cleanly.");
+        WindowsEventAudit.WriteInfo(WindowsEventAudit.EventServiceLifecycle, "SvcPilot Automation Service stopped cleanly.");
+    }
+
+    private void WriteHealthSnapshot(
+        AutomationConfig config,
+        string status,
+        string summary,
+        DateTime nextCheckUtc)
+    {
+        try
+        {
+            var healthPath = AutomationCycleRunner.ResolveCompanionPath(config.HealthFilePath, "health.json", config.StateFilePath);
+            var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
+            var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+            var vault = new MachineVaultStore(config.VaultFilePath);
+
+            var snapshot = new WorkerHealthSnapshot
+            {
+                UpdatedUtc = DateTime.UtcNow,
+                StartedUtc = _startedUtc,
+                ServiceVersion = typeof(RotationBackgroundService).Assembly.GetName().Version?.ToString(3) ?? "1.8.2",
+                MachineName = Environment.MachineName,
+                AutomationEnabled = config.Enabled,
+                TargetAccount = config.TargetAccount,
+                LastStatus = status,
+                LastSummary = summary,
+                LastCycleCompletedUtc = DateTime.UtcNow,
+                NextCheckUtc = nextCheckUtc,
+                HasIncompleteJob = activeJob is not null && activeJob.Phase != RotationJobPhase.Completed,
+                ActiveJobId = activeJob?.JobId,
+                ActiveJobRemainingServices = activeJob?.PendingOrFailedCount ?? 0,
+                VaultReadable = vault.HasSecret(MachineVaultStore.SlotAdAccount),
+                ConsecutiveErrors = _consecutiveErrors
+            };
+
+            AtomicFileWriter.WriteAllText(healthPath, JsonSerializer.Serialize(snapshot, HealthJsonOptions));
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(RotationBackgroundService), "Could not write worker health heartbeat", ex);
+        }
     }
 
     public static Task<AutomationRunReport> RunSingleCycleAsync(
@@ -80,7 +166,7 @@ public sealed class RotationBackgroundService : BackgroundService
         CancellationToken cancellationToken,
         IProgress<string>? progress = null)
     {
-        var vault = new MachineVaultStore(config.VaultFilePath);
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: !config.IsDemoMode);
         var notifier = new SmtpEmailNotifier(vault);
 
         IServiceScanner scanner;
@@ -98,10 +184,38 @@ public sealed class RotationBackgroundService : BackgroundService
         {
             scanner = new WmiServiceScanner();
             updater = new WmiServiceUpdater();
-            ad = new ActiveDirectoryService();
+            ad = new ActiveDirectoryService(config.PreferredDomainController);
         }
 
         var runner = new AutomationCycleRunner(scanner, updater, ad, vault, notifier);
         return runner.ExecuteCycleAsync(config, forceRotateNow: forceRotate, progress: progress, cancellationToken: cancellationToken);
+    }
+
+    public static Task<PreflightCheckReport> RunPreflightAsync(
+        AutomationConfig config,
+        CancellationToken cancellationToken,
+        IProgress<string>? progress = null)
+    {
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: !config.IsDemoMode);
+        IServiceScanner scanner;
+        IActiveDirectoryService ad;
+        INonServiceConsumerScanner? consumerScanner;
+
+        if (config.IsDemoMode)
+        {
+            var demo = new DemoBackendProvider();
+            scanner = demo;
+            ad = demo;
+            consumerScanner = null;
+        }
+        else
+        {
+            scanner = new WmiServiceScanner();
+            ad = new ActiveDirectoryService(config.PreferredDomainController);
+            consumerScanner = new WmiNonServiceConsumerScanner();
+        }
+
+        var preflight = new PreflightCheckRunner(scanner, ad, vault, consumerScanner);
+        return preflight.RunAsync(config, progress, cancellationToken);
     }
 }

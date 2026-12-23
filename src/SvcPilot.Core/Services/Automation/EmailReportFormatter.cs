@@ -27,6 +27,13 @@ public static class EmailReportFormatter
             return $"[SvcPilot TEST] Email notification test succeeded — {acct}";
         }
 
+        if (report.WasReconciliationResume)
+        {
+            return report.Status == AutomationRunStatus.Succeeded
+                ? $"[SvcPilot RECONCILED] All remaining service(s) updated & verified Running — {acct}"
+                : $"[SvcPilot INCOMPLETE JOB] {report.RemainingIncompleteCount} service(s) still pending (reconcile #{report.ReconciliationAttempt}) — {acct}";
+        }
+
         return report.Status switch
         {
             AutomationRunStatus.Succeeded =>
@@ -55,6 +62,10 @@ public static class EmailReportFormatter
 
         var (bannerBg, bannerBorder, bannerFg, title) = isTestEmail
             ? ("#ECFDF5", "#A7F3D0", "#065F46", "Email Notification Test Succeeded")
+            : report.WasReconciliationResume && report.Status == AutomationRunStatus.Succeeded
+                ? ("#ECFDF5", "#A7F3D0", "#065F46", "Reconciliation Complete — All Remaining Services Updated & Verified")
+            : report.WasReconciliationResume && report.Status == AutomationRunStatus.PartialFailure
+                ? ("#FEF2F2", "#FECACA", "#991B1B", "Incomplete Rotation Job — Automatic Reconciliation Still Has Pending Services")
             : report.Status switch
         {
             AutomationRunStatus.Succeeded => ("#ECFDF5", "#A7F3D0", "#065F46", "Rotation Complete — All Services Verified Running"),
@@ -74,8 +85,17 @@ public static class EmailReportFormatter
 
         sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;max-width:720px;margin-bottom:16px;\">");
         AppendKvRow(sb, "Account", report.TargetAccount);
+        if (!string.IsNullOrWhiteSpace(report.JobId))
+        {
+            AppendKvRow(sb, "Job ID", report.WasReconciliationResume
+                ? $"{report.JobId} (Reconciliation Attempt #{report.ReconciliationAttempt})"
+                : report.JobId);
+        }
+
         AppendKvRow(sb, "Run Time", $"{report.StartedAt:yyyy-MM-dd HH:mm:ss} → {report.CompletedAt:HH:mm:ss} ({Math.Max(1, (int)(report.CompletedAt - report.StartedAt).TotalSeconds)}s)");
-        AppendKvRow(sb, "AD Password Changed", report.AdPasswordRotated ? "Yes (20-char Strong password)" : "No (AD untouched)");
+        AppendKvRow(sb, "AD Password Changed", report.AdPasswordRotated
+            ? "Yes (20-char Strong password)"
+            : (report.WasReconciliationResume ? "No (reusing previously rotated password from vault)" : "No (AD untouched)"));
         if (report.NextPasswordExpiresOn is DateTime nextExp)
         {
             AppendKvRow(sb, "Next Expiry", $"{nextExp:yyyy-MM-dd} ({report.DaysUntilPasswordExpires} day(s) left)");

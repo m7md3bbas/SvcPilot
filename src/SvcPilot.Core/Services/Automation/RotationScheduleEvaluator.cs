@@ -3,13 +3,15 @@ using SvcPilot.Core.Models;
 namespace SvcPilot.Core.Services;
 
 /// <summary>
-/// Pure, deterministic scheduler that decides whether to trigger a Friday rotation,
-/// send an emergency expiration alert, send a critical lockout alert, or wait quietly.
+/// Pure, deterministic, time-zone-aware scheduler that decides whether to trigger a preferred-day
+/// rotation (including cross-midnight windows), send a missed-window notice, send an emergency
+/// expiration alert, send a critical lockout alert, or wait quietly.
 /// </summary>
 public static class RotationScheduleEvaluator
 {
     private const int EmergencyAlertCooldownHours = 12;
     private const int CriticalAlertCooldownHours = 6;
+    private const int MissedWindowGraceHours = 6;
 
     public static ScheduleDecision Evaluate(
         AutomationConfig config,
@@ -29,7 +31,8 @@ public static class RotationScheduleEvaluator
                 $"AD account lookup unavailable: {adHealth.StatusMessage}");
         }
 
-        var nowUtc = nowLocal.ToUniversalTime();
+        var nowUtc = nowLocal.Kind == DateTimeKind.Utc ? nowLocal : nowLocal.ToUniversalTime();
+        var nowInScheduleTz = ConvertToScheduleTime(nowUtc, nowLocal, config.TimeZoneId);
 
         // 1. Account locked out or disabled -> immediate alert (throttled to avoid alert spam)
         if (adHealth.IsLockedOut || !adHealth.IsEnabled)
@@ -61,24 +64,20 @@ public static class RotationScheduleEvaluator
                 $"Account was already rotated within the last {minHours} hour(s).");
         }
 
-        // 3. Preferred maintenance day window (e.g., Friday 02:00 - 05:00 when <= 7 days remain)
+        // 3. Preferred maintenance day window (supports same-day AND cross-midnight windows like Fri 22:00 -> Sat 02:00)
         var startHour = Math.Clamp(config.RotationWindowStartHour, 0, 23);
-        var endHour = Math.Clamp(config.RotationWindowEndHour, 1, 24);
-        var inPreferredDay = nowLocal.DayOfWeek == config.PreferredRotationDay;
-        var inWindow = startHour < endHour
-            ? nowLocal.Hour >= startHour && nowLocal.Hour < endHour
-            : nowLocal.Hour >= startHour || nowLocal.Hour < endHour;
-
+        var endHour = Math.Clamp(config.RotationWindowEndHour, 0, 24);
         var preferredThreshold = Math.Clamp(config.RotateOnPreferredDayWhenDaysLeftAtMost, 1, 30);
 
-        if (inPreferredDay && inWindow && daysLeft <= preferredThreshold)
+        if (IsInsidePreferredWindow(nowInScheduleTz, config.PreferredRotationDay, startHour, endHour) &&
+            daysLeft <= preferredThreshold)
         {
             return new ScheduleDecision(
                 ScheduleAction.RunScheduledRotation,
                 $"Preferred {config.PreferredRotationDay} window ({startHour:D2}:00–{endHour:D2}:00) reached with {daysLeft} day(s) until password expiry.");
         }
 
-        // 4. Daily emergency safety alert if expiry is imminent (<= 2 days) and Friday was missed or aborted
+        // 4. Daily emergency safety alert if expiry is imminent (<= 2 days) and preferred window was missed or aborted
         var emergencyThreshold = Math.Clamp(config.EmergencyAlertDaysLeftThreshold, 0, 14);
         if (daysLeft <= emergencyThreshold)
         {
@@ -92,9 +91,91 @@ public static class RotationScheduleEvaluator
                 $"URGENT: Password for '{adHealth.AccountInput}' expires in {daysLeft} day(s) ({adHealth.PasswordExpiresOn:yyyy-MM-dd}) outside the {config.PreferredRotationDay} rotation window.");
         }
 
+        // 5. Missed-window notification: right after the preferred window closes while account was eligible to rotate
+        if (config.NotifyOnMissedWindow &&
+            daysLeft <= preferredThreshold &&
+            IsWithinMissedWindowGracePeriod(nowInScheduleTz, config.PreferredRotationDay, startHour, endHour) &&
+            !IsWithinCooldown(lastRun?.LastAlertSentUtc, nowUtc, EmergencyAlertCooldownHours))
+        {
+            return new ScheduleDecision(
+                ScheduleAction.SendMissedWindowAlert,
+                $"Preferred {config.PreferredRotationDay} maintenance window ({startHour:D2}:00–{endHour:D2}:00) passed without rotating '{adHealth.AccountInput}' ({daysLeft} day(s) left). Verify VM uptime or previous pre-flight alerts.");
+        }
+
         return new ScheduleDecision(
             ScheduleAction.None,
             $"No action needed ({daysLeft} day(s) left; next check for {config.PreferredRotationDay} rotation when <= {preferredThreshold} days remain).");
+    }
+
+    public static bool IsInsidePreferredWindow(
+        DateTime nowInTz,
+        DayOfWeek preferredDay,
+        int startHour,
+        int endHour)
+    {
+        if (startHour == endHour)
+        {
+            return nowInTz.DayOfWeek == preferredDay;
+        }
+
+        if (startHour < endHour)
+        {
+            // Normal same-day window, e.g., Friday 02:00 -> 05:00
+            return nowInTz.DayOfWeek == preferredDay &&
+                   nowInTz.Hour >= startHour &&
+                   nowInTz.Hour < endHour;
+        }
+
+        // Cross-midnight window, e.g., Friday 22:00 -> Saturday 02:00
+        var nextDay = (DayOfWeek)(((int)preferredDay + 1) % 7);
+        return (nowInTz.DayOfWeek == preferredDay && nowInTz.Hour >= startHour) ||
+               (nowInTz.DayOfWeek == nextDay && nowInTz.Hour < endHour);
+    }
+
+    private static bool IsWithinMissedWindowGracePeriod(
+        DateTime nowInTz,
+        DayOfWeek preferredDay,
+        int startHour,
+        int endHour)
+    {
+        if (startHour == endHour)
+        {
+            return false;
+        }
+
+        var windowEndDay = startHour < endHour
+            ? preferredDay
+            : (DayOfWeek)(((int)preferredDay + 1) % 7);
+        var normalizedEndHour = endHour % 24;
+        if (endHour == 24)
+        {
+            windowEndDay = (DayOfWeek)(((int)preferredDay + 1) % 7);
+            normalizedEndHour = 0;
+        }
+
+        var daysSinceEndDay = ((int)nowInTz.DayOfWeek - (int)windowEndDay + 7) % 7;
+        var windowEndDate = nowInTz.Date.AddDays(-daysSinceEndDay).AddHours(normalizedEndHour);
+        var elapsed = nowInTz - windowEndDate;
+        return elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromHours(MissedWindowGraceHours);
+    }
+
+    private static DateTime ConvertToScheduleTime(DateTime nowUtc, DateTime fallbackLocal, string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return fallbackLocal;
+        }
+
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId.Trim());
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), tz);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(RotationScheduleEvaluator), $"Invalid TimeZoneId '{timeZoneId}'; falling back to local VM time", ex);
+            return fallbackLocal;
+        }
     }
 
     private static bool IsWithinCooldown(DateTime? lastUtc, DateTime nowUtc, int cooldownHours) =>

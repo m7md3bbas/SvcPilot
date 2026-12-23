@@ -94,6 +94,7 @@ jobs:
           Copy-Item "scripts/Install-SvcPilotService.ps1" "$svcStaging/Install-SvcPilotService.ps1"
           Copy-Item "scripts/Uninstall-SvcPilotService.ps1" "$svcStaging/Uninstall-SvcPilotService.ps1"
           Copy-Item "docs/VM-AUTOMATION-SERVICE.md" "$svcStaging/VM-AUTOMATION-SERVICE.md"
+          Copy-Item "docs/PRODUCTION-LAB-TEST-PLAN.md" "$svcStaging/PRODUCTION-LAB-TEST-PLAN.md"
           Copy-Item "LICENSE" "$svcStaging/LICENSE"
 
           $svcZipName = "SvcPilot-Service-$tag-win-x64.zip"

@@ -1,5 +1,6 @@
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using SvcPilot.Core.Models;
@@ -12,11 +13,13 @@ internal static class Program
     public static async Task<int> Main(string[] args)
     {
         var configPath = GetArgValue(args, "--config");
+        var serviceName = GetArgValue(args, "--service-name") ?? WindowsEventAudit.DefaultSource;
         var configStore = new AutomationConfigStore(configPath);
         var baseLogDir = Path.Combine(
             Path.GetDirectoryName(configStore.FilePath) ?? AutomationConfig.DefaultBaseDirectory,
             "Logs");
         AppDiagnostics.ConfigureLogDirectory(baseLogDir);
+        WindowsEventAudit.ConfigureSource(serviceName);
 
         if (HasFlag(args, "--help") || HasFlag(args, "-h"))
         {
@@ -54,6 +57,16 @@ internal static class Program
             return await RunTestEmailAsync(configStore);
         }
 
+        if (HasFlag(args, "--preflight-check"))
+        {
+            return await RunPreflightCheckAsync(configStore, HasFlag(args, "--demo"));
+        }
+
+        if (HasFlag(args, "--health"))
+        {
+            return RunHealthCheck(configStore);
+        }
+
         if (HasFlag(args, "--run-once") || HasFlag(args, "--force-rotate"))
         {
             var forceRotate = HasFlag(args, "--force-rotate");
@@ -65,7 +78,7 @@ internal static class Program
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddWindowsService(options =>
         {
-            options.ServiceName = "SvcPilotService";
+            options.ServiceName = serviceName;
         });
         builder.Services.AddSingleton(configStore);
         builder.Services.AddHostedService<RotationBackgroundService>();
@@ -109,8 +122,9 @@ internal static class Program
         Console.WriteLine("  2. Copy your servers.json into the ServerInventoryPath (set ExecutionWave 1=DB, 2=App/ERP, 3=Edge).");
         Console.WriteLine("  3. Run as Administrator: SvcPilot.Service.exe --set-ad-password");
         Console.WriteLine("  4. Optional SMTP auth  : SvcPilot.Service.exe --set-smtp-password");
-        Console.WriteLine("  5. Test email          : SvcPilot.Service.exe --test-email");
-        Console.WriteLine("  6. Install service     : scripts\\Install-SvcPilotService.ps1");
+        Console.WriteLine("  5. Verify readiness    : SvcPilot.Service.exe --preflight-check");
+        Console.WriteLine("  6. Test email          : SvcPilot.Service.exe --test-email");
+        Console.WriteLine("  7. Install service     : scripts\\Install-SvcPilotService.ps1");
         return 0;
     }
 
@@ -153,8 +167,13 @@ internal static class Program
         {
             var vault = new MachineVaultStore(config.VaultFilePath);
             vault.SetSecret(slotName, username, pwd);
-            Console.WriteLine($"Saved encrypted secret slot '{slotName}' for '{username}' in {config.VaultFilePath} (DPAPI LocalMachine + SYSTEM/Administrators ACL).");
+            Console.WriteLine($"Saved encrypted secret slot '{slotName}' for '{username}' in {config.VaultFilePath} (DPAPI LocalMachine + flush + backup + SYSTEM/Administrators ACL).");
             return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR: Could not save secret: {ex.Message}");
+            return 1;
         }
         finally
         {
@@ -180,9 +199,24 @@ internal static class Program
 
         try
         {
-            AppDiagnostics.Info(nameof(Program), $"[AUDIT] Vaulted AD password revealed by {Environment.UserDomainName}\\{Environment.UserName} on {Environment.MachineName}.");
+            var caller = $"{Environment.UserDomainName}\\{Environment.UserName}";
+            AppDiagnostics.Info(nameof(Program), $"[AUDIT] Vaulted AD password revealed by {caller} on {Environment.MachineName}.");
+            WindowsEventAudit.WriteVaultReveal(user, caller, config.VaultFilePath);
             Console.WriteLine($"Account : {user}");
             Console.WriteLine($"Password: {new string(pwd)}");
+
+            if (vault.TryGetSecret(MachineVaultStore.SlotAdAccountPending, out var pendingUser, out var pendingPwd))
+            {
+                try
+                {
+                    Console.WriteLine($"[NOTICE] Pending rotation slot also present for '{pendingUser}': {new string(pendingPwd)}");
+                }
+                finally
+                {
+                    Array.Clear(pendingPwd, 0, pendingPwd.Length);
+                }
+            }
+
             return 0;
         }
         finally
@@ -220,46 +254,130 @@ internal static class Program
         }
     }
 
+    private static async Task<int> RunPreflightCheckAsync(AutomationConfigStore configStore, bool demoFlag)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        if (demoFlag)
+        {
+            ApplyDemoOverrides(config);
+        }
+
+        var progress = new Progress<string>(msg => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {msg}"));
+        var report = await RotationBackgroundService.RunPreflightAsync(config, CancellationToken.None, progress);
+
+        Console.WriteLine();
+        Console.WriteLine($"=== SvcPilot Preflight Readiness Check ({report.TargetAccount}) ===");
+        foreach (var item in report.Items)
+        {
+            var tag = item.Severity switch
+            {
+                PreflightSeverity.Pass => "[PASS]",
+                PreflightSeverity.Warning => "[WARN]",
+                _ => "[FAIL]"
+            };
+            Console.WriteLine($"{tag} [{item.Category}] {item.Message}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"Summary: {report.PassCount} passed, {report.WarningCount} warning(s), {report.FailCount} failure(s).");
+        if (report.ConsumerFindings.Count > 0)
+        {
+            Console.WriteLine($"Lockout Risk Warning: {report.ConsumerFindings.Count} Scheduled Task / IIS App Pool consumer(s) detected — review above before enabling rotation!");
+        }
+
+        return report.Passed ? 0 : 2;
+    }
+
+    private static int RunHealthCheck(AutomationConfigStore configStore)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        var healthPath = AutomationCycleRunner.ResolveCompanionPath(config.HealthFilePath, "health.json", config.StateFilePath);
+        var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
+        var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+        var vault = new MachineVaultStore(config.VaultFilePath);
+
+        Console.WriteLine($"Config Path       : {configStore.FilePath}");
+        Console.WriteLine($"Target Account    : {(string.IsNullOrWhiteSpace(config.TargetAccount) ? "(not configured)" : config.TargetAccount)}");
+        Console.WriteLine($"Automation Enabled: {config.Enabled}");
+        Console.WriteLine($"Vault AD Secret   : {(vault.HasSecret(MachineVaultStore.SlotAdAccount) ? "Present" : "Missing")}");
+
+        var healthy = true;
+
+        if (activeJob is not null && activeJob.Phase != RotationJobPhase.Completed)
+        {
+            Console.WriteLine($"Active Job        : {activeJob.JobId} | Phase={activeJob.Phase} | Remaining={activeJob.PendingOrFailedCount}/{activeJob.Services.Count} | ReconcileAttempts={activeJob.ReconciliationAttempts}");
+            if (activeJob.Phase == RotationJobPhase.EscalatedIncomplete)
+            {
+                healthy = false;
+            }
+        }
+        else
+        {
+            Console.WriteLine("Active Job        : None (clean)");
+        }
+
+        if (!File.Exists(healthPath))
+        {
+            Console.WriteLine($"Worker Heartbeat  : Not found ({healthPath}) — service may not have started yet.");
+            return 1;
+        }
+
+        try
+        {
+            var snap = JsonSerializer.Deserialize<WorkerHealthSnapshot>(
+                File.ReadAllText(healthPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+            if (snap is null)
+            {
+                Console.WriteLine("Worker Heartbeat  : Unreadable.");
+                return 1;
+            }
+
+            var ageMinutes = (DateTime.UtcNow - snap.UpdatedUtc).TotalMinutes;
+            var staleThresholdMinutes = Math.Max(60, Math.Clamp(config.CheckIntervalMinutes, 5, 1440) * 2 + 15);
+            var isStale = ageMinutes > staleThresholdMinutes;
+
+            Console.WriteLine($"Service Version   : v{snap.ServiceVersion}");
+            Console.WriteLine($"Last Heartbeat    : {snap.UpdatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} ({ageMinutes:0.0} min ago){(isStale ? " [STALE]" : "")}");
+            Console.WriteLine($"Last Status       : {snap.LastStatus} — {snap.LastSummary}");
+            Console.WriteLine($"Next Check        : {snap.NextCheckUtc?.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            Console.WriteLine($"Consecutive Errors: {snap.ConsecutiveErrors}");
+
+            if (isStale || snap.ConsecutiveErrors >= 3)
+            {
+                healthy = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Worker Heartbeat  : Error reading heartbeat ({ex.Message})");
+            return 1;
+        }
+
+        Console.WriteLine($"Overall Health    : {(healthy ? "HEALTHY" : "DEGRADED")}");
+        return healthy ? 0 : 1;
+    }
+
     private static async Task<int> RunOnceInteractiveAsync(AutomationConfigStore configStore, bool forceRotate, bool demoFlag)
     {
         var config = configStore.LoadOrCreateDefault();
         if (demoFlag)
         {
-            config.IsDemoMode = true;
-            config.Enabled = true;
-            config.PostRotationVerificationDelaySeconds = 1;
-            config.Resilience = new BatchResilienceOptions
-            {
-                EnableWaveOrdering = true,
-                MaxTransientRetries = 2,
-                BaseRetryDelayMs = 50,
-                InterWaveStabilizationDelayMs = 200,
-                PostAdChangeReplicationDelayMs = 150
-            };
-
-            if (string.IsNullOrWhiteSpace(config.TargetAccount))
-            {
-                config.TargetAccount = @"CONTOSO\svc_bi_prod";
-            }
-
-            var inv = new ServerInventoryStore(config.ServerInventoryPath);
-            if (!File.Exists(inv.FilePath))
-            {
-                inv.Save(DemoBackendProvider.CreateDemoServers());
-            }
-
-            var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
-            if (!vault.HasSecret(MachineVaultStore.SlotAdAccount))
-            {
-                vault.SetSecret(MachineVaultStore.SlotAdAccount, config.TargetAccount, "CurrentDemoP@ss1!".AsSpan());
-            }
+            ApplyDemoOverrides(config);
         }
 
         var progress = new Progress<string>(msg => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {msg}"));
         var report = await RotationBackgroundService.RunSingleCycleAsync(config, forceRotate, CancellationToken.None, progress);
+        WindowsEventAudit.WriteCycleReport(report);
 
         Console.WriteLine();
         Console.WriteLine($"Result  : {report.Status}");
+        if (!string.IsNullOrWhiteSpace(report.JobId))
+        {
+            Console.WriteLine($"JobId   : {report.JobId}{(report.WasReconciliationResume ? $" (Reconcile #{report.ReconciliationAttempt})" : string.Empty)}");
+        }
+
         Console.WriteLine($"Summary : {report.Summary}");
         if (!string.IsNullOrWhiteSpace(report.AuditCsvPath))
         {
@@ -276,6 +394,38 @@ internal static class Program
         }
 
         return report.Status is AutomationRunStatus.Succeeded or AutomationRunStatus.Skipped ? 0 : 2;
+    }
+
+    private static void ApplyDemoOverrides(AutomationConfig config)
+    {
+        config.IsDemoMode = true;
+        config.Enabled = true;
+        config.PostRotationVerificationDelaySeconds = 1;
+        config.Resilience = new BatchResilienceOptions
+        {
+            EnableWaveOrdering = true,
+            MaxTransientRetries = 2,
+            BaseRetryDelayMs = 50,
+            InterWaveStabilizationDelayMs = 200,
+            PostAdChangeReplicationDelayMs = 150
+        };
+
+        if (string.IsNullOrWhiteSpace(config.TargetAccount))
+        {
+            config.TargetAccount = @"CONTOSO\svc_bi_prod";
+        }
+
+        var inv = new ServerInventoryStore(config.ServerInventoryPath);
+        if (!File.Exists(inv.FilePath))
+        {
+            inv.Save(DemoBackendProvider.CreateDemoServers());
+        }
+
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+        if (!vault.HasSecret(MachineVaultStore.SlotAdAccount))
+        {
+            vault.SetSecret(MachineVaultStore.SlotAdAccount, config.TargetAccount, "CurrentDemoP@ss1!".AsSpan());
+        }
     }
 
     private static char[] ReadPasswordMasked()
@@ -342,16 +492,19 @@ internal static class Program
         sb.AppendLine("SvcPilot Automation Service — Headless Windows Service & CLI");
         sb.AppendLine();
         sb.AppendLine("Usage:");
-        sb.AppendLine("  SvcPilot.Service.exe                       Run as Windows Service (or interactive daemon)");
-        sb.AppendLine("  SvcPilot.Service.exe --init-config         Create starter C:\\ProgramData\\SvcPilot\\automation.json & servers.json");
-        sb.AppendLine("  SvcPilot.Service.exe --set-ad-password     Store rotating AD account password in encrypted vault (Admin)");
+        sb.AppendLine("  SvcPilot.Service.exe                         Run as Windows Service (or interactive daemon)");
+        sb.AppendLine("  SvcPilot.Service.exe --init-config           Create starter automation.json & servers.json");
+        sb.AppendLine("  SvcPilot.Service.exe --set-ad-password       Store rotating AD account password in encrypted vault (Admin)");
         sb.AppendLine("  SvcPilot.Service.exe --set-connectas-password Store optional separate WMI admin credentials (Admin)");
-        sb.AppendLine("  SvcPilot.Service.exe --set-smtp-password   Store SMTP / Exchange / Microsoft 365 password (Admin)");
-        sb.AppendLine("  SvcPilot.Service.exe --reveal-ad-password  Audited reveal of current vaulted AD password (Admin)");
-        sb.AppendLine("  SvcPilot.Service.exe --test-email          Send a test email using configured SMTP settings");
-        sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]   Evaluate schedule once and exit");
-        sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation + verification immediately");
-        sb.AppendLine("  --config <path>                            Optional custom automation.json path");
+        sb.AppendLine("  SvcPilot.Service.exe --set-smtp-password     Store SMTP / Exchange / Microsoft 365 password (Admin)");
+        sb.AppendLine("  SvcPilot.Service.exe --reveal-ad-password    Event-Log audited reveal of vaulted AD password (Admin)");
+        sb.AppendLine("  SvcPilot.Service.exe --preflight-check [--demo] Read-only AD, WMI, SQL WMI, Scheduled Task & IIS App Pool check");
+        sb.AppendLine("  SvcPilot.Service.exe --health                Check worker heartbeat, vault status, and active jobs");
+        sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
+        sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
+        sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");
+        sb.AppendLine("  --config <path>                              Custom automation.json path (for multi-AD instances)");
+        sb.AppendLine("  --service-name <name>                        Custom Windows Service / Event Log source name");
         Console.WriteLine(sb.ToString());
     }
 }

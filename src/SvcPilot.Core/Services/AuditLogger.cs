@@ -85,6 +85,48 @@ public static class AuditLogger
         return filePath;
     }
 
+    /// <summary>
+    /// Removes SvcPilot CSV audit snapshots older than <paramref name="retentionDays"/> days.
+    /// Set <paramref name="retentionDays"/> &lt;= 0 to disable automatic cleanup.
+    /// </summary>
+    public static int PruneOldAuditFiles(string auditDirectory, int retentionDays)
+    {
+        if (retentionDays <= 0 || string.IsNullOrWhiteSpace(auditDirectory) || !Directory.Exists(auditDirectory))
+        {
+            return 0;
+        }
+
+        var safeDays = Math.Clamp(retentionDays, 7, 3650);
+        var cutoffUtc = DateTime.UtcNow.AddDays(-safeDays);
+        var deleted = 0;
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(auditDirectory, "svcpilot_*.csv"))
+            {
+                try
+                {
+                    var lastWriteUtc = File.GetLastWriteTimeUtc(file);
+                    if (lastWriteUtc < cutoffUtc)
+                    {
+                        File.Delete(file);
+                        deleted++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Warn(nameof(AuditLogger), $"Could not prune expired audit file '{file}'", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(AuditLogger), $"Audit retention scan failed in '{auditDirectory}'", ex);
+        }
+
+        return deleted;
+    }
+
     private static string Csv(string? value)
     {
         var safe = value ?? string.Empty;

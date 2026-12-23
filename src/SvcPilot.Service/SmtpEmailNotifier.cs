@@ -108,18 +108,25 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
                 try
                 {
                     await smtp.SendMailAsync(message, cancellationToken);
+                    if (email.IncludeNewPasswordInEmail && report.AdPasswordRotated && !rotatedPasswordIfAllowed.IsEmpty)
+                    {
+                        WindowsEventAudit.WritePasswordEmailedAudit(report.TargetAccount, recipientCount, email.SmtpHost);
+                    }
+
                     var retryNote = attempt > 1 ? $" (succeeded on attempt {attempt}/{maxSendAttempts})" : string.Empty;
                     return (true, $"Sent Outlook/SMTP notification to {recipientCount} recipient(s) via {email.SmtpHost}{retryNote}.");
                 }
                 catch (SmtpException ex) when (attempt < maxSendAttempts && IsTransientSmtpError(ex))
                 {
-                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in 5s", ex);
-                    await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                    var delaySec = 5 * (1 << (attempt - 1));
+                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in {delaySec}s", ex);
+                    await Task.Delay(TimeSpan.FromSeconds(delaySec), cancellationToken);
                 }
                 catch (IOException ex) when (attempt < maxSendAttempts)
                 {
-                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP network I/O failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in 5s", ex);
-                    await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                    var delaySec = 5 * (1 << (attempt - 1));
+                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP network I/O failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in {delaySec}s", ex);
+                    await Task.Delay(TimeSpan.FromSeconds(delaySec), cancellationToken);
                 }
             }
 

@@ -276,6 +276,28 @@ public sealed class BatchOrchestrator
                     report.PreFlightReachabilityPassed = true;
                     progress?.Report($"All {rotationServers.Count} server(s) reachable.");
 
+                    // Write-ahead persistence: durably stage the new password BEFORE touching Active Directory!
+                    // If the vault/disk write fails here, abort cleanly with AD untouched.
+                    if (request.OnBeforeAdPasswordChange is not null)
+                    {
+                        try
+                        {
+                            request.OnBeforeAdPasswordChange(request.PasswordChars);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppDiagnostics.Error(nameof(BatchOrchestrator), "OnBeforeAdPasswordChange write-ahead hook failed; aborting before AD change", ex);
+                            var err = $"Aborted BEFORE changing AD password: could not durably stage new password in vault ({ex.Message}).";
+                            report.AdPasswordChangePerformed = false;
+                            report.AdPasswordChangeSucceeded = false;
+                            report.AdPasswordChangeMessage = err;
+                            progress?.Report(err);
+                            AddAbortedOutcomes(report, targeted, request, err);
+                            report.CompletedAt = DateTime.Now;
+                            return report;
+                        }
+                    }
+
                     // Stage 3: Change Active Directory password (Old + New — no Domain Admin required)
                     report.AdPasswordChangePerformed = true;
                     progress?.Report($"[Stage 3/4] Changing Active Directory password for '{rotatedAccount}'...");
@@ -434,7 +456,7 @@ public sealed class BatchOrchestrator
                     await serverThrottle.WaitAsync(cancellationToken);
                     try
                     {
-                        return await ProcessSingleServerSequentiallyAsync(
+                        var serverOutcomes = await ProcessSingleServerSequentiallyAsync(
                             servicesOnServer,
                             request,
                             resilience,
@@ -445,6 +467,20 @@ public sealed class BatchOrchestrator
                             () => Interlocked.Increment(ref completedCount),
                             progress,
                             cancellationToken);
+
+                        if (!request.DryRun && request.OnServerCompleted is not null && servicesOnServer.Count > 0)
+                        {
+                            try
+                            {
+                                request.OnServerCompleted(servicesOnServer[0].ServerName, serverOutcomes);
+                            }
+                            catch (Exception ex)
+                            {
+                                AppDiagnostics.Warn(nameof(BatchOrchestrator), $"OnServerCompleted checkpoint callback failed for '{servicesOnServer[0].ServerName}'", ex);
+                            }
+                        }
+
+                        return serverOutcomes;
                     }
                     finally
                     {
@@ -726,7 +762,7 @@ public sealed class BatchOrchestrator
 
                 if (attempt > 1)
                 {
-                    var delayMs = baseDelayMs * (attempt - 1);
+                    var delayMs = ComputeExponentialBackoffMs(baseDelayMs, retryNumber: attempt - 1);
                     progress?.Report($"[Retry {attempt - 1}/{resilience.EffectiveMaxRetries}] {serverTag} -> {svc.DisplayName} (waiting {delayMs / 1000.0:0.#}s after transient error)...");
                     if (delayMs > 0)
                     {
@@ -1037,6 +1073,20 @@ public sealed class BatchOrchestrator
                 Message = message
             });
         }
+    }
+
+    public static int ComputeExponentialBackoffMs(int baseDelayMs, int retryNumber)
+    {
+        if (baseDelayMs <= 0)
+        {
+            return 0;
+        }
+
+        var exp = Math.Clamp(retryNumber - 1, 0, 6);
+        var raw = (long)baseDelayMs << exp;
+        var capped = (int)Math.Min(60_000, raw);
+        var jitter = capped >= 100 ? Random.Shared.Next(0, Math.Max(1, capped / 5)) : 0;
+        return Math.Min(60_000, capped + jitter);
     }
 
     private static string ResolveAccountName(ServiceItem service, string? accountOverride)
