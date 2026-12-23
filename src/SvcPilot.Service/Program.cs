@@ -67,6 +67,13 @@ internal static class Program
             return RunHealthCheck(configStore);
         }
 
+        if (HasFlag(args, "--check-update"))
+        {
+            var sendNotify = HasFlag(args, "--notify");
+            var sourceOverride = GetArgValue(args, "--source");
+            return await RunCheckUpdateAsync(configStore, sendNotify, sourceOverride);
+        }
+
         if (HasFlag(args, "--run-once") || HasFlag(args, "--force-rotate"))
         {
             var forceRotate = HasFlag(args, "--force-rotate");
@@ -359,6 +366,77 @@ internal static class Program
         return healthy ? 0 : 1;
     }
 
+    private static async Task<int> RunCheckUpdateAsync(
+        AutomationConfigStore configStore,
+        bool sendEmailIfAvailable,
+        string? sourceOverride)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+        var notifier = new SmtpEmailNotifier(vault);
+        var checker = new ReleaseUpdateChecker();
+
+        var (_, info, emailSent, message) = await checker.CheckAndMaybeNotifyAsync(
+            config,
+            notifier,
+            forceCheckNow: true,
+            allowEmailNotification: sendEmailIfAvailable,
+            sourceOverride: sourceOverride);
+
+        if (info is null || !info.Succeeded)
+        {
+            Console.Error.WriteLine($"Update check failed: {info?.ErrorMessage ?? message}");
+            return 1;
+        }
+
+        Console.WriteLine($"Installed Version : v{info.CurrentVersion}");
+        Console.WriteLine($"Latest Release    : v{info.LatestVersion} ({info.ReleaseName})");
+        Console.WriteLine($"Source            : {info.Source}");
+        if (info.PublishedAtUtc is DateTime pub)
+        {
+            Console.WriteLine($"Published (UTC)   : {pub:yyyy-MM-dd HH:mm} UTC");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.ReleaseUrl))
+        {
+            Console.WriteLine($"Release Page      : {info.ReleaseUrl}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.InstallerDownloadUrl))
+        {
+            Console.WriteLine($"Installer Asset   : {info.InstallerDownloadUrl}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.InstallerSha256))
+        {
+            Console.WriteLine($"Installer SHA-256 : {info.InstallerSha256}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine(info.IsUpdateAvailable
+            ? $"Status            : UPDATE AVAILABLE (v{info.CurrentVersion} -> v{info.LatestVersion})"
+            : "Status            : UP TO DATE");
+
+        if (info.IsUpdateAvailable)
+        {
+            Console.WriteLine("Upgrade safely from your IT workstation (no auto-download on VM):");
+            var installerFile = string.IsNullOrWhiteSpace(info.InstallerFileName)
+                ? $"SvcPilot-Setup-v{info.LatestVersion}-win-x64.exe"
+                : info.InstallerFileName;
+            var hashArg = string.IsNullOrWhiteSpace(info.InstallerSha256)
+                ? string.Empty
+                : $" -ExpectedSha256 \"{info.InstallerSha256}\"";
+            Console.WriteLine($"  .\\scripts\\Update-SvcPilotRemote.ps1 -Computers \"{Environment.MachineName}\" -InstallerPath \"C:\\Path\\To\\{installerFile}\"{hashArg}");
+        }
+
+        if (sendEmailIfAvailable && emailSent)
+        {
+            Console.WriteLine("Email Alert       : Sent to configured IT recipients.");
+        }
+
+        return 0;
+    }
+
     private static async Task<int> RunOnceInteractiveAsync(AutomationConfigStore configStore, bool forceRotate, bool demoFlag)
     {
         var config = configStore.LoadOrCreateDefault();
@@ -502,6 +580,7 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --reveal-ad-password    Event-Log audited reveal of vaulted AD password (Admin)");
         sb.AppendLine("  SvcPilot.Service.exe --preflight-check [--demo] Read-only AD, WMI, SQL WMI, Scheduled Task & IIS App Pool check");
         sb.AppendLine("  SvcPilot.Service.exe --health                Check worker heartbeat, vault status, and active jobs");
+        sb.AppendLine("  SvcPilot.Service.exe --check-update [--notify] [--source <url|path>] Read-only release update check");
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
         sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
         sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");

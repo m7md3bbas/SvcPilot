@@ -84,6 +84,7 @@ jobs:
           Copy-Item "SECURITY.md" "$staging/SECURITY.md"
           Copy-Item "LICENSE" "$staging/LICENSE"
           Copy-Item "servers.example.json" "$staging/servers.example.json"
+          Copy-Item "scripts/Update-SvcPilotRemote.ps1" "$staging/Update-SvcPilotRemote.ps1"
 
           $zipName = "SvcPilot-$tag-win-x64.zip"
           Compress-Archive -Path "$staging/*" -DestinationPath "dist/$zipName" -Force
@@ -93,6 +94,7 @@ jobs:
           Copy-Item "dist/service-win-x64/SvcPilot.Service.exe" "$svcStaging/SvcPilot.Service.exe"
           Copy-Item "scripts/Install-SvcPilotService.ps1" "$svcStaging/Install-SvcPilotService.ps1"
           Copy-Item "scripts/Uninstall-SvcPilotService.ps1" "$svcStaging/Uninstall-SvcPilotService.ps1"
+          Copy-Item "scripts/Update-SvcPilotRemote.ps1" "$svcStaging/Update-SvcPilotRemote.ps1"
           Copy-Item "docs/VM-AUTOMATION-SERVICE.md" "$svcStaging/VM-AUTOMATION-SERVICE.md"
           Copy-Item "docs/PRODUCTION-LAB-TEST-PLAN.md" "$svcStaging/PRODUCTION-LAB-TEST-PLAN.md"
           Copy-Item "LICENSE" "$svcStaging/LICENSE"

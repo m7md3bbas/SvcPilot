@@ -177,6 +177,75 @@ public static class EmailReportFormatter
         return sb.ToString();
     }
 
+    public static string BuildUpdateAvailableSubject(ReleaseUpdateInfo info) =>
+        $"[SvcPilot UPDATE] New release v{info.LatestVersion} available (installed: v{info.CurrentVersion}) — {Environment.MachineName}";
+
+    public static string BuildUpdateAvailableHtmlBody(ReleaseUpdateInfo info, string machineName)
+    {
+        var host = string.IsNullOrWhiteSpace(machineName) ? Environment.MachineName : machineName;
+        var installerFile = string.IsNullOrWhiteSpace(info.InstallerFileName)
+            ? $"SvcPilot-Setup-v{info.LatestVersion}-win-x64.exe"
+            : info.InstallerFileName;
+
+        var pushCmd = string.IsNullOrWhiteSpace(info.InstallerSha256)
+            ? $".\\scripts\\Update-SvcPilotRemote.ps1 -Computers \"{host}\" -InstallerPath \"C:\\Path\\To\\{installerFile}\""
+            : $".\\scripts\\Update-SvcPilotRemote.ps1 -Computers \"{host}\" -InstallerPath \"C:\\Path\\To\\{installerFile}\" -ExpectedSha256 \"{info.InstallerSha256}\"";
+
+        var sb = new StringBuilder(1536);
+        sb.AppendLine("<!DOCTYPE html><html><body style=\"font-family:'Segoe UI',Arial,sans-serif;color:#111827;font-size:14px;line-height:1.5;\">");
+        sb.AppendLine("<div style=\"background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:14px 18px;margin-bottom:16px;\">");
+        sb.AppendLine($"<div style=\"font-size:16px;font-weight:700;color:#1E40AF;\">New SvcPilot Release Available: v{Enc(info.LatestVersion)}</div>");
+        sb.AppendLine("<div style=\"margin-top:4px;color:#1E40AF;\">Read-only notification only — SvcPilot never auto-downloads or auto-installs unsigned binaries in the background.</div>");
+        sb.AppendLine("</div>");
+
+        sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;max-width:740px;margin-bottom:16px;\">");
+        AppendKvRow(sb, "Management VM", host);
+        AppendKvRow(sb, "Installed Version", $"v{info.CurrentVersion}");
+        AppendKvRow(sb, "Latest Release", string.IsNullOrWhiteSpace(info.ReleaseName) ? $"v{info.LatestVersion}" : $"{info.ReleaseName} (v{info.LatestVersion})");
+        if (info.PublishedAtUtc is DateTime pub)
+        {
+            AppendKvRow(sb, "Published (UTC)", $"{pub:yyyy-MM-dd HH:mm} UTC");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.ReleaseUrl))
+        {
+            sb.AppendLine("<tr>");
+            sb.AppendLine("<td style=\"border-bottom:1px solid #E5E7EB;padding:6px 12px 6px 0;font-weight:600;color:#374151;width:210px;\">Release Page</td>");
+            sb.AppendLine($"<td style=\"border-bottom:1px solid #E5E7EB;padding:6px 0;\"><a href=\"{Enc(info.ReleaseUrl)}\">{Enc(info.ReleaseUrl)}</a></td>");
+            sb.AppendLine("</tr>");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.InstallerDownloadUrl))
+        {
+            AppendKvRow(sb, "Installer Asset", info.InstallerDownloadUrl);
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.InstallerSha256))
+        {
+            AppendKvRow(sb, "Installer SHA-256", info.InstallerSha256);
+        }
+
+        sb.AppendLine("</table>");
+
+        if (!string.IsNullOrWhiteSpace(info.ReleaseNotesSummary))
+        {
+            sb.AppendLine("<div style=\"background:#F9FAFB;border:1px solid #E5E7EB;border-radius:6px;padding:12px 14px;margin-bottom:16px;\">");
+            sb.AppendLine("<div style=\"font-weight:700;margin-bottom:6px;color:#374151;\">Release Highlights</div>");
+            sb.AppendLine($"<pre style=\"margin:0;white-space:pre-wrap;font-family:'Segoe UI',Arial,sans-serif;font-size:13px;color:#374151;\">{Enc(info.ReleaseNotesSummary)}</pre>");
+            sb.AppendLine("</div>");
+        }
+
+        sb.AppendLine("<div style=\"background:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;padding:12px 14px;margin-bottom:14px;\">");
+        sb.AppendLine("<div style=\"font-weight:700;margin-bottom:6px;color:#111827;\">How to Upgrade Safely (Admin-Initiated Silent Push)</div>");
+        sb.AppendLine("<div style=\"font-size:12.5px;color:#4B5563;margin-bottom:6px;\">Run from your IT workstation after downloading and reviewing the installer:</div>");
+        sb.AppendLine($"<div style=\"font-family:Consolas,monospace;font-size:12.5px;background:#FFFFFF;border:1px solid #E2E8F0;padding:8px 10px;border-radius:4px;\">{Enc(pushCmd)}</div>");
+        sb.AppendLine("</div>");
+
+        sb.AppendLine("<p style=\"color:#9CA3AF;font-size:11px;margin-top:16px;\">Sent automatically by SvcPilot Automation Service (passive read-only update check — you will not be alerted again for this version).</p>");
+        sb.AppendLine("</body></html>");
+        return sb.ToString();
+    }
+
     public static string BuildSuggestedAction(string errorMessage)
     {
         var category = ResilienceClassifier.Classify(errorMessage);

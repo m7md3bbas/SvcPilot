@@ -6,7 +6,7 @@
 > Keeping SMTP email alerting exclusively inside `SvcPilot.Service.exe` keeps the portable `SvcPilot.exe` desktop app **100% offline**.
 
 > **Recommended — 1-Click Pro Installer & Guided Setup Wizard (No JSON or PowerShell Needed!):**
-> Run **`SvcPilot-Setup-v2.0.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
+> Run **`SvcPilot-Setup-v2.1.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
 
 ---
 
@@ -76,7 +76,34 @@
 | `SvcPilot.Service.exe --set-ad-password` | Save/update rotating AD account password in `vault.dpapi` (Admin) |
 | `SvcPilot.Service.exe --set-smtp-password` | Save/update SMTP password in `vault.dpapi` (Admin) |
 | `SvcPilot.Service.exe --reveal-ad-password` | Audited reveal of current rotated AD password on the VM (Admin) |
+| `SvcPilot.Service.exe --preflight-check` | Read-only check of AD, WMI, SQL WMI, Scheduled Tasks & IIS App Pools |
+| `SvcPilot.Service.exe --health` | Check worker heartbeat, vault status, and active reconciliation jobs |
+| `SvcPilot.Service.exe --check-update` | Read-only release update check (GitHub HTTPS or internal UNC `latest.json`) |
 | `SvcPilot.Service.exe --test-email` | Send a test Outlook/SMTP email immediately |
 | `SvcPilot.Service.exe --run-once` | Run one schedule evaluation cycle interactively |
 | `SvcPilot.Service.exe --force-rotate --demo` | Run a safe simulated end-to-end rotation in Demo Mode |
+| `scripts\Update-SvcPilotRemote.ps1` | Push a SHA-256-verified silent upgrade remotely to one or more VMs over WinRM |
 | `scripts\Uninstall-SvcPilotService.ps1` | Stop and uninstall `SvcPilotService` |
+
+---
+
+## 4. Safe Remote Updates & Passive Release Alerts
+
+To protect corporate endpoints from antivirus heuristics and prevent unattended restarts during active rotations, SvcPilot **never** auto-downloads or auto-executes unsigned installers from the internet. Instead, it combines two enterprise-safe mechanisms:
+
+1. **Admin-Initiated Silent Remote Push (`scripts\Update-SvcPilotRemote.ps1`):**
+   From your IT workstation (no internet required on target VMs):
+   ```powershell
+   .\scripts\Update-SvcPilotRemote.ps1 `
+     -Computers "VM-MGMT-01","VM-MGMT-02" `
+     -InstallerPath "C:\Downloads\SvcPilot-Setup-v2.1.0-win-x64.exe"
+   ```
+   - Automatically checks `SHA256SUMS.txt` (or `-ExpectedSha256`) locally **and** on the remote VM after transfer over WinRM (`Copy-Item -ToSession`).
+   - Refuses to interrupt any VM that has an active in-progress rotation (`active-job.json`) unless `-Force` is passed.
+   - Supports `-DryRun` to inspect installed versions and active jobs first without making changes.
+   - Stops extra multi-AD `SvcPilotService-*` instances cleanly, runs `/VERYSILENT /NORESTART`, preserves `C:\ProgramData\SvcPilot*`, and restarts all services.
+
+2. **Opt-In Passive Release Update Alerts (`SvcPilot.Service.exe --check-update`):**
+   - Enable **Release Update Alerts (Read-Only)** in the Desktop **VM Automation** tab (or `"UpdateCheck": { "Enabled": true }` in `automation.json`).
+   - Checks either the official HTTPS GitHub Releases API or an air-gapped internal UNC manifest (`\\FILESERVER\SvcPilotUpdates\latest.json`) once every 24 hours.
+   - Emails IT **once per new version** with the changelog, installer SHA-256 hash, and ready-to-paste `Update-SvcPilotRemote.ps1` command, and logs Event ID `1020` in Windows Event Viewer.

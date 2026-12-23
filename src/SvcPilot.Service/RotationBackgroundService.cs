@@ -88,6 +88,9 @@ public sealed class RotationBackgroundService : BackgroundService
 
                 WindowsEventAudit.WriteCycleReport(report);
                 WriteHealthSnapshot(config, report.Status.ToString(), report.Summary, DateTime.UtcNow.AddMinutes(intervalMinutes));
+
+                // Passive, read-only release update check (never blocks or affects password rotations)
+                await RunPassiveUpdateCheckIfDueAsync(config, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -118,6 +121,46 @@ public sealed class RotationBackgroundService : BackgroundService
 
         _logger.LogInformation("SvcPilot Automation Service stopped cleanly.");
         WindowsEventAudit.WriteInfo(WindowsEventAudit.EventServiceLifecycle, "SvcPilot Automation Service stopped cleanly.");
+    }
+
+    private async Task RunPassiveUpdateCheckIfDueAsync(AutomationConfig config, CancellationToken stoppingToken)
+    {
+        if (config.UpdateCheck is null || !config.UpdateCheck.Enabled || config.IsDemoMode)
+        {
+            return;
+        }
+
+        try
+        {
+            var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+            var notifier = new SmtpEmailNotifier(vault);
+            var checker = new ReleaseUpdateChecker();
+
+            var (checkedNow, info, emailSent, message) = await checker.CheckAndMaybeNotifyAsync(
+                config,
+                notifier,
+                forceCheckNow: false,
+                allowEmailNotification: true,
+                cancellationToken: stoppingToken);
+
+            if (checkedNow)
+            {
+                _logger.LogInformation("Release update check: {Message} (EmailSent={EmailSent})", message, emailSent);
+                if (info is not null && !info.Succeeded)
+                {
+                    AppDiagnostics.Warn(nameof(RotationBackgroundService), $"Passive update check failed: {info.ErrorMessage}");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Normal shutdown
+        }
+        catch (Exception ex)
+        {
+            // Never let update check errors degrade worker health or block rotations
+            AppDiagnostics.Warn(nameof(RotationBackgroundService), "Passive release update check encountered an error", ex);
+        }
     }
 
     private void WriteHealthSnapshot(

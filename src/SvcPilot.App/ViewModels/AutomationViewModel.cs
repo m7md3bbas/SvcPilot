@@ -89,6 +89,12 @@ public sealed class AutomationViewModel : ViewModelBase
     private bool _includeNewPasswordInEmail;
     private bool _attachAuditCsv = true;
 
+    // Passive release update alerts (read-only, run by SvcPilot.Service.exe)
+    private bool _updateCheckEnabled;
+    private string _updateSourceUrl = UpdateCheckConfig.DefaultGitHubLatestUrl;
+    private int _updateCheckIntervalHours = 24;
+    private bool _updateNotifyByEmail = true;
+
     // Output console
     private string _actionOutputText = string.Empty;
     private string _actionStatusBadge = string.Empty;
@@ -134,6 +140,7 @@ public sealed class AutomationViewModel : ViewModelBase
         RunTestEmailCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Test Email", "--test-email"), () => !IsRunningAction && HasServiceExe);
         RunDemoRotationCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Safe Demo Rotation", "--force-rotate --demo"), () => !IsRunningAction && HasServiceExe);
         RunHealthCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Worker Health Check", "--health"), () => !IsRunningAction && HasServiceExe);
+        RunCheckUpdateCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Release Update Check", "--check-update"), () => !IsRunningAction && HasServiceExe);
         ClearOutputCommand = new RelayCommand(() => { ActionOutputText = string.Empty; ActionStatusBadge = string.Empty; });
         OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
         OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
@@ -156,6 +163,7 @@ public sealed class AutomationViewModel : ViewModelBase
     public AsyncRelayCommand RunTestEmailCommand { get; }
     public AsyncRelayCommand RunDemoRotationCommand { get; }
     public AsyncRelayCommand RunHealthCommand { get; }
+    public AsyncRelayCommand RunCheckUpdateCommand { get; }
     public RelayCommand ClearOutputCommand { get; }
     public RelayCommand OpenDataFolderCommand { get; }
     public RelayCommand OpenLogsFolderCommand { get; }
@@ -517,6 +525,30 @@ public sealed class AutomationViewModel : ViewModelBase
         set { if (SetProperty(ref _attachAuditCsv, value)) MarkDirty(); }
     }
 
+    public bool UpdateCheckEnabled
+    {
+        get => _updateCheckEnabled;
+        set { if (SetProperty(ref _updateCheckEnabled, value)) MarkDirty(); }
+    }
+
+    public string UpdateSourceUrl
+    {
+        get => _updateSourceUrl;
+        set { if (SetProperty(ref _updateSourceUrl, value)) MarkDirty(); }
+    }
+
+    public int UpdateCheckIntervalHours
+    {
+        get => _updateCheckIntervalHours;
+        set { if (SetProperty(ref _updateCheckIntervalHours, Math.Clamp(value, 1, 168))) MarkDirty(); }
+    }
+
+    public bool UpdateNotifyByEmail
+    {
+        get => _updateNotifyByEmail;
+        set { if (SetProperty(ref _updateNotifyByEmail, value)) MarkDirty(); }
+    }
+
     public bool HasUnsavedChanges
     {
         get => _hasUnsavedChanges;
@@ -689,6 +721,14 @@ public sealed class AutomationViewModel : ViewModelBase
             RecipientsText = string.Join(Environment.NewLine, cfg.Email.ToAddresses ?? new List<string>());
             IncludeNewPasswordInEmail = cfg.Email.IncludeNewPasswordInEmail;
             AttachAuditCsv = cfg.Email.AttachAuditCsv;
+
+            var upd = cfg.UpdateCheck ?? new UpdateCheckConfig();
+            UpdateCheckEnabled = upd.Enabled;
+            UpdateSourceUrl = string.IsNullOrWhiteSpace(upd.SourceUrlOrPath)
+                ? UpdateCheckConfig.DefaultGitHubLatestUrl
+                : upd.SourceUrlOrPath;
+            UpdateCheckIntervalHours = Math.Clamp(upd.CheckIntervalHours, 1, 168);
+            UpdateNotifyByEmail = upd.NotifyByEmail;
         }
         finally
         {
@@ -956,6 +996,7 @@ public sealed class AutomationViewModel : ViewModelBase
             ActiveJobFilePath = string.IsNullOrWhiteSpace(_loadedConfig.ActiveJobFilePath) ? baseCfg.ActiveJobFilePath : _loadedConfig.ActiveJobFilePath,
             JobHistoryFilePath = string.IsNullOrWhiteSpace(_loadedConfig.JobHistoryFilePath) ? baseCfg.JobHistoryFilePath : _loadedConfig.JobHistoryFilePath,
             HealthFilePath = string.IsNullOrWhiteSpace(_loadedConfig.HealthFilePath) ? baseCfg.HealthFilePath : _loadedConfig.HealthFilePath,
+            UpdateStateFilePath = string.IsNullOrWhiteSpace(_loadedConfig.UpdateStateFilePath) ? baseCfg.UpdateStateFilePath : _loadedConfig.UpdateStateFilePath,
             TimeZoneId = SelectedTimeZone.Id,
             PreferredDomainController = PreferredDomainController.Trim(),
             PreferredRotationDay = PreferredRotationDay,
@@ -988,6 +1029,16 @@ public sealed class AutomationViewModel : ViewModelBase
                 SmtpUsername = SmtpUsername.Trim(),
                 IncludeNewPasswordInEmail = IncludeNewPasswordInEmail,
                 AttachAuditCsv = AttachAuditCsv
+            },
+            UpdateCheck = new UpdateCheckConfig
+            {
+                Enabled = UpdateCheckEnabled,
+                SourceUrlOrPath = string.IsNullOrWhiteSpace(UpdateSourceUrl)
+                    ? UpdateCheckConfig.DefaultGitHubLatestUrl
+                    : UpdateSourceUrl.Trim(),
+                CheckIntervalHours = UpdateCheckIntervalHours,
+                NotifyByEmail = UpdateNotifyByEmail,
+                IncludePrereleases = _loadedConfig.UpdateCheck?.IncludePrereleases ?? false
             }
         };
     }
@@ -1038,5 +1089,6 @@ public sealed class AutomationViewModel : ViewModelBase
         RunTestEmailCommand.RaiseCanExecuteChanged();
         RunDemoRotationCommand.RaiseCanExecuteChanged();
         RunHealthCommand.RaiseCanExecuteChanged();
+        RunCheckUpdateCommand.RaiseCanExecuteChanged();
     }
 }

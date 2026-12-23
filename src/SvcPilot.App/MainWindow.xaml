@@ -1448,6 +1448,47 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- CARD 4B: Passive Release Update Alerts (Read-Only) -->
+                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,12">
+                                <CheckBox DockPanel.Dock="Right"
+                                          Style="{StaticResource FluentToggleStyle}"
+                                          IsChecked="{Binding UpdateCheckEnabled}" />
+                                <StackPanel Margin="0,0,16,0">
+                                    <TextBlock Text="Release Update Alerts (Read-Only)"
+                                               FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <TextBlock Text="Checks GitHub Releases or an internal \\SERVER\share\latest.json and emails IT once per new version. Never downloads or executes binaries automatically."
+                                               FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="120" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Update Source (HTTPS GitHub Releases URL or internal UNC latest.json)"
+                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding UpdateSourceUrl, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}" Height="34" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Check Every (hrs)"
+                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding UpdateCheckIntervalHours, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}" Height="34" />
+                                </StackPanel>
+                            </Grid>
+
+                            <CheckBox Content="Email IT team when a newer release is available (includes SHA-256 &amp; Update-SvcPilotRemote.ps1 command)"
+                                      IsChecked="{Binding UpdateNotifyByEmail}"
+                                      FontSize="12.5" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- CARD 5: Read-Only Verification & Live Output Console -->
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>
@@ -1475,6 +1516,11 @@
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RunHealthCommand}"
                                         Margin="0,0,8,6" />
+                                <Button Content="Check for Updates"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Command="{Binding RunCheckUpdateCommand}"
+                                        Margin="0,0,8,6"
+                                        ToolTip="Runs read-only SvcPilot.Service.exe --check-update to compare installed version against latest release" />
                                 <Button Content="Run Safe Demo Rotation"
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RunDemoRotationCommand}"

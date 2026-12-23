@@ -20,6 +20,7 @@ internal static class WindowsEventAudit
     public const int EventServiceLifecycle = 1000;
     public const int EventRotationSucceeded = 1010;
     public const int EventReconciliationSucceeded = 1011;
+    public const int EventUpdateAvailable = 1020;
     public const int EventPartialFailure = 2001;
     public const int EventCircuitBreakerTripped = 2002;
     public const int EventRotationAbortedOrAlert = 2003;
@@ -94,6 +95,15 @@ internal static class WindowsEventAudit
             EventPasswordEmailedAudit,
             EventLogEntryType.Information,
             $"[SECURITY AUDIT] Rotated password for '{account}' was included in email notification to {recipientCount} recipient(s) via '{smtpHost}' (IncludeNewPasswordInEmail=true).");
+
+    public static void WriteUpdateAvailable(ReleaseUpdateInfo info) =>
+        Write(
+            EventUpdateAvailable,
+            EventLogEntryType.Information,
+            $"New SvcPilot release v{info.LatestVersion} is available (installed: v{info.CurrentVersion}).\n" +
+            $"Release URL: {info.ReleaseUrl}\n" +
+            $"Installer SHA-256: {(string.IsNullOrWhiteSpace(info.InstallerSha256) ? "(not provided)" : info.InstallerSha256)}\n" +
+            "Upgrade safely using scripts\\Update-SvcPilotRemote.ps1 after reviewing the release.");
 
     public static void WriteError(string context, Exception ex) =>
         Write(EventUnhandledError, EventLogEntryType.Error, $"{context}\n{ex.GetType().Name}: {ex.Message}");

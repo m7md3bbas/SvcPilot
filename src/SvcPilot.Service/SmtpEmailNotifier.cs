@@ -24,7 +24,62 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
         ReadOnlyMemory<char> rotatedPasswordIfAllowed,
         CancellationToken cancellationToken = default)
     {
-        var email = config.Email;
+        var subject = EmailReportFormatter.BuildSubject(report);
+        var htmlBody = EmailReportFormatter.BuildHtmlBody(config, report, rotatedPasswordIfAllowed.Span);
+        var highPriority = report.Status is AutomationRunStatus.PartialFailure
+            or AutomationRunStatus.CriticalAlertSent
+            or AutomationRunStatus.EmergencyAlertSent
+            or AutomationRunStatus.Error;
+        var attachmentPath = config.Email.AttachAuditCsv &&
+                             !string.IsNullOrWhiteSpace(report.AuditCsvPath) &&
+                             File.Exists(report.AuditCsvPath)
+            ? report.AuditCsvPath
+            : null;
+
+        var result = await SendHtmlEmailAsync(
+            config.Email,
+            subject,
+            htmlBody,
+            highPriority,
+            attachmentPath,
+            cancellationToken);
+
+        if (result.Sent &&
+            config.Email.IncludeNewPasswordInEmail &&
+            report.AdPasswordRotated &&
+            !rotatedPasswordIfAllowed.IsEmpty)
+        {
+            var recipientCount = config.Email.ToAddresses.Count(a => !string.IsNullOrWhiteSpace(a));
+            WindowsEventAudit.WritePasswordEmailedAudit(report.TargetAccount, recipientCount, config.Email.SmtpHost);
+        }
+
+        return result;
+    }
+
+    public Task<(bool Sent, string StatusMessage)> SendUpdateAvailableEmailAsync(
+        AutomationConfig config,
+        ReleaseUpdateInfo info,
+        CancellationToken cancellationToken = default)
+    {
+        var subject = EmailReportFormatter.BuildUpdateAvailableSubject(info);
+        var htmlBody = EmailReportFormatter.BuildUpdateAvailableHtmlBody(info, Environment.MachineName);
+        return SendHtmlEmailAsync(
+            config.Email,
+            subject,
+            htmlBody,
+            highPriority: false,
+            attachmentPath: null,
+            cancellationToken);
+    }
+
+    private async Task<(bool Sent, string StatusMessage)> SendHtmlEmailAsync(
+        EmailNotificationConfig email,
+        string subject,
+        string htmlBody,
+        bool highPriority,
+        string? attachmentPath,
+        CancellationToken cancellationToken)
+    {
         if (!email.Enabled)
         {
             return (false, "Email notifications disabled.");
@@ -40,15 +95,10 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
         using var message = new MailMessage
         {
             From = new MailAddress(email.FromAddress.Trim(), "SvcPilot Automation"),
-            Subject = EmailReportFormatter.BuildSubject(report),
-            Body = EmailReportFormatter.BuildHtmlBody(config, report, rotatedPasswordIfAllowed.Span),
+            Subject = subject,
+            Body = htmlBody,
             IsBodyHtml = true,
-            Priority = report.Status is AutomationRunStatus.PartialFailure
-                or AutomationRunStatus.CriticalAlertSent
-                or AutomationRunStatus.EmergencyAlertSent
-                or AutomationRunStatus.Error
-                ? MailPriority.High
-                : MailPriority.Normal
+            Priority = highPriority ? MailPriority.High : MailPriority.Normal
         };
 
         var recipientCount = 0;
@@ -66,11 +116,9 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
             return (false, "Email notification skipped: no valid recipient addresses.");
         }
 
-        if (email.AttachAuditCsv &&
-            !string.IsNullOrWhiteSpace(report.AuditCsvPath) &&
-            File.Exists(report.AuditCsvPath))
+        if (!string.IsNullOrWhiteSpace(attachmentPath) && File.Exists(attachmentPath))
         {
-            message.Attachments.Add(new Attachment(report.AuditCsvPath));
+            message.Attachments.Add(new Attachment(attachmentPath));
         }
 
         using var smtp = new SmtpClient(email.SmtpHost.Trim(), Math.Clamp(email.SmtpPort, 1, 65535))
@@ -108,11 +156,6 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
                 try
                 {
                     await smtp.SendMailAsync(message, cancellationToken);
-                    if (email.IncludeNewPasswordInEmail && report.AdPasswordRotated && !rotatedPasswordIfAllowed.IsEmpty)
-                    {
-                        WindowsEventAudit.WritePasswordEmailedAudit(report.TargetAccount, recipientCount, email.SmtpHost);
-                    }
-
                     var retryNote = attempt > 1 ? $" (succeeded on attempt {attempt}/{maxSendAttempts})" : string.Empty;
                     return (true, $"Sent Outlook/SMTP notification to {recipientCount} recipient(s) via {email.SmtpHost}{retryNote}.");
                 }

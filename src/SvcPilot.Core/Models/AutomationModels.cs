@@ -57,6 +57,51 @@ public sealed class EmailNotificationConfig
     public bool AttachAuditCsv { get; set; } = true;
 }
 
+/// <summary>
+/// Passive, read-only release update check settings (evaluated strictly inside SvcPilot.Service.exe —
+/// never downloads or auto-executes binaries, and never adds network calls to desktop SvcPilot.exe).
+/// Supports either the GitHub Releases API (HTTPS) or an internal IT UNC/local <c>latest.json</c> manifest.
+/// </summary>
+public sealed class UpdateCheckConfig
+{
+    public const string DefaultGitHubLatestUrl = "https://api.github.com/repos/m7md3bbas/SvcPilot/releases/latest";
+
+    public bool Enabled { get; set; } = false;
+    public string SourceUrlOrPath { get; set; } = DefaultGitHubLatestUrl;
+    public int CheckIntervalHours { get; set; } = 24;
+    public bool NotifyByEmail { get; set; } = true;
+    public bool IncludePrereleases { get; set; } = false;
+}
+
+public sealed class UpdateCheckState
+{
+    public DateTime? LastCheckUtc { get; set; }
+    public string LastSeenLatestVersion { get; set; } = string.Empty;
+    public string LastNotifiedVersion { get; set; } = string.Empty;
+    public string LastError { get; set; } = string.Empty;
+}
+
+public sealed class ReleaseUpdateInfo
+{
+    public string CurrentVersion { get; init; } = string.Empty;
+    public string LatestVersion { get; init; } = string.Empty;
+    public bool IsUpdateAvailable { get; init; }
+    public bool IsPrerelease { get; init; }
+    public string ReleaseName { get; init; } = string.Empty;
+    public string ReleaseUrl { get; init; } = string.Empty;
+    public string InstallerFileName { get; init; } = string.Empty;
+    public string InstallerDownloadUrl { get; init; } = string.Empty;
+    public string ChecksumsUrl { get; init; } = string.Empty;
+    public string InstallerSha256 { get; set; } = string.Empty;
+    public string ReleaseNotesSummary { get; init; } = string.Empty;
+    public DateTime? PublishedAtUtc { get; init; }
+    public DateTime CheckedAtUtc { get; init; } = DateTime.UtcNow;
+    public string Source { get; init; } = string.Empty;
+    public string ErrorMessage { get; init; } = string.Empty;
+
+    public bool Succeeded => string.IsNullOrWhiteSpace(ErrorMessage);
+}
+
 public sealed class AutomationConfig
 {
     public static string DefaultBaseDirectory => Path.Combine(
@@ -73,6 +118,7 @@ public sealed class AutomationConfig
     public string ActiveJobFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "active-job.json");
     public string JobHistoryFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "job-history.jsonl");
     public string HealthFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "health.json");
+    public string UpdateStateFilePath { get; set; } = Path.Combine(DefaultBaseDirectory, "update-state.json");
 
     // Schedule: prefers Friday maintenance window when <= 7 days remain (so a mid-week expiry never slips past Friday)
     public string TimeZoneId { get; set; } = string.Empty;
@@ -99,6 +145,7 @@ public sealed class AutomationConfig
     public int TeamLockTtlMinutes { get; set; } = 10;
     public BatchResilienceOptions Resilience { get; set; } = new();
     public EmailNotificationConfig Email { get; set; } = new();
+    public UpdateCheckConfig UpdateCheck { get; set; } = new();
 }
 
 public sealed class AutomationRunState

@@ -2,6 +2,19 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.1.0] - 2026-12-23
+### Added
+- **Admin-Initiated Safe Remote Push Script (`scripts/Update-SvcPilotRemote.ps1`):**
+  - Pushes `SvcPilot-Setup-vX.Y.Z-win-x64.exe` silently (`/VERYSILENT /NORESTART /CLOSEAPPLICATIONS`) to one or more remote Management VMs or IT workstations over PowerShell Remoting (WinRM `Copy-Item -ToSession` — zero internet required on target VMs, zero double-hop SMB issues, zero antivirus self-download heuristics).
+  - Verifies installer **SHA-256** locally (auto-reading adjacent `SHA256SUMS.txt` or `-ExpectedSha256`) **and** remotely after copy before executing.
+  - Built-in **active-rotation safety guard:** inspects `C:\ProgramData\SvcPilot*\active-job.json` and skips any VM currently executing a rotation job unless `-Force` is passed; supports `-DryRun` inspection and cleanly stops/restarts multi-AD `SvcPilotService-*` instances.
+  - Bundled automatically into `C:\Program Files\SvcPilot\scripts\` by the Windows Installer and included in GitHub Release archives.
+- **Opt-In Passive Read-Only Release Update Alerts (`ReleaseManifestParser`, `ReleaseUpdateChecker`, `--check-update`):**
+  - Strictly read-only check running exclusively inside `SvcPilot.Service.exe` (keeping `SvcPilot.exe` and `SvcPilot.Core` **100% offline** with zero `HttpClient` or `SmtpClient` references).
+  - Supports HTTPS GitHub Releases API (`https://api.github.com/repos/m7md3bbas/SvcPilot/releases/latest`, auto-enriching `SHA256SUMS.txt`) **or** an air-gapped internal UNC/local `latest.json` manifest; blocks insecure plain `http://` sources.
+  - Deduplicates IT email notifications via atomic `update-state.json` (alerts once per new version with release highlights, SHA-256 checksum, and a ready-to-paste `Update-SvcPilotRemote.ps1` rollout command) and writes Windows Event Log ID `1020`.
+  - Visual controls added to the Desktop **VM Automation** tab (**Release Update Alerts (Read-Only)** card + **Check for Updates** button streaming local `SvcPilot.Service.exe --check-update`).
+
 ## [2.0.0] - 2026-12-23
 ### Added
 - **Pro Windows Installer (`SvcPilot-Setup-v2.0.0-win-x64.exe`, `installer/SvcPilot.iss`):**

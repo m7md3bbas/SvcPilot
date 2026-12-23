@@ -4,19 +4,19 @@
 ;   2. Admin Workstation Only (100% Offline Desktop UI)
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.1.0"
 #endif
 
 #ifndef DesktopSourceDir
-  #define DesktopSourceDir "..\publish\svcpilot-v2.0.0\Desktop"
+  #define DesktopSourceDir "..\publish\svcpilot-v2.1.0\Desktop"
 #endif
 
 #ifndef ServiceSourceDir
-  #define ServiceSourceDir "..\publish\svcpilot-v2.0.0\VM-Service"
+  #define ServiceSourceDir "..\publish\svcpilot-v2.1.0\VM-Service"
 #endif
 
 #ifndef OutputDir
-  #define OutputDir "..\publish\svcpilot-v2.0.0\Installer"
+  #define OutputDir "..\publish\svcpilot-v2.1.0\Installer"
 #endif
 
 [Setup]
@@ -70,6 +70,7 @@ Source: "..\README.md"; DestDir: "{app}"; Components: desktop; Flags: ignorevers
 Source: "..\SECURITY.md"; DestDir: "{app}"; Components: desktop; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Components: desktop; Flags: ignoreversion
 Source: "..\servers.example.json"; DestDir: "{app}"; Components: desktop; Flags: ignoreversion
+Source: "..\scripts\Update-SvcPilotRemote.ps1"; DestDir: "{app}\scripts"; Components: desktop; Flags: ignoreversion
 
 Source: "{#ServiceSourceDir}\SvcPilot.Service.exe"; DestDir: "{app}"; Components: service; Flags: ignoreversion
 Source: "..\scripts\Install-SvcPilotService.ps1"; DestDir: "{app}\scripts"; Components: service; Flags: ignoreversion

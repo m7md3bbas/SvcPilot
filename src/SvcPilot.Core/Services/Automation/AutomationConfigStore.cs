@@ -98,7 +98,8 @@ public sealed class AutomationConfigStore
             StateFilePath = Path.Combine(baseDir, "last-run.json"),
             ActiveJobFilePath = Path.Combine(baseDir, "active-job.json"),
             JobHistoryFilePath = Path.Combine(baseDir, "job-history.jsonl"),
-            HealthFilePath = Path.Combine(baseDir, "health.json")
+            HealthFilePath = Path.Combine(baseDir, "health.json"),
+            UpdateStateFilePath = Path.Combine(baseDir, "update-state.json")
         };
     }
 }
