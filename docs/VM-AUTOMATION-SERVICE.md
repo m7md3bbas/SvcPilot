@@ -5,6 +5,9 @@
 > **Why two executables?**
 > Keeping SMTP email alerting exclusively inside `SvcPilot.Service.exe` keeps the portable `SvcPilot.exe` desktop app **100% offline**.
 
+> **Tip — Visual Setup (No JSON or PowerShell Needed!):**
+> You can also run `SvcPilot.exe` (as Administrator) directly on your management VM and open the **VM Automation** tab to install/control `SvcPilotService`, sync your server list in 1 click, configure the Friday schedule & Outlook recipients visually, store masked DPAPI vault passwords, and run **Preflight Check** / **Test Email** with live output.
+
 ---
 
 ## 1. Quick Setup on Your Management VM (Run as Administrator)

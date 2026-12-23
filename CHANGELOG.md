@@ -2,6 +2,17 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.9.0] - 2026-12-23
+### Added
+- **Visual "VM Automation" Tab Inside `SvcPilot.exe` (`AutomationViewModel`, `VmServiceController`, `VaultSecretDialog`):**
+  - Full graphical configuration and operations manager for `SvcPilotService` — zero manual `automation.json` Notepad editing and zero interactive PowerShell password prompts.
+  - **Windows Service Control & Multi-AD Instances:** Auto-discovers installed `SvcPilotService` / `SvcPilotService-*` instances, shows live Running/Stopped status, version, heartbeat, and incomplete-job alerts, and supports **Start / Stop / Restart**, **Install / Upgrade Service**, and **+ New AD Instance** directly from the UI.
+  - **1-Click "Sync Servers from Desktop Tab":** Copies your Desktop Servers list (with Wave 1/2/3 assignments) straight into `C:\ProgramData\SvcPilot\servers.json`.
+  - **Masked Encrypted Machine Vault Dialogs (`VaultSecretDialog`):** Displays `Saved` / `Not configured` badges for AD Account, SMTP Auth, and optional Separate WMI Admin slots; pre-fills usernames and auto-focuses the masked `PasswordBox` so passwords cannot be accidentally typed into username prompts, plus an Event-Log-audited **Reveal** button.
+  - **Visual Schedule & Outlook/SMTP Form:** Dropdowns for Preferred Day, Start/End Hour, and Windows TimeZone, plus a multi-line Recipients editor (no JSON array commas).
+  - **Live Verification Output Console (100% Offline Desktop Preserved):** One-click **Run Preflight Check (Read-Only)**, **Send Test Email**, **Check Health**, and **Run Safe Demo Rotation** buttons invoke the local `SvcPilot.Service.exe` CLI subprocess and stream its output live in the UI — keeping `SvcPilot.exe` strictly free of `SmtpClient` and outbound internet calls.
+- **Shared Trailing-Comma-Tolerant `AutomationConfigStore` in `SvcPilot.Core`:** Both `SvcPilot.Service` and `SvcPilot.App` now share a single atomic `AutomationConfigStore` with `AllowTrailingCommas = true` and comment tolerance.
+
 ## [1.8.2] - 2026-12-23
 ### Added
 - **Write-Ahead Vault Durability & Crash Recovery (`AtomicFileWriter`, `MachineVaultStore`, `BatchOrchestrator`):**

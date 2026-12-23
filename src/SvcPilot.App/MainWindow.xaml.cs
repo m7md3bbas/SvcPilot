@@ -474,4 +474,145 @@ public partial class MainWindow : Window
             MessageBoxButton.OK,
             report.FailedCount > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
     }
+
+    private void OnBrowseServiceExeClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Locate SvcPilot.Service.exe",
+            Filter = "SvcPilot Service (SvcPilot.Service.exe)|SvcPilot.Service.exe|Executables (*.exe)|*.exe",
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            _viewModel.Automation.ServiceExePath = dialog.FileName;
+        }
+    }
+
+    private void OnNewAutomationInstanceClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new NewProfileDialog
+        {
+            Owner = this,
+            Title = "New Isolated AD Service Instance"
+        };
+
+        if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.ProfileName))
+        {
+            var sanitized = new string(dialog.ProfileName
+                .Trim()
+                .Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_')
+                .ToArray())
+                .Trim('_');
+
+            if (string.IsNullOrWhiteSpace(sanitized))
+            {
+                MessageBox.Show(this, "Enter a short alphanumeric name such as AD2 or BranchVPN.", "Invalid Instance Name", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            _viewModel.Automation.AddOrSwitchCustomInstance(sanitized);
+        }
+    }
+
+    private void OnSetVaultAdPasswordClick(object sender, RoutedEventArgs e)
+    {
+        PromptAndSaveVaultSecret(
+            MachineVaultStore.SlotAdAccount,
+            "Set AD Service Account Password",
+            "Active Directory service account credential",
+            "AD service account (DOMAIN\\user) *",
+            string.IsNullOrWhiteSpace(_viewModel.Automation.TargetAccount)
+                ? _viewModel.Automation.AdSecretUser
+                : _viewModel.Automation.TargetAccount,
+            _viewModel.Automation.HasAdSecret);
+    }
+
+    private void OnSetVaultSmtpPasswordClick(object sender, RoutedEventArgs e)
+    {
+        PromptAndSaveVaultSecret(
+            MachineVaultStore.SlotSmtpAuth,
+            "Set SMTP / Outlook Password",
+            "SMTP / Exchange / Microsoft 365 credential",
+            "SMTP username (email address) *",
+            string.IsNullOrWhiteSpace(_viewModel.Automation.SmtpUsername)
+                ? _viewModel.Automation.FromAddress
+                : _viewModel.Automation.SmtpUsername,
+            _viewModel.Automation.HasSmtpSecret);
+    }
+
+    private void OnSetVaultConnectAsPasswordClick(object sender, RoutedEventArgs e)
+    {
+        PromptAndSaveVaultSecret(
+            MachineVaultStore.SlotConnectAs,
+            "Set Optional WMI Connect As Credential",
+            "Dedicated non-rotating WMI admin account (optional)",
+            "Remote WMI admin username (DOMAIN\\admin) *",
+            _viewModel.Automation.ConnectAsSecretUser,
+            _viewModel.Automation.HasConnectAsSecret);
+    }
+
+    private void PromptAndSaveVaultSecret(
+        string slotName,
+        string title,
+        string heading,
+        string usernameLabel,
+        string? suggestedUsername,
+        bool hasExisting)
+    {
+        var dialog = new VaultSecretDialog(title, heading, usernameLabel, suggestedUsername, hasExisting)
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        if (dialog.RemovedSecret)
+        {
+            var (ok, msg) = _viewModel.Automation.RemoveVaultSecret(slotName);
+            if (!ok)
+            {
+                MessageBox.Show(this, msg, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+
+            return;
+        }
+
+        if (dialog.ResultPasswordChars.Length > 0)
+        {
+            var (ok, msg) = _viewModel.Automation.SaveVaultSecret(slotName, dialog.ResultUsername, dialog.ResultPasswordChars);
+            if (!ok)
+            {
+                MessageBox.Show(this, msg, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private async void OnRevealVaultAdPasswordClick(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            this,
+            "Reveal the current vaulted Active Directory password?\n\nThis action is audited to the Windows Application Event Log (Event ID 4001).",
+            "Audited Password Reveal",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        var (ok, output) = await _viewModel.Automation.RevealVaultedAdPasswordAsync();
+        MessageBox.Show(
+            this,
+            string.IsNullOrWhiteSpace(output) ? "Could not reveal password (ensure SvcPilot is running as Administrator)." : output,
+            ok ? "Vaulted AD Password (Audited)" : "Reveal Failed",
+            MessageBoxButton.OK,
+            ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
 }

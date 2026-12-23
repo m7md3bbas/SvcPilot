@@ -1,0 +1,1042 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Windows;
+using SvcPilot.Core.Models;
+using SvcPilot.Core.Services;
+
+namespace SvcPilot.App.ViewModels;
+
+public sealed record TimeZoneOption(string Id, string DisplayLabel)
+{
+    public override string ToString() => DisplayLabel;
+}
+
+/// <summary>
+/// ViewModel for the Desktop "VM Automation" tab: visually configures <c>automation.json</c>,
+/// syncs server inventories, manages DPAPI machine vault slots, controls <c>SvcPilotService</c>,
+/// and streams read-only preflight / test-email / demo output from the local <c>SvcPilot.Service.exe</c>
+/// CLI so <c>SvcPilot.exe</c> remains 100% offline.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class AutomationViewModel : ViewModelBase
+{
+    private readonly Func<IReadOnlyList<TargetServer>> _getDesktopServers;
+    private readonly Func<string> _getDesktopTargetAccount;
+    private readonly Func<bool> _getIsElevated;
+    private readonly Action<string> _setGlobalStatus;
+    private readonly Action<string> _logActivity;
+
+    private AutomationConfig _loadedConfig = new();
+    private bool _suppressDirtyTracking;
+    private bool _hasUnsavedChanges;
+    private bool _isRunningAction;
+    private VmServiceInstanceOption? _selectedInstance;
+
+    // Service & instance metadata
+    private string _serviceName = VmServiceController.DefaultServiceName;
+    private string _configFilePath = Path.Combine(AutomationConfig.DefaultBaseDirectory, "automation.json");
+    private string _serviceExePath = string.Empty;
+    private bool _isServiceInstalled;
+    private bool _isServiceRunning;
+    private string _serviceStateLabel = "Not Installed";
+    private string _serviceVersionLabel = string.Empty;
+    private string _heartbeatSummary = "Click Refresh to inspect local VM service status.";
+    private string _lastCycleSummary = string.Empty;
+    private bool _hasIncompleteJob;
+    private string _incompleteJobSummary = string.Empty;
+    private string _configWarning = string.Empty;
+    private int _syncedEnabledServers;
+    private int _syncedTotalServers;
+
+    // Vault status
+    private bool _hasAdSecret;
+    private string _adSecretUser = string.Empty;
+    private bool _hasSmtpSecret;
+    private string _smtpSecretUser = string.Empty;
+    private bool _hasConnectAsSecret;
+    private string _connectAsSecretUser = string.Empty;
+
+    // Schedule & rotation config
+    private bool _automationEnabled;
+    private string _targetAccount = string.Empty;
+    private DayOfWeek _preferredRotationDay = DayOfWeek.Friday;
+    private int _rotationWindowStartHour = 2;
+    private int _rotationWindowEndHour = 5;
+    private TimeZoneOption _selectedTimeZone;
+    private int _rotateDaysAtMost = 7;
+    private int _emergencyAlertDays = 2;
+    private bool _notifyOnMissedWindow = true;
+    private int _checkIntervalMinutes = 30;
+    private int _maxParallelServers = 4;
+    private int _postVerificationDelaySeconds = 60;
+    private int _maxReconciliationAttempts = 6;
+    private int _auditRetentionDays = 90;
+    private bool _restartAffectedServices = true;
+    private bool _retryStoppedAutoServices = true;
+    private string _preferredDomainController = string.Empty;
+
+    // Email config
+    private bool _emailEnabled;
+    private string _smtpHost = "smtp.office365.com";
+    private int _smtpPort = 587;
+    private bool _useStartTls = true;
+    private string _fromAddress = string.Empty;
+    private string _smtpUsername = string.Empty;
+    private string _recipientsText = string.Empty;
+    private bool _includeNewPasswordInEmail;
+    private bool _attachAuditCsv = true;
+
+    // Output console
+    private string _actionOutputText = string.Empty;
+    private string _actionStatusBadge = string.Empty;
+
+    public AutomationViewModel(
+        Func<IReadOnlyList<TargetServer>> getDesktopServers,
+        Func<string> getDesktopTargetAccount,
+        Func<bool> getIsElevated,
+        Action<string> setGlobalStatus,
+        Action<string> logActivity)
+    {
+        _getDesktopServers = getDesktopServers;
+        _getDesktopTargetAccount = getDesktopTargetAccount;
+        _getIsElevated = getIsElevated;
+        _setGlobalStatus = setGlobalStatus;
+        _logActivity = logActivity;
+
+        Instances = new ObservableCollection<VmServiceInstanceOption>();
+        DaysOfWeekOptions = Enum.GetValues<DayOfWeek>();
+        HourOptions = Enumerable.Range(0, 24).ToArray();
+        ParallelServerOptions = [1, 2, 4, 6, 8, 12, 16];
+
+        var tzList = new List<TimeZoneOption>
+        {
+            new(string.Empty, $"Local VM Time ({TimeZoneInfo.Local.DisplayName})")
+        };
+        foreach (var tz in TimeZoneInfo.GetSystemTimeZones())
+        {
+            tzList.Add(new TimeZoneOption(tz.Id, $"{tz.DisplayName} [{tz.Id}]"));
+        }
+
+        TimeZoneOptions = tzList;
+        _selectedTimeZone = tzList[0];
+
+        RefreshCommand = new RelayCommand(RefreshAll, () => !IsRunningAction);
+        SaveConfigCommand = new RelayCommand(() => SaveConfiguration(showBanner: true), () => !IsRunningAction);
+        SyncServersCommand = new RelayCommand(SyncServersFromDesktopProfile, () => !IsRunningAction);
+        StartServiceCommand = new AsyncRelayCommand(() => ControlServiceAsync("Start"), () => !IsRunningAction && IsServiceInstalled && !IsServiceRunning);
+        StopServiceCommand = new AsyncRelayCommand(() => ControlServiceAsync("Stop"), () => !IsRunningAction && IsServiceInstalled && IsServiceRunning);
+        RestartServiceCommand = new AsyncRelayCommand(() => ControlServiceAsync("Restart"), () => !IsRunningAction && IsServiceInstalled);
+        InstallOrUpgradeServiceCommand = new AsyncRelayCommand(InstallOrUpgradeServiceAsync, () => !IsRunningAction && HasServiceExe);
+        RunPreflightCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Preflight Check (Read-Only)", "--preflight-check"), () => !IsRunningAction && HasServiceExe);
+        RunTestEmailCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Test Email", "--test-email"), () => !IsRunningAction && HasServiceExe);
+        RunDemoRotationCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Safe Demo Rotation", "--force-rotate --demo"), () => !IsRunningAction && HasServiceExe);
+        RunHealthCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Worker Health Check", "--health"), () => !IsRunningAction && HasServiceExe);
+        ClearOutputCommand = new RelayCommand(() => { ActionOutputText = string.Empty; ActionStatusBadge = string.Empty; });
+        OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
+        OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
+    }
+
+    public ObservableCollection<VmServiceInstanceOption> Instances { get; }
+    public IReadOnlyList<DayOfWeek> DaysOfWeekOptions { get; }
+    public IReadOnlyList<int> HourOptions { get; }
+    public IReadOnlyList<int> ParallelServerOptions { get; }
+    public IReadOnlyList<TimeZoneOption> TimeZoneOptions { get; }
+
+    public RelayCommand RefreshCommand { get; }
+    public RelayCommand SaveConfigCommand { get; }
+    public RelayCommand SyncServersCommand { get; }
+    public AsyncRelayCommand StartServiceCommand { get; }
+    public AsyncRelayCommand StopServiceCommand { get; }
+    public AsyncRelayCommand RestartServiceCommand { get; }
+    public AsyncRelayCommand InstallOrUpgradeServiceCommand { get; }
+    public AsyncRelayCommand RunPreflightCommand { get; }
+    public AsyncRelayCommand RunTestEmailCommand { get; }
+    public AsyncRelayCommand RunDemoRotationCommand { get; }
+    public AsyncRelayCommand RunHealthCommand { get; }
+    public RelayCommand ClearOutputCommand { get; }
+    public RelayCommand OpenDataFolderCommand { get; }
+    public RelayCommand OpenLogsFolderCommand { get; }
+
+    public bool IsElevated => _getIsElevated();
+    public bool IsNotElevated => !IsElevated;
+
+    public VmServiceInstanceOption? SelectedInstance
+    {
+        get => _selectedInstance;
+        set
+        {
+            if (SetProperty(ref _selectedInstance, value) && value is not null)
+            {
+                _serviceName = value.ServiceName;
+                _configFilePath = value.ConfigPath;
+                if (!string.IsNullOrWhiteSpace(value.ExePath))
+                {
+                    _serviceExePath = value.ExePath;
+                }
+
+                OnPropertyChanged(nameof(ServiceName));
+                OnPropertyChanged(nameof(ConfigFilePath));
+                OnPropertyChanged(nameof(ServiceExePath));
+                OnPropertyChanged(nameof(HasServiceExe));
+                LoadConfigAndStatus();
+            }
+        }
+    }
+
+    public string ServiceName
+    {
+        get => _serviceName;
+        set => SetProperty(ref _serviceName, value?.Trim() ?? VmServiceController.DefaultServiceName);
+    }
+
+    public string ConfigFilePath
+    {
+        get => _configFilePath;
+        set => SetProperty(ref _configFilePath, value?.Trim() ?? string.Empty);
+    }
+
+    public string ServiceExePath
+    {
+        get => _serviceExePath;
+        set
+        {
+            if (SetProperty(ref _serviceExePath, value?.Trim() ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(HasServiceExe));
+                OnPropertyChanged(nameof(ServiceExeMissing));
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public bool HasServiceExe => !string.IsNullOrWhiteSpace(_serviceExePath) && File.Exists(_serviceExePath);
+    public bool ServiceExeMissing => !HasServiceExe;
+
+    public bool IsServiceInstalled
+    {
+        get => _isServiceInstalled;
+        private set
+        {
+            if (SetProperty(ref _isServiceInstalled, value))
+            {
+                OnPropertyChanged(nameof(InstallButtonLabel));
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public bool IsServiceRunning
+    {
+        get => _isServiceRunning;
+        private set
+        {
+            if (SetProperty(ref _isServiceRunning, value))
+            {
+                OnPropertyChanged(nameof(ServiceStatusSeverity));
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public string InstallButtonLabel => IsServiceInstalled ? "Reinstall / Upgrade Service" : "Install Windows Service";
+
+    public string ServiceStateLabel
+    {
+        get => _serviceStateLabel;
+        private set => SetProperty(ref _serviceStateLabel, value);
+    }
+
+    public HealthSeverity ServiceStatusSeverity =>
+        IsServiceRunning ? HealthSeverity.Healthy : (IsServiceInstalled ? HealthSeverity.Warning : HealthSeverity.Unknown);
+
+    public string ServiceVersionLabel
+    {
+        get => _serviceVersionLabel;
+        private set => SetProperty(ref _serviceVersionLabel, value);
+    }
+
+    public string HeartbeatSummary
+    {
+        get => _heartbeatSummary;
+        private set => SetProperty(ref _heartbeatSummary, value);
+    }
+
+    public string LastCycleSummary
+    {
+        get => _lastCycleSummary;
+        private set
+        {
+            if (SetProperty(ref _lastCycleSummary, value))
+            {
+                OnPropertyChanged(nameof(HasLastCycleSummary));
+            }
+        }
+    }
+
+    public bool HasLastCycleSummary => !string.IsNullOrWhiteSpace(_lastCycleSummary);
+
+    public bool HasIncompleteJob
+    {
+        get => _hasIncompleteJob;
+        private set => SetProperty(ref _hasIncompleteJob, value);
+    }
+
+    public string IncompleteJobSummary
+    {
+        get => _incompleteJobSummary;
+        private set => SetProperty(ref _incompleteJobSummary, value);
+    }
+
+    public string ConfigWarning
+    {
+        get => _configWarning;
+        private set
+        {
+            if (SetProperty(ref _configWarning, value))
+            {
+                OnPropertyChanged(nameof(HasConfigWarning));
+            }
+        }
+    }
+
+    public bool HasConfigWarning => !string.IsNullOrWhiteSpace(_configWarning);
+
+    public string SyncedServersSummary =>
+        $"{_syncedEnabledServers} enabled ({_syncedTotalServers} total) server(s) in {_loadedConfig.ServerInventoryPath}";
+
+    // Vault badges
+    public bool HasAdSecret
+    {
+        get => _hasAdSecret;
+        private set
+        {
+            if (SetProperty(ref _hasAdSecret, value))
+            {
+                OnPropertyChanged(nameof(AdSecretStatusText));
+                OnPropertyChanged(nameof(AdSecretSeverity));
+            }
+        }
+    }
+
+    public string AdSecretUser => _adSecretUser;
+    public string AdSecretStatusText => HasAdSecret ? $"Saved ({_adSecretUser})" : "Not configured";
+    public HealthSeverity AdSecretSeverity => HasAdSecret ? HealthSeverity.Healthy : HealthSeverity.Critical;
+
+    public bool HasSmtpSecret
+    {
+        get => _hasSmtpSecret;
+        private set
+        {
+            if (SetProperty(ref _hasSmtpSecret, value))
+            {
+                OnPropertyChanged(nameof(SmtpSecretStatusText));
+                OnPropertyChanged(nameof(SmtpSecretSeverity));
+            }
+        }
+    }
+
+    public string SmtpSecretUser => _smtpSecretUser;
+    public string SmtpSecretStatusText => HasSmtpSecret ? $"Saved ({_smtpSecretUser})" : "Not set (optional for relay)";
+    public HealthSeverity SmtpSecretSeverity => HasSmtpSecret ? HealthSeverity.Healthy : HealthSeverity.Unknown;
+
+    public bool HasConnectAsSecret
+    {
+        get => _hasConnectAsSecret;
+        private set
+        {
+            if (SetProperty(ref _hasConnectAsSecret, value))
+            {
+                OnPropertyChanged(nameof(ConnectAsSecretStatusText));
+                OnPropertyChanged(nameof(ConnectAsSecretSeverity));
+            }
+        }
+    }
+
+    public string ConnectAsSecretUser => _connectAsSecretUser;
+    public string ConnectAsSecretStatusText => HasConnectAsSecret ? $"Saved ({_connectAsSecretUser})" : "Optional (uses AD account)";
+    public HealthSeverity ConnectAsSecretSeverity => HasConnectAsSecret ? HealthSeverity.Healthy : HealthSeverity.Unknown;
+
+    // Editable Schedule & Config Properties
+    public bool AutomationEnabled
+    {
+        get => _automationEnabled;
+        set { if (SetProperty(ref _automationEnabled, value)) MarkDirty(); }
+    }
+
+    public string TargetAccount
+    {
+        get => _targetAccount;
+        set { if (SetProperty(ref _targetAccount, value)) MarkDirty(); }
+    }
+
+    public DayOfWeek PreferredRotationDay
+    {
+        get => _preferredRotationDay;
+        set { if (SetProperty(ref _preferredRotationDay, value)) MarkDirty(); }
+    }
+
+    public int RotationWindowStartHour
+    {
+        get => _rotationWindowStartHour;
+        set { if (SetProperty(ref _rotationWindowStartHour, value)) MarkDirty(); }
+    }
+
+    public int RotationWindowEndHour
+    {
+        get => _rotationWindowEndHour;
+        set { if (SetProperty(ref _rotationWindowEndHour, value)) MarkDirty(); }
+    }
+
+    public TimeZoneOption SelectedTimeZone
+    {
+        get => _selectedTimeZone;
+        set { if (value is not null && SetProperty(ref _selectedTimeZone, value)) MarkDirty(); }
+    }
+
+    public int RotateDaysAtMost
+    {
+        get => _rotateDaysAtMost;
+        set { if (SetProperty(ref _rotateDaysAtMost, Math.Clamp(value, 1, 30))) MarkDirty(); }
+    }
+
+    public int EmergencyAlertDays
+    {
+        get => _emergencyAlertDays;
+        set { if (SetProperty(ref _emergencyAlertDays, Math.Clamp(value, 0, 14))) MarkDirty(); }
+    }
+
+    public bool NotifyOnMissedWindow
+    {
+        get => _notifyOnMissedWindow;
+        set { if (SetProperty(ref _notifyOnMissedWindow, value)) MarkDirty(); }
+    }
+
+    public int CheckIntervalMinutes
+    {
+        get => _checkIntervalMinutes;
+        set { if (SetProperty(ref _checkIntervalMinutes, Math.Clamp(value, 5, 1440))) MarkDirty(); }
+    }
+
+    public int MaxParallelServers
+    {
+        get => _maxParallelServers;
+        set { if (SetProperty(ref _maxParallelServers, Math.Clamp(value, 1, 16))) MarkDirty(); }
+    }
+
+    public int PostVerificationDelaySeconds
+    {
+        get => _postVerificationDelaySeconds;
+        set { if (SetProperty(ref _postVerificationDelaySeconds, Math.Clamp(value, 0, 300))) MarkDirty(); }
+    }
+
+    public int MaxReconciliationAttempts
+    {
+        get => _maxReconciliationAttempts;
+        set { if (SetProperty(ref _maxReconciliationAttempts, Math.Clamp(value, 1, 50))) MarkDirty(); }
+    }
+
+    public int AuditRetentionDays
+    {
+        get => _auditRetentionDays;
+        set { if (SetProperty(ref _auditRetentionDays, Math.Clamp(value, 0, 3650))) MarkDirty(); }
+    }
+
+    public bool RestartAffectedServices
+    {
+        get => _restartAffectedServices;
+        set { if (SetProperty(ref _restartAffectedServices, value)) MarkDirty(); }
+    }
+
+    public bool RetryStoppedAutoServices
+    {
+        get => _retryStoppedAutoServices;
+        set { if (SetProperty(ref _retryStoppedAutoServices, value)) MarkDirty(); }
+    }
+
+    public string PreferredDomainController
+    {
+        get => _preferredDomainController;
+        set { if (SetProperty(ref _preferredDomainController, value)) MarkDirty(); }
+    }
+
+    // Editable Email Properties
+    public bool EmailEnabled
+    {
+        get => _emailEnabled;
+        set { if (SetProperty(ref _emailEnabled, value)) MarkDirty(); }
+    }
+
+    public string SmtpHost
+    {
+        get => _smtpHost;
+        set { if (SetProperty(ref _smtpHost, value)) MarkDirty(); }
+    }
+
+    public int SmtpPort
+    {
+        get => _smtpPort;
+        set { if (SetProperty(ref _smtpPort, Math.Clamp(value, 1, 65535))) MarkDirty(); }
+    }
+
+    public bool UseStartTls
+    {
+        get => _useStartTls;
+        set { if (SetProperty(ref _useStartTls, value)) MarkDirty(); }
+    }
+
+    public string FromAddress
+    {
+        get => _fromAddress;
+        set { if (SetProperty(ref _fromAddress, value)) MarkDirty(); }
+    }
+
+    public string SmtpUsername
+    {
+        get => _smtpUsername;
+        set { if (SetProperty(ref _smtpUsername, value)) MarkDirty(); }
+    }
+
+    public string RecipientsText
+    {
+        get => _recipientsText;
+        set { if (SetProperty(ref _recipientsText, value)) MarkDirty(); }
+    }
+
+    public bool IncludeNewPasswordInEmail
+    {
+        get => _includeNewPasswordInEmail;
+        set { if (SetProperty(ref _includeNewPasswordInEmail, value)) MarkDirty(); }
+    }
+
+    public bool AttachAuditCsv
+    {
+        get => _attachAuditCsv;
+        set { if (SetProperty(ref _attachAuditCsv, value)) MarkDirty(); }
+    }
+
+    public bool HasUnsavedChanges
+    {
+        get => _hasUnsavedChanges;
+        private set => SetProperty(ref _hasUnsavedChanges, value);
+    }
+
+    public bool IsRunningAction
+    {
+        get => _isRunningAction;
+        private set
+        {
+            if (SetProperty(ref _isRunningAction, value))
+            {
+                OnPropertyChanged(nameof(IsNotRunningAction));
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public bool IsNotRunningAction => !IsRunningAction;
+
+    public string ActionOutputText
+    {
+        get => _actionOutputText;
+        private set
+        {
+            if (SetProperty(ref _actionOutputText, value))
+            {
+                OnPropertyChanged(nameof(HasActionOutput));
+            }
+        }
+    }
+
+    public bool HasActionOutput => !string.IsNullOrWhiteSpace(_actionOutputText);
+
+    public string ActionStatusBadge
+    {
+        get => _actionStatusBadge;
+        private set => SetProperty(ref _actionStatusBadge, value);
+    }
+
+    public void RefreshAll()
+    {
+        var previousService = _selectedInstance?.ServiceName ?? _serviceName;
+        var discovered = VmServiceController.DiscoverInstances();
+
+        Instances.Clear();
+        foreach (var item in discovered)
+        {
+            Instances.Add(item);
+        }
+
+        var match = Instances.FirstOrDefault(i => i.ServiceName.Equals(previousService, StringComparison.OrdinalIgnoreCase))
+                    ?? Instances.FirstOrDefault();
+
+        _selectedInstance = match;
+        OnPropertyChanged(nameof(SelectedInstance));
+        if (match is not null)
+        {
+            _serviceName = match.ServiceName;
+            _configFilePath = match.ConfigPath;
+            if (string.IsNullOrWhiteSpace(_serviceExePath) || !File.Exists(_serviceExePath))
+            {
+                _serviceExePath = match.ExePath ?? VmServiceController.DiscoverServiceExecutablePath(null) ?? string.Empty;
+            }
+        }
+
+        OnPropertyChanged(nameof(ServiceName));
+        OnPropertyChanged(nameof(ConfigFilePath));
+        OnPropertyChanged(nameof(ServiceExePath));
+        OnPropertyChanged(nameof(HasServiceExe));
+        OnPropertyChanged(nameof(ServiceExeMissing));
+
+        LoadConfigAndStatus();
+    }
+
+    public void AddOrSwitchCustomInstance(string instanceSuffix)
+    {
+        var clean = instanceSuffix.Trim();
+        var svcName = string.IsNullOrWhiteSpace(clean)
+            ? VmServiceController.DefaultServiceName
+            : $"{VmServiceController.DefaultServiceName}-{clean}";
+        var cfgDir = string.IsNullOrWhiteSpace(clean)
+            ? AutomationConfig.DefaultBaseDirectory
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), $"SvcPilot-{clean}");
+        var cfgPath = Path.Combine(cfgDir, "automation.json");
+
+        var existing = Instances.FirstOrDefault(i => i.ServiceName.Equals(svcName, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            existing = new VmServiceInstanceOption(svcName, $"{svcName} ({cfgDir})", cfgPath, _serviceExePath);
+            Instances.Add(existing);
+        }
+
+        SelectedInstance = existing;
+    }
+
+    public void LoadConfigAndStatus()
+    {
+        var snap = VmServiceController.QueryStatus(_serviceName, _configFilePath, _serviceExePath);
+        if (!string.IsNullOrWhiteSpace(snap.ServiceExePath) && string.IsNullOrWhiteSpace(_serviceExePath))
+        {
+            _serviceExePath = snap.ServiceExePath;
+            OnPropertyChanged(nameof(ServiceExePath));
+            OnPropertyChanged(nameof(HasServiceExe));
+            OnPropertyChanged(nameof(ServiceExeMissing));
+        }
+
+        IsServiceInstalled = snap.IsInstalled;
+        IsServiceRunning = snap.IsRunning;
+        ServiceStateLabel = snap.ServiceStateLabel;
+        ServiceVersionLabel = string.IsNullOrWhiteSpace(snap.ServiceVersion) ? string.Empty : $"v{snap.ServiceVersion}";
+        HeartbeatSummary = snap.HeartbeatSummary;
+        LastCycleSummary = snap.LastCycleSummary;
+        HasIncompleteJob = snap.HasIncompleteJob;
+        IncompleteJobSummary = snap.IncompleteJobSummary;
+        ConfigWarning = string.IsNullOrWhiteSpace(snap.ConfigParseWarning)
+            ? string.Empty
+            : $"Could not parse existing automation.json ({snap.ConfigParseWarning}). Click Save Configuration to write a clean file.";
+
+        _adSecretUser = snap.AdSecretUsername;
+        HasAdSecret = snap.HasAdSecret;
+        OnPropertyChanged(nameof(AdSecretStatusText));
+
+        _smtpSecretUser = snap.SmtpSecretUsername;
+        HasSmtpSecret = snap.HasSmtpSecret;
+        OnPropertyChanged(nameof(SmtpSecretStatusText));
+
+        _connectAsSecretUser = snap.ConnectAsSecretUsername;
+        HasConnectAsSecret = snap.HasConnectAsSecret;
+        OnPropertyChanged(nameof(ConnectAsSecretStatusText));
+
+        _syncedEnabledServers = snap.SyncedEnabledServerCount;
+        _syncedTotalServers = snap.SyncedTotalServerCount;
+
+        var store = new AutomationConfigStore(_configFilePath);
+        store.TryLoad(out var cfg, out _);
+        _loadedConfig = cfg;
+
+        _suppressDirtyTracking = true;
+        try
+        {
+            AutomationEnabled = cfg.Enabled;
+            TargetAccount = string.IsNullOrWhiteSpace(cfg.TargetAccount)
+                ? _getDesktopTargetAccount()
+                : cfg.TargetAccount;
+            PreferredRotationDay = cfg.PreferredRotationDay;
+            RotationWindowStartHour = Math.Clamp(cfg.RotationWindowStartHour, 0, 23);
+            RotationWindowEndHour = Math.Clamp(cfg.RotationWindowEndHour, 0, 23);
+            SelectedTimeZone = TimeZoneOptions.FirstOrDefault(t =>
+                t.Id.Equals(cfg.TimeZoneId ?? string.Empty, StringComparison.OrdinalIgnoreCase)) ?? TimeZoneOptions[0];
+            RotateDaysAtMost = Math.Clamp(cfg.RotateOnPreferredDayWhenDaysLeftAtMost, 1, 30);
+            EmergencyAlertDays = Math.Clamp(cfg.EmergencyAlertDaysLeftThreshold, 0, 14);
+            NotifyOnMissedWindow = cfg.NotifyOnMissedWindow;
+            CheckIntervalMinutes = Math.Clamp(cfg.CheckIntervalMinutes, 5, 1440);
+            MaxParallelServers = Math.Clamp(cfg.MaxParallelServers, 1, 16);
+            PostVerificationDelaySeconds = Math.Clamp(cfg.PostRotationVerificationDelaySeconds, 0, 300);
+            MaxReconciliationAttempts = Math.Clamp(cfg.MaxReconciliationAttempts, 1, 50);
+            AuditRetentionDays = Math.Clamp(cfg.AuditRetentionDays, 0, 3650);
+            RestartAffectedServices = cfg.RestartAffectedServices;
+            RetryStoppedAutoServices = cfg.RetryStoppedAutoServicesAfterVerification;
+            PreferredDomainController = cfg.PreferredDomainController ?? string.Empty;
+
+            EmailEnabled = cfg.Email.Enabled;
+            SmtpHost = string.IsNullOrWhiteSpace(cfg.Email.SmtpHost) ? "smtp.office365.com" : cfg.Email.SmtpHost;
+            SmtpPort = Math.Clamp(cfg.Email.SmtpPort, 1, 65535);
+            UseStartTls = cfg.Email.UseStartTls;
+            FromAddress = cfg.Email.FromAddress ?? string.Empty;
+            SmtpUsername = cfg.Email.SmtpUsername ?? string.Empty;
+            RecipientsText = string.Join(Environment.NewLine, cfg.Email.ToAddresses ?? new List<string>());
+            IncludeNewPasswordInEmail = cfg.Email.IncludeNewPasswordInEmail;
+            AttachAuditCsv = cfg.Email.AttachAuditCsv;
+        }
+        finally
+        {
+            _suppressDirtyTracking = false;
+        }
+
+        HasUnsavedChanges = false;
+        OnPropertyChanged(nameof(SyncedServersSummary));
+        RaiseCommandStates();
+    }
+
+    public bool SaveConfiguration(bool showBanner = false)
+    {
+        try
+        {
+            var store = new AutomationConfigStore(_configFilePath);
+            var cfg = BuildConfigFromForm();
+            store.Save(cfg);
+            _loadedConfig = cfg;
+            HasUnsavedChanges = false;
+            ConfigWarning = string.Empty;
+
+            var msg = $"Saved VM automation configuration cleanly to {store.FilePath}.";
+            _setGlobalStatus(msg);
+            _logActivity(msg);
+            if (showBanner)
+            {
+                ActionStatusBadge = "Saved";
+                ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            var err = $"Could not save automation.json (run SvcPilot as Administrator if editing ProgramData): {ex.Message}";
+            _setGlobalStatus(err);
+            ActionStatusBadge = "Error";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] ERROR: {err}";
+            return false;
+        }
+    }
+
+    public void SyncServersFromDesktopProfile()
+    {
+        var desktopServers = _getDesktopServers();
+        if (desktopServers.Count == 0)
+        {
+            ActionStatusBadge = "Warning";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] No servers found in the current Desktop Servers tab. Add servers in the Servers tab first.";
+            return;
+        }
+
+        try
+        {
+            var targetPath = _loadedConfig.ServerInventoryPath;
+            var store = new ServerInventoryStore(targetPath);
+            store.Save(desktopServers);
+
+            _syncedTotalServers = desktopServers.Count;
+            _syncedEnabledServers = desktopServers.Count(s => s.Enabled);
+            OnPropertyChanged(nameof(SyncedServersSummary));
+
+            var msg = $"Synced {_syncedEnabledServers} enabled ({_syncedTotalServers} total) server(s) with Wave assignments to {targetPath}.";
+            _setGlobalStatus(msg);
+            _logActivity(msg);
+            ActionStatusBadge = "Synced";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+        }
+        catch (Exception ex)
+        {
+            var err = $"Could not write servers.json (run SvcPilot as Administrator): {ex.Message}";
+            ActionStatusBadge = "Error";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] ERROR: {err}";
+        }
+    }
+
+    public (bool Success, string Message) SaveVaultSecret(string slotName, string username, char[] passwordChars)
+    {
+        try
+        {
+            var vault = new MachineVaultStore(_loadedConfig.VaultFilePath);
+            vault.SetSecret(slotName, username, passwordChars);
+            LoadConfigAndStatus();
+            var msg = $"Saved encrypted '{slotName}' secret for '{username}' into {_loadedConfig.VaultFilePath}.";
+            _setGlobalStatus(msg);
+            _logActivity(msg);
+            ActionStatusBadge = "Vault Updated";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            return (true, msg);
+        }
+        catch (Exception ex)
+        {
+            var err = $"Could not save vault secret (run SvcPilot as Administrator): {ex.Message}";
+            ActionStatusBadge = "Error";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] ERROR: {err}";
+            return (false, err);
+        }
+        finally
+        {
+            Array.Clear(passwordChars, 0, passwordChars.Length);
+        }
+    }
+
+    public (bool Success, string Message) RemoveVaultSecret(string slotName)
+    {
+        try
+        {
+            var vault = new MachineVaultStore(_loadedConfig.VaultFilePath);
+            vault.RemoveSecret(slotName);
+            LoadConfigAndStatus();
+            var msg = $"Removed secret slot '{slotName}' from {_loadedConfig.VaultFilePath}.";
+            _setGlobalStatus(msg);
+            _logActivity(msg);
+            ActionStatusBadge = "Vault Updated";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            return (true, msg);
+        }
+        catch (Exception ex)
+        {
+            var err = $"Could not remove vault secret: {ex.Message}";
+            ActionStatusBadge = "Error";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] ERROR: {err}";
+            return (false, err);
+        }
+    }
+
+    public async Task<(bool Success, string Output)> RevealVaultedAdPasswordAsync()
+    {
+        if (!HasServiceExe)
+        {
+            return (false, "SvcPilot.Service.exe path is not configured.");
+        }
+
+        IsRunningAction = true;
+        try
+        {
+            var args = $"--reveal-ad-password --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (code, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+            return (code == 0, output.Trim());
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private async Task ControlServiceAsync(string action)
+    {
+        IsRunningAction = true;
+        ActionStatusBadge = $"{action}ing...";
+        try
+        {
+            var (ok, msg) = await VmServiceController.ControlServiceAsync(_serviceName, action);
+            ActionStatusBadge = ok ? "OK" : "Error";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            _setGlobalStatus(msg);
+            _logActivity(msg);
+            LoadConfigAndStatus();
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private async Task InstallOrUpgradeServiceAsync()
+    {
+        if (HasUnsavedChanges)
+        {
+            SaveConfiguration(showBanner: false);
+        }
+
+        IsRunningAction = true;
+        ActionStatusBadge = "Installing...";
+        var sb = new StringBuilder();
+        ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] Installing / upgrading '{_serviceName}'...\n";
+
+        try
+        {
+            var (ok, _) = await VmServiceController.InstallOrUpgradeServiceAsync(
+                _serviceExePath,
+                _serviceName,
+                _configFilePath,
+                line => AppendOutputThreadSafe(sb, line));
+
+            ActionStatusBadge = ok ? "Installed & Running" : "Install Failed";
+            _setGlobalStatus(ok ? $"Service '{_serviceName}' installed and running." : $"Service '{_serviceName}' installation failed.");
+            RefreshAll();
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private async Task RunCliCheckAsync(string label, string flagArgs)
+    {
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            return;
+        }
+
+        IsRunningAction = true;
+        ActionStatusBadge = $"Running {label}...";
+        var sb = new StringBuilder();
+        sb.AppendLine($"[{DateTime.Now:HH:mm:ss}] Running {label}...");
+        ActionOutputText = sb.ToString();
+
+        try
+        {
+            var args = $"{flagArgs} --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, _) = await VmServiceController.RunServiceCliAsync(
+                _serviceExePath,
+                args,
+                line => AppendOutputThreadSafe(sb, line));
+
+            ActionStatusBadge = exitCode == 0 ? $"{label}: Passed" : $"{label}: Attention (exit {exitCode})";
+            _setGlobalStatus(ActionStatusBadge);
+            _logActivity($"VM Automation — {ActionStatusBadge}");
+            LoadConfigAndStatus();
+        }
+        catch (Exception ex)
+        {
+            AppendOutputThreadSafe(sb, $"ERROR: {ex.Message}");
+            ActionStatusBadge = "Error";
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private void AppendOutputThreadSafe(StringBuilder sb, string line)
+    {
+        lock (sb)
+        {
+            sb.AppendLine(line);
+        }
+
+        var snapshot = sb.ToString();
+        var disp = Application.Current?.Dispatcher;
+        if (disp is not null && !disp.CheckAccess())
+        {
+            disp.BeginInvoke(() => ActionOutputText = snapshot);
+        }
+        else
+        {
+            ActionOutputText = snapshot;
+        }
+    }
+
+    private AutomationConfig BuildConfigFromForm()
+    {
+        var baseCfg = AutomationConfigStore.CreateDefaultForConfigPath(_configFilePath);
+        return new AutomationConfig
+        {
+            Enabled = AutomationEnabled,
+            IsDemoMode = false,
+            TargetAccount = TargetAccount.Trim(),
+            ServerInventoryPath = string.IsNullOrWhiteSpace(_loadedConfig.ServerInventoryPath) ? baseCfg.ServerInventoryPath : _loadedConfig.ServerInventoryPath,
+            VaultFilePath = string.IsNullOrWhiteSpace(_loadedConfig.VaultFilePath) ? baseCfg.VaultFilePath : _loadedConfig.VaultFilePath,
+            AuditLogDirectory = string.IsNullOrWhiteSpace(_loadedConfig.AuditLogDirectory) ? baseCfg.AuditLogDirectory : _loadedConfig.AuditLogDirectory,
+            StateFilePath = string.IsNullOrWhiteSpace(_loadedConfig.StateFilePath) ? baseCfg.StateFilePath : _loadedConfig.StateFilePath,
+            ActiveJobFilePath = string.IsNullOrWhiteSpace(_loadedConfig.ActiveJobFilePath) ? baseCfg.ActiveJobFilePath : _loadedConfig.ActiveJobFilePath,
+            JobHistoryFilePath = string.IsNullOrWhiteSpace(_loadedConfig.JobHistoryFilePath) ? baseCfg.JobHistoryFilePath : _loadedConfig.JobHistoryFilePath,
+            HealthFilePath = string.IsNullOrWhiteSpace(_loadedConfig.HealthFilePath) ? baseCfg.HealthFilePath : _loadedConfig.HealthFilePath,
+            TimeZoneId = SelectedTimeZone.Id,
+            PreferredDomainController = PreferredDomainController.Trim(),
+            PreferredRotationDay = PreferredRotationDay,
+            RotationWindowStartHour = RotationWindowStartHour,
+            RotationWindowEndHour = RotationWindowEndHour,
+            RotateOnPreferredDayWhenDaysLeftAtMost = RotateDaysAtMost,
+            EmergencyAlertDaysLeftThreshold = EmergencyAlertDays,
+            NotifyOnMissedWindow = NotifyOnMissedWindow,
+            CheckIntervalMinutes = CheckIntervalMinutes,
+            MinimumHoursBetweenRotations = _loadedConfig.MinimumHoursBetweenRotations,
+            MaxParallelServers = MaxParallelServers,
+            MaxReconciliationAttempts = MaxReconciliationAttempts,
+            AuditRetentionDays = AuditRetentionDays,
+            RestartAffectedServices = RestartAffectedServices,
+            PostRotationVerificationDelaySeconds = PostVerificationDelaySeconds,
+            RetryStoppedAutoServicesAfterVerification = RetryStoppedAutoServices,
+            TeamLockMode = _loadedConfig.TeamLockMode,
+            TeamLockCoordinatorServer = _loadedConfig.TeamLockCoordinatorServer,
+            TeamLockSharedFolder = _loadedConfig.TeamLockSharedFolder,
+            TeamLockTtlMinutes = _loadedConfig.TeamLockTtlMinutes,
+            Resilience = _loadedConfig.Resilience ?? new BatchResilienceOptions(),
+            Email = new EmailNotificationConfig
+            {
+                Enabled = EmailEnabled,
+                SmtpHost = SmtpHost.Trim(),
+                SmtpPort = SmtpPort,
+                UseStartTls = UseStartTls,
+                FromAddress = FromAddress.Trim(),
+                ToAddresses = VmServiceController.ParseRecipientLines(RecipientsText),
+                SmtpUsername = SmtpUsername.Trim(),
+                IncludeNewPasswordInEmail = IncludeNewPasswordInEmail,
+                AttachAuditCsv = AttachAuditCsv
+            }
+        };
+    }
+
+    private void OpenDataFolder()
+    {
+        var dir = Path.GetDirectoryName(_configFilePath) ?? AutomationConfig.DefaultBaseDirectory;
+        OpenDirectoryInExplorer(dir);
+    }
+
+    private void OpenLogsFolder()
+    {
+        var dir = _loadedConfig.AuditLogDirectory;
+        OpenDirectoryInExplorer(dir);
+    }
+
+    private static void OpenDirectoryInExplorer(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(AutomationViewModel), $"Could not open folder '{dir}'", ex);
+        }
+    }
+
+    private void MarkDirty()
+    {
+        if (!_suppressDirtyTracking)
+        {
+            HasUnsavedChanges = true;
+        }
+    }
+
+    private void RaiseCommandStates()
+    {
+        RefreshCommand.RaiseCanExecuteChanged();
+        SaveConfigCommand.RaiseCanExecuteChanged();
+        SyncServersCommand.RaiseCanExecuteChanged();
+        StartServiceCommand.RaiseCanExecuteChanged();
+        StopServiceCommand.RaiseCanExecuteChanged();
+        RestartServiceCommand.RaiseCanExecuteChanged();
+        InstallOrUpgradeServiceCommand.RaiseCanExecuteChanged();
+        RunPreflightCommand.RaiseCanExecuteChanged();
+        RunTestEmailCommand.RaiseCanExecuteChanged();
+        RunDemoRotationCommand.RaiseCanExecuteChanged();
+        RunHealthCommand.RaiseCanExecuteChanged();
+    }
+}

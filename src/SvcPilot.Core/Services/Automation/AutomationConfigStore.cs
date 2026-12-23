@@ -1,16 +1,22 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SvcPilot.Core.Models;
-using SvcPilot.Core.Services;
 
-namespace SvcPilot.Service;
+namespace SvcPilot.Core.Services;
 
+/// <summary>
+/// Reads and atomically writes <c>automation.json</c> with readable enum strings,
+/// backward-compatible numeric enum parsing, and trailing-comma tolerance.
+/// Shared by both <c>SvcPilot.Service</c> and the Desktop Automation UI tab.
+/// </summary>
 public sealed class AutomationConfigStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    public static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         PropertyNameCaseInsensitive = true,
+        AllowTrailingCommas = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: true) }
     };
 
@@ -18,9 +24,9 @@ public sealed class AutomationConfigStore
 
     public AutomationConfigStore(string? customFilePath = null)
     {
-        FilePath = customFilePath ?? Path.Combine(
-            AutomationConfig.DefaultBaseDirectory,
-            "automation.json");
+        FilePath = string.IsNullOrWhiteSpace(customFilePath)
+            ? Path.Combine(AutomationConfig.DefaultBaseDirectory, "automation.json")
+            : customFilePath.Trim();
     }
 
     public AutomationConfig LoadOrCreateDefault()
@@ -32,16 +38,43 @@ public sealed class AutomationConfigStore
             return fresh;
         }
 
+        if (TryLoad(out var loaded, out _))
+        {
+            return loaded;
+        }
+
+        return CreateDefaultForConfigPath(FilePath);
+    }
+
+    public bool TryLoad(out AutomationConfig config, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (!File.Exists(FilePath))
+        {
+            config = CreateDefaultForConfigPath(FilePath);
+            return true;
+        }
+
         try
         {
             var json = File.ReadAllText(FilePath);
-            return JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions) ?? CreateDefaultForConfigPath(FilePath);
+            config = JsonSerializer.Deserialize<AutomationConfig>(json, JsonOptions)
+                ?? CreateDefaultForConfigPath(FilePath);
+            return true;
         }
         catch (Exception ex)
         {
-            AppDiagnostics.Error(nameof(AutomationConfigStore), $"Could not parse '{FilePath}'; using safe disabled defaults", ex);
-            return CreateDefaultForConfigPath(FilePath);
+            AppDiagnostics.Error(nameof(AutomationConfigStore), $"Could not parse '{FilePath}'", ex);
+            errorMessage = ex.Message;
+            config = CreateDefaultForConfigPath(FilePath);
+            return false;
         }
+    }
+
+    public void Save(AutomationConfig config)
+    {
+        var json = JsonSerializer.Serialize(config, JsonOptions);
+        AtomicFileWriter.WriteAllText(FilePath, json, keepBackup: true);
     }
 
     /// <summary>
@@ -67,11 +100,5 @@ public sealed class AutomationConfigStore
             JobHistoryFilePath = Path.Combine(baseDir, "job-history.jsonl"),
             HealthFilePath = Path.Combine(baseDir, "health.json")
         };
-    }
-
-    public void Save(AutomationConfig config)
-    {
-        var json = JsonSerializer.Serialize(config, JsonOptions);
-        AtomicFileWriter.WriteAllText(FilePath, json);
     }
 }

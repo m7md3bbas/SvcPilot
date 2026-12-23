@@ -5,7 +5,8 @@ public enum NavSection
     Services = 0,
     Servers = 1,
     Activity = 2,
-    Settings = 3
+    Automation = 3,
+    Settings = 4
 }
 
 public enum ServiceFilterMode

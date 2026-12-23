@@ -398,9 +398,22 @@ internal static class Program
 
     private static void ApplyDemoOverrides(AutomationConfig config)
     {
+        // Isolate --demo into a dedicated temp sandbox so Demo runs NEVER touch or overwrite
+        // real production servers.json, vault.dpapi, last-run.json, or active-job.json!
+        var demoDir = Path.Combine(Path.GetTempPath(), "SvcPilot-Demo");
+        Directory.CreateDirectory(demoDir);
+
         config.IsDemoMode = true;
         config.Enabled = true;
+        config.TargetAccount = @"CONTOSO\svc_bi_prod";
+        config.ServerInventoryPath = Path.Combine(demoDir, "servers.json");
+        config.VaultFilePath = Path.Combine(demoDir, "vault.dpapi");
+        config.StateFilePath = Path.Combine(demoDir, "last-run.json");
+        config.ActiveJobFilePath = Path.Combine(demoDir, "active-job.json");
+        config.JobHistoryFilePath = Path.Combine(demoDir, "job-history.jsonl");
+        config.AuditLogDirectory = Path.Combine(demoDir, "AuditLogs");
         config.PostRotationVerificationDelaySeconds = 1;
+        config.Email.Enabled = false;
         config.Resilience = new BatchResilienceOptions
         {
             EnableWaveOrdering = true,
@@ -410,22 +423,11 @@ internal static class Program
             PostAdChangeReplicationDelayMs = 150
         };
 
-        if (string.IsNullOrWhiteSpace(config.TargetAccount))
-        {
-            config.TargetAccount = @"CONTOSO\svc_bi_prod";
-        }
-
-        var inv = new ServerInventoryStore(config.ServerInventoryPath);
-        if (!File.Exists(inv.FilePath))
-        {
-            inv.Save(DemoBackendProvider.CreateDemoServers());
-        }
+        new ServerInventoryStore(config.ServerInventoryPath).Save(DemoBackendProvider.CreateDemoServers());
+        RotationJobStore.ClearActiveJob(config.ActiveJobFilePath);
 
         var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
-        if (!vault.HasSecret(MachineVaultStore.SlotAdAccount))
-        {
-            vault.SetSecret(MachineVaultStore.SlotAdAccount, config.TargetAccount, "CurrentDemoP@ss1!".AsSpan());
-        }
+        vault.SetSecret(MachineVaultStore.SlotAdAccount, config.TargetAccount, "CurrentDemoP@ss1!".AsSpan());
     }
 
     private static char[] ReadPasswordMasked()

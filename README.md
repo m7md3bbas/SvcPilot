@@ -63,7 +63,7 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 - **Smart Retry & 3-Level Circuit Breaker:** Automatically retries transient WMI/SCM faults (`Error 1055`) with backoff while **never** retrying bad-password/logon errors (`Error 1069` / `1326`), tripping Global Auth/Lockout, Per-Server Unreachable, and Cross-Wave Dependency circuit breakers automatically.
 - **Per-Server Connect As Credentials:** Assign dedicated `DOMAIN\user` or local `.\Administrator` logins per server inline from the **Servers** tab (DPAPI-encrypted per profile) while other servers inherit the profile default.
 - **Offline Strong Password Generator & Policy:** One-click **Suggest Strong** generates 20-char cryptographically random (`RandomNumberGenerator`) AD & SQL-safe passwords with live strength scoring, Show/Hide, 45-second auto-clearing clipboard, and Strong-only enforcement during 1-step AD rotations.
-- **Headless VM Automation Windows Service (`SvcPilot.Service.exe`):** Optional self-healing background Windows Service (starts on VM boot with zero logged-in users, 5-second SCM auto-recovery if killed) for unattended Friday rotations, NTFS-locked DPAPI machine vaulting, 60-second post-rotation verification + auto-retry, and Exchange / Microsoft 365 HTML email reports — while keeping the portable desktop `SvcPilot.exe` **100% offline**. See [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md).
+- **Headless VM Automation Windows Service (`SvcPilot.Service.exe`) + Built-in Desktop "VM Automation" UI Tab:** Optional self-healing background Windows Service (starts on VM boot with zero logged-in users, 5-second SCM auto-recovery if killed, crash-safe write-ahead vault & automatic partial-failure reconciliation) for unattended Friday rotations, plus a visual **VM Automation** tab inside `SvcPilot.exe` to configure schedules, sync servers, set masked DPAPI vault passwords, run read-only preflight checks, and test Outlook emails without editing JSON or PowerShell — while keeping `SvcPilot.exe` **100% offline**. See [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md).
 - **Built-in Demo & 50-Server Stress Lab:** Explore every workflow safely with 3 standard `CONTOSO` servers or toggle the **50-Server Stress Lab (1,000 simulated services)** in Settings.
 
 ---
@@ -82,7 +82,7 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.8.2-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.8.2-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.9.0-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.9.0-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed), or follow [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md) to install `SvcPilot.Service.exe` on a management VM.
 
@@ -114,7 +114,7 @@ SvcPilot/
 ├── scripts/                # Self-healing Windows Service installer/uninstaller (5s SCM auto-recovery + ACL lockdown)
 ├── docs/                   # VM Automation Service deployment guide
 ├── tests/
-│   └── SvcPilot.Tests/     # 153 xUnit tests (crash recovery, reconciliation, preflight, real Windows WMI integration, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/     # 155 xUnit tests (crash recovery, reconciliation, preflight, real Windows WMI integration, VM config/controller, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png        # App icon
 │   ├── social-preview.jpg  # GitHub Social Preview banner (1280x640)

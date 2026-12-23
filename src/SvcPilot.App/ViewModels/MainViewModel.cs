@@ -187,6 +187,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         IsElevated = CheckIsElevated();
 
+        Automation = new AutomationViewModel(
+            getDesktopServers: () => Servers.Select(s => s.Model).ToList(),
+            getDesktopTargetAccount: () => TargetAccount,
+            getIsElevated: () => IsElevated,
+            setGlobalStatus: msg => StatusMessage = msg,
+            logActivity: LogActivity);
+
         // Restore opt-in Windows DPAPI remembered Connect As credentials for the active profile
         LoadRememberedCredentialsForActiveProfile();
 
@@ -247,9 +254,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public BulkObservableCollection<ServiceRowViewModel> Services { get; }
     public ICollectionView FilteredServices { get; }
     public ObservableCollection<string> ActivityLog { get; }
+    public AutomationViewModel Automation { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.8.2"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.9.0"}";
 
     public ConnectionProfile SelectedProfile
     {
@@ -324,7 +332,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsServicesView));
                 OnPropertyChanged(nameof(IsServersView));
                 OnPropertyChanged(nameof(IsActivityView));
+                OnPropertyChanged(nameof(IsAutomationView));
                 OnPropertyChanged(nameof(IsSettingsView));
+
+                if (value == NavSection.Automation)
+                {
+                    Automation.RefreshAll();
+                }
             }
         }
     }
@@ -332,6 +346,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public bool IsServicesView => _activeNavSection == NavSection.Services;
     public bool IsServersView => _activeNavSection == NavSection.Servers;
     public bool IsActivityView => _activeNavSection == NavSection.Activity;
+    public bool IsAutomationView => _activeNavSection == NavSection.Automation;
     public bool IsSettingsView => _activeNavSection == NavSection.Settings;
 
     public ServiceFilterMode ActiveServiceFilter

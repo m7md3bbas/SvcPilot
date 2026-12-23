@@ -475,6 +475,61 @@ public sealed class CrashRecoveryAndReliabilityTests
         }
     }
 
+    [Fact]
+    public void AutomationConfigStore_ToleratesTrailingCommasAndWritesCleanReadableConfig()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"svcpilot_cfgstore_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var cfgPath = Path.Combine(tempDir, "automation.json");
+
+        try
+        {
+            // Simulate a user leaving a trailing comma after editing ToAddresses in Notepad!
+            File.WriteAllText(cfgPath, """
+            {
+              "TargetAccount": "CONTOSO\\svc_bi",
+              "PreferredRotationDay": "Friday",
+              "Email": {
+                "Enabled": true,
+                "ToAddresses": [
+                  "admin@contoso.local",
+                ],
+              },
+            }
+            """);
+
+            var store = new AutomationConfigStore(cfgPath);
+            Assert.True(store.TryLoad(out var loaded, out var err), err);
+            Assert.Equal(@"CONTOSO\svc_bi", loaded.TargetAccount);
+            Assert.Equal(DayOfWeek.Friday, loaded.PreferredRotationDay);
+            Assert.Single(loaded.Email.ToAddresses);
+            Assert.Equal("admin@contoso.local", loaded.Email.ToAddresses[0]);
+
+            store.Save(loaded);
+            var cleanJson = File.ReadAllText(cfgPath);
+            Assert.Contains("\"Friday\"", cleanJson);
+            Assert.DoesNotContain("EffectiveMaxRetries", cleanJson);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VmServiceController_ParsesImagePathAndMultilineRecipientsCleanly()
+    {
+        var (exe, cfg) = VmServiceController.ParseImagePath(
+            "\"C:\\Tools\\SvcPilotService\\SvcPilot.Service.exe\" --config \"C:\\ProgramData\\SvcPilot-AD2\\automation.json\" --service-name \"SvcPilotService-AD2\"");
+        Assert.Equal(@"C:\Tools\SvcPilotService\SvcPilot.Service.exe", exe);
+        Assert.Equal(@"C:\ProgramData\SvcPilot-AD2\automation.json", cfg);
+
+        var recipients = VmServiceController.ParseRecipientLines(
+            "ops1@contoso.local\r\nops2@contoso.local, ops3@contoso.local;\nOPS1@contoso.local\n  ");
+        Assert.Equal(3, recipients.Count);
+        Assert.Equal(["ops1@contoso.local", "ops2@contoso.local", "ops3@contoso.local"], recipients);
+    }
+
     private sealed class TrackingAdService : IActiveDirectoryService
     {
         public string CurrentPassword { get; private set; }
