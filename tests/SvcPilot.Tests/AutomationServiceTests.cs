@@ -276,6 +276,18 @@ public sealed class AutomationServiceTests
         config.Email.IncludeNewPasswordInEmail = false;
         var htmlWithoutPwd = EmailReportFormatter.BuildHtmlBody(config, report, generated.AsSpan());
         Assert.DoesNotContain(generated, htmlWithoutPwd);
+
+        // --test-email report must clearly show TEST instead of claiming a password rotated
+        var testOnlyReport = new AutomationRunReport
+        {
+            Status = AutomationRunStatus.Succeeded,
+            TargetAccount = @"CONTOSO\svc_bi_prod",
+            AdPasswordRotated = false,
+            TotalServicesTargeted = 0,
+            Summary = "Test email"
+        };
+        Assert.StartsWith("[SvcPilot TEST]", EmailReportFormatter.BuildSubject(testOnlyReport));
+        Assert.Contains("Email Notification Test Succeeded", EmailReportFormatter.BuildHtmlBody(config, testOnlyReport, ReadOnlySpan<char>.Empty));
     }
 
     private sealed class InMemoryMachineVault : IMachineVaultStore

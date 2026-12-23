@@ -22,6 +22,11 @@ public static class EmailReportFormatter
     public static string BuildSubject(AutomationRunReport report)
     {
         var acct = string.IsNullOrWhiteSpace(report.TargetAccount) ? "Service Account" : report.TargetAccount;
+        if (report.Status == AutomationRunStatus.Succeeded && !report.AdPasswordRotated && report.TotalServicesTargeted == 0)
+        {
+            return $"[SvcPilot TEST] Email notification test succeeded — {acct}";
+        }
+
         return report.Status switch
         {
             AutomationRunStatus.Succeeded =>
@@ -44,7 +49,13 @@ public static class EmailReportFormatter
         AutomationRunReport report,
         ReadOnlySpan<char> rotatedPasswordIfAllowed)
     {
-        var (bannerBg, bannerBorder, bannerFg, title) = report.Status switch
+        var isTestEmail = report.Status == AutomationRunStatus.Succeeded &&
+                          !report.AdPasswordRotated &&
+                          report.TotalServicesTargeted == 0;
+
+        var (bannerBg, bannerBorder, bannerFg, title) = isTestEmail
+            ? ("#ECFDF5", "#A7F3D0", "#065F46", "Email Notification Test Succeeded")
+            : report.Status switch
         {
             AutomationRunStatus.Succeeded => ("#ECFDF5", "#A7F3D0", "#065F46", "Rotation Complete — All Services Verified Running"),
             AutomationRunStatus.PartialFailure => ("#FEF2F2", "#FECACA", "#991B1B", "Action Required — One or More Services Failed"),
