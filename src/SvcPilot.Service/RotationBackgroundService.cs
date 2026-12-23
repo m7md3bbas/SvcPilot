@@ -136,19 +136,20 @@ public sealed class RotationBackgroundService : BackgroundService
             var notifier = new SmtpEmailNotifier(vault);
             var checker = new ReleaseUpdateChecker();
 
-            var (checkedNow, info, emailSent, message) = await checker.CheckAndMaybeNotifyAsync(
+            var (checkedNow, info, staged, emailSent, message) = await checker.CheckAndStageAsync(
                 config,
                 notifier,
                 forceCheckNow: false,
-                allowEmailNotification: true,
+                stageOverride: null,
+                allowEmailNotification: config.UpdateCheck.NotifyByEmail,
                 cancellationToken: stoppingToken);
 
             if (checkedNow)
             {
-                _logger.LogInformation("Release update check: {Message} (EmailSent={EmailSent})", message, emailSent);
+                _logger.LogInformation("Background update check: {Message} (Staged={Staged}, EmailSent={EmailSent})", message, staged, emailSent);
                 if (info is not null && !info.Succeeded)
                 {
-                    AppDiagnostics.Warn(nameof(RotationBackgroundService), $"Passive update check failed: {info.ErrorMessage}");
+                    AppDiagnostics.Warn(nameof(RotationBackgroundService), $"Background update check failed: {info.ErrorMessage}");
                 }
             }
         }
@@ -159,7 +160,7 @@ public sealed class RotationBackgroundService : BackgroundService
         catch (Exception ex)
         {
             // Never let update check errors degrade worker health or block rotations
-            AppDiagnostics.Warn(nameof(RotationBackgroundService), "Passive release update check encountered an error", ex);
+            AppDiagnostics.Warn(nameof(RotationBackgroundService), "Background release update check encountered an error", ex);
         }
     }
 

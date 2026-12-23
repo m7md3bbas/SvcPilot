@@ -70,8 +70,11 @@ internal static class Program
         if (HasFlag(args, "--check-update"))
         {
             var sendNotify = HasFlag(args, "--notify");
+            var noStage = HasFlag(args, "--no-stage");
+            var forceStage = HasFlag(args, "--stage");
+            bool? stageOverride = noStage ? false : (forceStage ? true : null);
             var sourceOverride = GetArgValue(args, "--source");
-            return await RunCheckUpdateAsync(configStore, sendNotify, sourceOverride);
+            return await RunCheckUpdateAsync(configStore, stageOverride, sendNotify, sourceOverride);
         }
 
         if (HasFlag(args, "--run-once") || HasFlag(args, "--force-rotate"))
@@ -368,6 +371,7 @@ internal static class Program
 
     private static async Task<int> RunCheckUpdateAsync(
         AutomationConfigStore configStore,
+        bool? stageOverride,
         bool sendEmailIfAvailable,
         string? sourceOverride)
     {
@@ -376,10 +380,11 @@ internal static class Program
         var notifier = new SmtpEmailNotifier(vault);
         var checker = new ReleaseUpdateChecker();
 
-        var (_, info, emailSent, message) = await checker.CheckAndMaybeNotifyAsync(
+        var (_, info, staged, emailSent, message) = await checker.CheckAndStageAsync(
             config,
             notifier,
             forceCheckNow: true,
+            stageOverride: stageOverride,
             allowEmailNotification: sendEmailIfAvailable,
             sourceOverride: sourceOverride);
 
@@ -413,20 +418,19 @@ internal static class Program
         }
 
         Console.WriteLine();
-        Console.WriteLine(info.IsUpdateAvailable
-            ? $"Status            : UPDATE AVAILABLE (v{info.CurrentVersion} -> v{info.LatestVersion})"
-            : "Status            : UP TO DATE");
-
-        if (info.IsUpdateAvailable)
+        if (!info.IsUpdateAvailable)
         {
-            Console.WriteLine("Upgrade safely from your IT workstation (no auto-download on VM):");
-            var installerFile = string.IsNullOrWhiteSpace(info.InstallerFileName)
-                ? $"SvcPilot-Setup-v{info.LatestVersion}-win-x64.exe"
-                : info.InstallerFileName;
-            var hashArg = string.IsNullOrWhiteSpace(info.InstallerSha256)
-                ? string.Empty
-                : $" -ExpectedSha256 \"{info.InstallerSha256}\"";
-            Console.WriteLine($"  .\\scripts\\Update-SvcPilotRemote.ps1 -Computers \"{Environment.MachineName}\" -InstallerPath \"C:\\Path\\To\\{installerFile}\"{hashArg}");
+            Console.WriteLine("Status            : UP TO DATE");
+        }
+        else if (staged)
+        {
+            Console.WriteLine($"Status            : UPDATE DOWNLOADED & VERIFIED (v{info.CurrentVersion} -> v{info.LatestVersion})");
+            Console.WriteLine("Next Step         : Click 'Restart to Update' in SvcPilot to apply silently and reload.");
+        }
+        else
+        {
+            Console.WriteLine($"Status            : UPDATE AVAILABLE (v{info.CurrentVersion} -> v{info.LatestVersion})");
+            Console.WriteLine($"Detail            : {message}");
         }
 
         if (sendEmailIfAvailable && emailSent)
@@ -580,7 +584,7 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --reveal-ad-password    Event-Log audited reveal of vaulted AD password (Admin)");
         sb.AppendLine("  SvcPilot.Service.exe --preflight-check [--demo] Read-only AD, WMI, SQL WMI, Scheduled Task & IIS App Pool check");
         sb.AppendLine("  SvcPilot.Service.exe --health                Check worker heartbeat, vault status, and active jobs");
-        sb.AppendLine("  SvcPilot.Service.exe --check-update [--notify] [--source <url|path>] Read-only release update check");
+        sb.AppendLine("  SvcPilot.Service.exe --check-update [--stage|--no-stage] [--source <url|path>] Check & download verified update");
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
         sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
         sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");

@@ -37,6 +37,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private readonly Dictionary<string, ServiceRowViewModel> _serviceIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _serverHostIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer? _searchDebounceTimer;
+    private readonly DispatcherTimer? _stagedUpdatePollTimer;
+
+    private StagedUpdateRecord? _stagedUpdate;
+    private bool _isUpdateBannerDismissed;
 
     private AppSettings _settings;
     private CancellationTokenSource? _scanCts;
@@ -183,6 +187,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 _appliedSearchText = _searchText;
                 RefreshFilteredView();
             };
+
+            _stagedUpdatePollTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(60)
+            };
+            _stagedUpdatePollTimer.Tick += (_, _) => RefreshStagedUpdateStatus();
+            _stagedUpdatePollTimer.Start();
         }
 
         IsElevated = CheckIsElevated();
@@ -192,7 +203,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             getDesktopTargetAccount: () => TargetAccount,
             getIsElevated: () => IsElevated,
             setGlobalStatus: msg => StatusMessage = msg,
-            logActivity: LogActivity);
+            logActivity: LogActivity,
+            onStagedUpdateChanged: RefreshStagedUpdateStatus);
 
         // Restore opt-in Windows DPAPI remembered Connect As credentials for the active profile
         LoadRememberedCredentialsForActiveProfile();
@@ -214,6 +226,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OpenDiagnosticsLogCommand = new RelayCommand(OpenDiagnosticsLog);
         ClearSearchCommand = new RelayCommand(ClearAllFilters);
         OpenGitHubReleasesCommand = new RelayCommand(OpenGitHubReleases);
+        DismissUpdateBannerCommand = new RelayCommand(() =>
+        {
+            _isUpdateBannerDismissed = true;
+            OnPropertyChanged(nameof(ShowUpdateReadyBanner));
+        });
         NavigateCommand = new RelayCommand(param =>
         {
             if (param is NavSection section)
@@ -239,6 +256,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         ToggleDemoModeCommand = new RelayCommand(() => IsDemoMode = !IsDemoMode, () => !IsBusy);
 
         LoadServersForCurrentMode();
+        RefreshStagedUpdateStatus();
     }
 
     public event EventHandler<string>? StartupAlertRaised;
@@ -257,7 +275,38 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public AutomationViewModel Automation { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "2.0.0"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "2.2.0"}";
+
+    public StagedUpdateRecord? StagedUpdate => _stagedUpdate;
+    public bool HasStagedUpdate => _stagedUpdate is not null;
+    public bool ShowUpdateReadyBanner => _stagedUpdate is not null && !_isUpdateBannerDismissed;
+    public string StagedUpdateTitle => _stagedUpdate is null ? string.Empty : $"Update ready: v{_stagedUpdate.Version}";
+    public string StagedUpdateTooltip => _stagedUpdate is null
+        ? string.Empty
+        : $"SvcPilot v{_stagedUpdate.Version} is downloaded and SHA-256 verified.\nClick 'Restart to Update' to apply silently and reload (or close SvcPilot to apply when elevated).";
+
+    public RelayCommand DismissUpdateBannerCommand { get; }
+
+    public void RefreshStagedUpdateStatus()
+    {
+        var installedVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        var found = StagedUpdateManager.TryGetReadyStagedUpdate(installedVer);
+
+        var previousVersion = _stagedUpdate?.Version;
+        _stagedUpdate = found;
+
+        // If a newer staged version arrived after user dismissed an earlier one, show the banner again
+        if (found is not null && !string.Equals(previousVersion, found.Version, StringComparison.OrdinalIgnoreCase))
+        {
+            _isUpdateBannerDismissed = false;
+        }
+
+        OnPropertyChanged(nameof(StagedUpdate));
+        OnPropertyChanged(nameof(HasStagedUpdate));
+        OnPropertyChanged(nameof(ShowUpdateReadyBanner));
+        OnPropertyChanged(nameof(StagedUpdateTitle));
+        OnPropertyChanged(nameof(StagedUpdateTooltip));
+    }
 
     public ConnectionProfile SelectedProfile
     {
@@ -1066,6 +1115,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _searchDebounceTimer?.Stop();
+        _stagedUpdatePollTimer?.Stop();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
         _adHealthCache.Dispose();

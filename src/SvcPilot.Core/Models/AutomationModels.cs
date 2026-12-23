@@ -58,19 +58,34 @@ public sealed class EmailNotificationConfig
 }
 
 /// <summary>
-/// Passive, read-only release update check settings (evaluated strictly inside SvcPilot.Service.exe —
-/// never downloads or auto-executes binaries, and never adds network calls to desktop SvcPilot.exe).
-/// Supports either the GitHub Releases API (HTTPS) or an internal IT UNC/local <c>latest.json</c> manifest.
+/// Background release check and silent staging settings (evaluated strictly inside SvcPilot.Service.exe —
+/// keeps desktop SvcPilot.exe 100% offline with zero outbound HTTP references).
+/// Downloads &amp; SHA-256-verifies the installer into <c>C:\ProgramData\SvcPilot\Updates\</c> so SvcPilot.exe
+/// displays an Antigravity / VS Code-style "Restart to Update" prompt with zero update email spam.
 /// </summary>
 public sealed class UpdateCheckConfig
 {
     public const string DefaultGitHubLatestUrl = "https://api.github.com/repos/m7md3bbas/SvcPilot/releases/latest";
 
-    public bool Enabled { get; set; } = false;
+    public bool Enabled { get; set; } = true;
+    public bool AutoDownloadInBackground { get; set; } = true;
     public string SourceUrlOrPath { get; set; } = DefaultGitHubLatestUrl;
-    public int CheckIntervalHours { get; set; } = 24;
-    public bool NotifyByEmail { get; set; } = true;
+    public int CheckIntervalHours { get; set; } = 6;
+    public bool NotifyByEmail { get; set; } = false;
     public bool IncludePrereleases { get; set; } = false;
+}
+
+public sealed class StagedUpdateRecord
+{
+    public string Version { get; set; } = string.Empty;
+    public string CurrentVersionWhenStaged { get; set; } = string.Empty;
+    public string InstallerPath { get; set; } = string.Empty;
+    public string InstallerFileName { get; set; } = string.Empty;
+    public string Sha256 { get; set; } = string.Empty;
+    public string ReleaseName { get; set; } = string.Empty;
+    public string ReleaseUrl { get; set; } = string.Empty;
+    public string ReleaseNotesSummary { get; set; } = string.Empty;
+    public DateTime StagedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class UpdateCheckState

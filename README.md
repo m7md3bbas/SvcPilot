@@ -63,7 +63,7 @@ Stop RDPing into 10+ servers every time a domain service account password rotate
 - **Smart Retry & 3-Level Circuit Breaker:** Automatically retries transient WMI/SCM faults (`Error 1055`) with backoff while **never** retrying bad-password/logon errors (`Error 1069` / `1326`), tripping Global Auth/Lockout, Per-Server Unreachable, and Cross-Wave Dependency circuit breakers automatically.
 - **Per-Server Connect As Credentials:** Assign dedicated `DOMAIN\user` or local `.\Administrator` logins per server inline from the **Servers** tab (DPAPI-encrypted per profile) while other servers inherit the profile default.
 - **Offline Strong Password Generator & Policy:** One-click **Suggest Strong** generates 20-char cryptographically random (`RandomNumberGenerator`) AD & SQL-safe passwords with live strength scoring, Show/Hide, 45-second auto-clearing clipboard, and Strong-only enforcement during 1-step AD rotations.
-- **Headless VM Automation Windows Service (`SvcPilot.Service.exe`) + Guided 4-Step Setup Wizard + Safe Remote Updates:** Self-healing background Windows Service (starts on VM boot, 5-second SCM auto-recovery, crash-safe write-ahead vault & automatic partial-failure reconciliation), visual **VM Automation** tab + 4-step Setup Wizard inside `SvcPilot.exe`, **SHA-256-verified silent remote push (`scripts/Update-SvcPilotRemote.ps1`)** over WinRM with active-rotation guard, and opt-in **read-only release update alerts** (`--check-update`, HTTPS GitHub Releases or air-gapped internal UNC `latest.json`) — while keeping `SvcPilot.exe` **100% offline**. See [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md).
+- **Headless VM Automation Windows Service (`SvcPilot.Service.exe`) + Guided 4-Step Setup Wizard + Background Staged Updates:** Self-healing background Windows Service (starts on VM boot, 5-second SCM auto-recovery, crash-safe write-ahead vault & automatic partial-failure reconciliation), visual **VM Automation** tab + 4-step Setup Wizard inside `SvcPilot.exe`, quiet **background download + SHA-256 staging** displaying an in-app **`Update ready — Restart to Update`** prompt (zero update email spam), plus **SHA-256-verified WinRM remote push (`scripts/Update-SvcPilotRemote.ps1`)** — while keeping `SvcPilot.exe` **100% offline**. See [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md).
 - **Built-in Demo & 50-Server Stress Lab:** Explore every workflow safely with 3 standard `CONTOSO` servers or toggle the **50-Server Stress Lab (1,000 simulated services)** in Settings.
 
 ---
@@ -82,12 +82,12 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Pro Windows Installer *(Recommended)*
-1. Download **`SvcPilot-Setup-v2.1.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.1.0-win-x64.zip` if you prefer zero-install use).
+1. Download **`SvcPilot-Setup-v2.2.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.2.0-win-x64.zip` if you prefer zero-install use).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Run **`SvcPilot-Setup-v2.1.0-win-x64.exe`** and choose:
+3. Run **`SvcPilot-Setup-v2.2.0-win-x64.exe`** and choose:
    - **Management VM:** installs SvcPilot + starts the self-healing `SvcPilotService` Windows Service, creates your Desktop shortcut, and automatically opens the guided **4-Step VM Automation Setup Wizard** (AD vault, Friday schedule, Outlook test email, and read-only preflight check).
    - **Admin Workstation Only:** installs the 100% offline Desktop app with a Desktop shortcut (no background service).
-4. **Upgrading multiple Management VMs remotely?** Use `scripts\Update-SvcPilotRemote.ps1 -Computers VM1,VM2 -InstallerPath .\SvcPilot-Setup-v2.1.0-win-x64.exe` from your workstation — verifies SHA-256 locally and remotely, skips any VM currently mid-rotation, and upgrades silently without needing internet access on the VMs.
+4. **Automatic Background Updates:** On Management VMs, `SvcPilotService` automatically checks for new releases, downloads and SHA-256-verifies the installer in the background (no email spam), and displays a 1-click **`Update ready — Restart to Update`** card in the sidebar. For batch fleet rollouts across multiple VMs, you can also push from your laptop using `scripts\Update-SvcPilotRemote.ps1`.
 
 > **Code Signing:** Free code signing for official GitHub Actions releases is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) *(program onboarding in progress — see [Code Signing Policy](SECURITY.md#code-signing-policy))*.
 
@@ -117,7 +117,7 @@ SvcPilot/
 ├── scripts/                # Self-healing Windows Service installer/uninstaller & SHA-256-verified WinRM remote updater
 ├── docs/                   # VM Automation Service deployment & controlled lab validation guides
 ├── tests/
-│   └── SvcPilot.Tests/     # 167 xUnit tests (release-update parsing, crash recovery, reconciliation, preflight, real Windows WMI integration, VM config/controller, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/     # 170 xUnit tests (background staged updates, SHA-256 verification, crash recovery, reconciliation, preflight, real Windows WMI integration, VM config/controller, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png        # App icon
 │   ├── social-preview.jpg  # GitHub Social Preview banner (1280x640)
@@ -135,7 +135,8 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v2.1 (Current):** Safe enterprise remote updates — SHA-256-verified WinRM silent push script (`scripts/Update-SvcPilotRemote.ps1`) with active-rotation protection + opt-in passive read-only release update alerts (`SvcPilot.Service.exe --check-update`, HTTPS GitHub Releases or internal UNC `latest.json`, deduplicated IT email alerts with Event ID `1020`, and VM Automation UI controls while keeping `SvcPilot.exe` 100% offline).
+- **v2.2 (Current):** Antigravity / VS Code-style **Background Staged Updates** — `SvcPilot.Service.exe` downloads & SHA-256-verifies new releases quietly in the background (zero update email spam) and shows a 1-click **`Update ready — Restart to Update`** card in the `SvcPilot.exe` sidebar (plus apply-on-exit when elevated) while keeping `SvcPilot.exe` 100% offline.
+- **v2.1:** Safe enterprise remote updates — SHA-256-verified WinRM silent push script (`scripts/Update-SvcPilotRemote.ps1`) with active-rotation protection + `New-Service` Program Files hardening.
 - **v2.0:** Unified Pro Windows Installer (`SvcPilot-Setup-vX.Y.Z-win-x64.exe` via Inno Setup 6) with Management VM vs. Admin Workstation roles + guided 4-Step **VM Automation Setup Wizard** (`--setup-wizard`).
 - **v1.9:** Visual **VM Automation** tab inside `SvcPilot.exe` (zero manual JSON editing or PowerShell prompts), 1-click Server Sync, masked DPAPI vault dialogs, and live CLI output console.
 - **v1.8:** Cross-server Execution Waves (DB → App/ERP → Edge), Smart Transient Retry & 3-Level Circuit Breakers, write-ahead vault durability, crash-safe partial-failure reconciliation, preflight lockout-risk scanner, Windows Event Log auditing, and headless `SvcPilot.Service.exe` VM Windows Service.

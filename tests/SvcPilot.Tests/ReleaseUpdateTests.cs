@@ -224,4 +224,95 @@ public sealed class ReleaseUpdateTests
         Assert.DoesNotContain("<script>", html);
         Assert.Contains("&lt;script&gt;", html);
     }
+
+    [Fact]
+    public void StagedUpdateManager_DetectsVerifiedUpdate_CleansUpOnceUpgraded_AndVerifiesSha256()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"SvcPilot-StageTest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var fakeInstaller = Path.Combine(dir, "SvcPilot-Setup-v2.3.0-win-x64.exe");
+            File.WriteAllText(fakeInstaller, "simulated signed installer payload v2.3.0");
+            var sha = StagedUpdateManager.ComputeFileSha256(fakeInstaller);
+
+            Assert.True(StagedUpdateManager.VerifyFileSha256(fakeInstaller, sha));
+            Assert.False(StagedUpdateManager.VerifyFileSha256(fakeInstaller, new string('0', 64)));
+
+            StagedUpdateManager.SaveStagedUpdate(new StagedUpdateRecord
+            {
+                Version = "2.3.0",
+                CurrentVersionWhenStaged = "2.2.0",
+                InstallerPath = fakeInstaller,
+                InstallerFileName = Path.GetFileName(fakeInstaller),
+                Sha256 = sha,
+                ReleaseName = "SvcPilot v2.3.0"
+            }, dir);
+
+            // While installed version is 2.2.0, staged 2.3.0 is detected cleanly
+            var ready = StagedUpdateManager.TryGetReadyStagedUpdate("2.2.0", dir);
+            Assert.NotNull(ready);
+            Assert.Equal("2.3.0", ready!.Version);
+            Assert.Equal(sha, ready.Sha256);
+
+            // Once installed version catches up to 2.3.0, stale manifest & installer are automatically cleaned up
+            var afterUpgrade = StagedUpdateManager.TryGetReadyStagedUpdate("2.3.0", dir);
+            Assert.Null(afterUpgrade);
+            Assert.False(File.Exists(StagedUpdateManager.GetStagedManifestPath(dir)));
+            Assert.False(File.Exists(fakeInstaller));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StagedUpdateManager_BlocksApplyWhenActiveRotationJobIsInProgress()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"SvcPilot-ActiveJobGuard-{Guid.NewGuid():N}");
+        var instanceDir = Path.Combine(root, "SvcPilot");
+        Directory.CreateDirectory(instanceDir);
+        try
+        {
+            var (safeBefore, _) = StagedUpdateManager.CheckNoActiveRotationJob(root);
+            Assert.True(safeBefore);
+
+            var jobPath = Path.Combine(instanceDir, "active-job.json");
+            RotationJobStore.SaveActiveJob(jobPath, new RotationJobRecord
+            {
+                JobId = "job-active-1",
+                TargetAccount = @"CONTOSO\svc_bi",
+                Phase = RotationJobPhase.PropagatingServices
+            });
+
+            var (safeDuring, reason) = StagedUpdateManager.CheckNoActiveRotationJob(root);
+            Assert.False(safeDuring);
+            Assert.Contains("job-active-1", reason);
+
+            RotationJobStore.SaveActiveJob(jobPath, new RotationJobRecord
+            {
+                JobId = "job-active-1",
+                TargetAccount = @"CONTOSO\svc_bi",
+                Phase = RotationJobPhase.Completed
+            });
+
+            var (safeAfter, _) = StagedUpdateManager.CheckNoActiveRotationJob(root);
+            Assert.True(safeAfter);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UpdateCheckConfig_DefaultsToBackgroundAutoDownloadWithZeroEmailSpam()
+    {
+        var cfg = new UpdateCheckConfig();
+        Assert.True(cfg.Enabled);
+        Assert.True(cfg.AutoDownloadInBackground);
+        Assert.False(cfg.NotifyByEmail);
+        Assert.Equal(6, cfg.CheckIntervalHours);
+    }
 }
