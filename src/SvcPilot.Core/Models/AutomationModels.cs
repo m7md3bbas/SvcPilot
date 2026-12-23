@@ -61,7 +61,7 @@ public sealed class EmailNotificationConfig
 /// Background release check and silent staging settings (evaluated strictly inside SvcPilot.Service.exe —
 /// keeps desktop SvcPilot.exe 100% offline with zero outbound HTTP references).
 /// Downloads &amp; SHA-256-verifies the installer into <c>C:\ProgramData\SvcPilot\Updates\</c> so SvcPilot.exe
-/// displays an Antigravity / VS Code-style "Restart to Update" prompt with zero update email spam.
+/// displays a clean "Restart to Update" prompt in the sidebar with zero update email spam.
 /// </summary>
 public sealed class UpdateCheckConfig
 {

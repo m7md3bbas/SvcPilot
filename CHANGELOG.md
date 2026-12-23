@@ -2,9 +2,14 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.2.1] - 2026-12-23
+### Improved
+- **Sidebar Version Badge:** Added a compact live version badge (`v2.2.1`) next to the `SvcPilot` brand header in the left navigation rail so installed version changes are immediately visible after a 1-click **Restart to Update**.
+- **Clean Release Documentation & Metadata:** Polished changelog and code comments for release consistency.
+
 ## [2.2.0] - 2026-12-23
 ### Added
-- **VS Code / Antigravity-Style Background Staged Updates (`StagedUpdateManager`, `ReleaseUpdateChecker`):**
+- **Seamless Background Staged Updates (`StagedUpdateManager`, `ReleaseUpdateChecker`):**
   - `SvcPilot.Service.exe` quietly checks for new releases in the background (every 6 hours by default, zero update email spam), downloads the official installer into ACL-protected `C:\ProgramData\SvcPilot\Updates\`, and **strictly enforces mandatory 64-char SHA-256 verification** against `SHA256SUMS.txt` (or internal UNC `latest.json`) before staging `staged-update.json`.
   - **1-Click "Restart to Update" Card in `SvcPilot.exe` Sidebar:** When a verified update is staged on disk, a Fluent blue **`Update ready: vX.Y.Z` → `[ Restart to Update ]`** card appears in the left sidebar — keeping `SvcPilot.exe` **100% offline** (pure local file read, zero `HttpClient`).
   - **Seamless Reload & Apply-on-Exit:** Clicking **Restart to Update** re-verifies SHA-256, checks that no AD password rotation is actively running (`active-job.json`), closes `SvcPilot.exe`, silently upgrades both binaries and `SvcPilotService`, cleans up staged files, and automatically reopens `SvcPilot.exe` on the new version. Closing an elevated `SvcPilot.exe` also silently applies any ready staged update on exit so reopening launches straight into the new version.

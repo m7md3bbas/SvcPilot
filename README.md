@@ -135,7 +135,7 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v2.2 (Current):** Antigravity / VS Code-style **Background Staged Updates** — `SvcPilot.Service.exe` downloads & SHA-256-verifies new releases quietly in the background (zero update email spam) and shows a 1-click **`Update ready — Restart to Update`** card in the `SvcPilot.exe` sidebar (plus apply-on-exit when elevated) while keeping `SvcPilot.exe` 100% offline.
+- **v2.2 (Current):** Seamless **Background Staged Updates** — `SvcPilot.Service.exe` downloads & SHA-256-verifies new releases quietly in the background (zero update email spam) and shows a 1-click **`Update ready — Restart to Update`** card in the `SvcPilot.exe` sidebar (plus a live version badge and apply-on-exit when elevated) while keeping `SvcPilot.exe` 100% offline.
 - **v2.1:** Safe enterprise remote updates — SHA-256-verified WinRM silent push script (`scripts/Update-SvcPilotRemote.ps1`) with active-rotation protection + `New-Service` Program Files hardening.
 - **v2.0:** Unified Pro Windows Installer (`SvcPilot-Setup-vX.Y.Z-win-x64.exe` via Inno Setup 6) with Management VM vs. Admin Workstation roles + guided 4-Step **VM Automation Setup Wizard** (`--setup-wizard`).
 - **v1.9:** Visual **VM Automation** tab inside `SvcPilot.exe` (zero manual JSON editing or PowerShell prompts), 1-click Server Sync, masked DPAPI vault dialogs, and live CLI output console.

@@ -79,7 +79,7 @@ public partial class MainWindow : Window
             }
         }
 
-        // Antigravity / VS Code-style apply-on-exit when already elevated (zero surprise UAC on close!)
+        // Seamless apply-on-exit when already elevated (zero surprise UAC on close!)
         if (!_applyingStagedUpdateOnExit &&
             _viewModel.IsElevated &&
             _viewModel.StagedUpdate is { } staged &&

@@ -16,9 +16,9 @@
 
     <!-- Release binary & Windows file properties metadata -->
     <AssemblyName>SvcPilot</AssemblyName>
-    <Version>2.2.0</Version>
-    <AssemblyVersion>2.2.0.0</AssemblyVersion>
-    <FileVersion>2.2.0.0</FileVersion>
+    <Version>2.2.1</Version>
+    <AssemblyVersion>2.2.1.0</AssemblyVersion>
+    <FileVersion>2.2.1.0</FileVersion>
     <Product>SvcPilot</Product>
     <Title>SvcPilot</Title>
     <Description>Agentless Windows &amp; SQL Server Service Account Auditor and Batch Credential Manager</Description>

@@ -10,7 +10,7 @@ namespace SvcPilot.Service;
 /// <summary>
 /// Background release checker and SHA-256-verified installer stager living exclusively inside
 /// <c>SvcPilot.Service.exe</c>. Keeps desktop <c>SvcPilot.exe</c> 100% offline while giving users
-/// an Antigravity / VS Code-style "Update Ready — Restart to Update" experience with zero email spam.
+/// a seamless "Update Ready — Restart to Update" experience with zero email spam.
 /// Supports HTTPS GitHub Releases API or internal IT UNC/local <c>latest.json</c> manifests.
 /// </summary>
 public sealed class ReleaseUpdateChecker

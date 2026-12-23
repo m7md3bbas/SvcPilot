@@ -39,10 +39,24 @@
                                VerticalAlignment="Center"
                                RenderOptions.BitmapScalingMode="HighQuality" />
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="SvcPilot"
-                                       FontSize="15"
-                                       FontWeight="Bold"
-                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="SvcPilot"
+                                           FontSize="15"
+                                           FontWeight="Bold"
+                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                <Border Background="#EFF6FF"
+                                        BorderBrush="#DBEAFE"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="5,1"
+                                        Margin="7,0,0,0"
+                                        VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding AppVersionLabel}"
+                                               FontSize="10.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="#1D4ED8" />
+                                </Border>
+                            </StackPanel>
                             <TextBlock Text="Windows &amp; SQL Control"
                                        FontSize="11"
                                        Foreground="{StaticResource TextMutedBrush}" />
@@ -175,7 +189,7 @@
                         BorderThickness="0,1,0,0"
                         Padding="2,12,2,0">
                     <StackPanel>
-                        <!-- Antigravity / VS Code-style Staged Update Ready Card -->
+                        <!-- Staged Update Ready Card -->
                         <Border Background="#EFF6FF"
                                 BorderBrush="#93C5FD"
                                 BorderThickness="1"
