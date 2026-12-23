@@ -257,7 +257,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public AutomationViewModel Automation { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.9.0"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "2.0.0"}";
 
     public ConnectionProfile SelectedProfile
     {

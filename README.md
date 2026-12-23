@@ -81,10 +81,12 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 
 ## Quick Start
 
-### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.9.0-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.9.0-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+### Option A — Download Pro Windows Installer *(Recommended)*
+1. Download **`SvcPilot-Setup-v2.0.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.0.0-win-x64.zip` if you prefer zero-install use).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Extract and run `SvcPilot.exe` (no installation needed), or follow [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md) to install `SvcPilot.Service.exe` on a management VM.
+3. Run **`SvcPilot-Setup-v2.0.0-win-x64.exe`** and choose:
+   - **Management VM:** installs SvcPilot + starts the self-healing `SvcPilotService` Windows Service, creates your Desktop shortcut, and automatically opens the guided **4-Step VM Automation Setup Wizard** (AD vault, Friday schedule, Outlook test email, and read-only preflight check).
+   - **Admin Workstation Only:** installs the 100% offline Desktop app with a Desktop shortcut (no background service).
 
 > **Code Signing:** Free code signing for official GitHub Actions releases is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) *(program onboarding in progress — see [Code Signing Policy](SECURITY.md#code-signing-policy))*.
 

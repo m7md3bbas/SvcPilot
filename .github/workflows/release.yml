@@ -103,9 +103,33 @@ jobs:
           $exeStandalone = "dist/SvcPilot-$tag-win-x64.exe"
           Copy-Item "dist/win-x64/SvcPilot.exe" $exeStandalone
 
+      - name: Build Pro Windows Installer (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $ver = "${{ steps.version.outputs.ver }}"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source } else { throw "Inno Setup (ISCC.exe) not found on runner." }
+          }
+          & $iscc `
+            "/DAppVersion=$ver" `
+            "/DDesktopSourceDir=$PWD\dist\win-x64" `
+            "/DServiceSourceDir=$PWD\dist\service-win-x64" `
+            "/DOutputDir=$PWD\dist" `
+            "installer\SvcPilot.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zipName = "SvcPilot-$tag-win-x64.zip"
+          $svcZipName = "SvcPilot-Service-$tag-win-x64.zip"
+          $exeStandalone = "SvcPilot-$tag-win-x64.exe"
+          $setupExe = "SvcPilot-Setup-$tag-win-x64.exe"
+
           $hashes = @(
+            "$( (Get-FileHash "dist/$setupExe" -Algorithm SHA256).Hash.ToLower() )  $setupExe"
             "$( (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower() )  $zipName"
-            "$( (Get-FileHash $exeStandalone -Algorithm SHA256).Hash.ToLower() )  SvcPilot-$tag-win-x64.exe"
+            "$( (Get-FileHash "dist/$exeStandalone" -Algorithm SHA256).Hash.ToLower() )  $exeStandalone"
             "$( (Get-FileHash "dist/$svcZipName" -Algorithm SHA256).Hash.ToLower() )  $svcZipName"
           )
           $hashes | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
@@ -117,6 +141,7 @@ jobs:
           name: SvcPilot ${{ steps.version.outputs.tag }}
           generate_release_notes: true
           files: |
+            dist/SvcPilot-Setup-${{ steps.version.outputs.tag }}-win-x64.exe
             dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.zip
             dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.exe
             dist/SvcPilot-Service-${{ steps.version.outputs.tag }}-win-x64.zip

@@ -12,15 +12,17 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
     private readonly bool _launchedAtStartup;
+    private readonly bool _launchSetupWizard;
 
-    public MainWindow() : this(false)
+    public MainWindow() : this(false, false)
     {
     }
 
-    public MainWindow(bool launchedAtStartup)
+    public MainWindow(bool launchedAtStartup, bool launchSetupWizard = false)
     {
         InitializeComponent();
         _launchedAtStartup = launchedAtStartup;
+        _launchSetupWizard = launchSetupWizard;
         _viewModel = new MainViewModel();
         DataContext = _viewModel;
 
@@ -46,6 +48,13 @@ public partial class MainWindow : Window
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         await _viewModel.InitializeAsync(_launchedAtStartup);
+
+        if (_launchSetupWizard && !_launchedAtStartup)
+        {
+            _viewModel.ActiveNavSection = Core.Models.NavSection.Automation;
+            var wizard = new VmSetupWizardDialog(_viewModel.Automation) { Owner = this };
+            wizard.ShowDialog();
+        }
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
@@ -614,5 +623,11 @@ public partial class MainWindow : Window
             ok ? "Vaulted AD Password (Audited)" : "Reveal Failed",
             MessageBoxButton.OK,
             ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void OnOpenAutomationSetupWizardClick(object sender, RoutedEventArgs e)
+    {
+        var wizard = new VmSetupWizardDialog(_viewModel.Automation) { Owner = this };
+        wizard.ShowDialog();
     }
 }

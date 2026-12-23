@@ -949,6 +949,11 @@
                     <!-- Page Header -->
                     <DockPanel Margin="0,0,0,14">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="Setup Wizard..."
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="OnOpenAutomationSetupWizardClick"
+                                    Margin="0,0,8,0"
+                                    ToolTip="Launch the guided 4-step VM Automation Setup Wizard" />
                             <Button Content="Refresh"
                                     Style="{StaticResource SecondaryButtonStyle}"
                                     Command="{Binding RefreshCommand}"
@@ -1082,39 +1087,40 @@
                                            TextWrapping="Wrap" />
                             </Border>
 
-                            <!-- Service Executable Path Row -->
-                            <Grid Margin="0,12,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0"
-                                           Text="SvcPilot.Service.exe:"
-                                           FontSize="12"
-                                           FontWeight="Medium"
-                                           Foreground="{StaticResource TextSecondaryBrush}"
-                                           VerticalAlignment="Center"
-                                           Margin="0,0,10,0" />
-                                <TextBox Grid.Column="1"
-                                         Text="{Binding ServiceExePath, UpdateSourceTrigger=PropertyChanged}"
-                                         Style="{StaticResource ModernTextBoxStyle}"
-                                         Padding="10,4"
-                                         Height="34"
-                                         FontSize="12"
-                                         ToolTip="Path to local SvcPilot.Service.exe (e.g., C:\Tools\SvcPilotService\SvcPilot.Service.exe)" />
-                                <Button Grid.Column="2"
-                                        Content="Browse..."
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Click="OnBrowseServiceExeClick"
-                                        Margin="8,0,0,0" />
-                            </Grid>
-
-                            <TextBlock Text="Locate SvcPilot.Service.exe to enable Install, Preflight Check, Test Email, and Demo Rotation."
-                                       FontSize="11.5"
-                                       Foreground="#B45309"
-                                       Margin="0,4,0,0"
-                                       Visibility="{Binding ServiceExeMissing, Converter={StaticResource BoolToVisibility}}" />
+                            <!-- Service Executable Path Row (auto-hidden when SvcPilot.Service.exe is found automatically!) -->
+                            <StackPanel Visibility="{Binding ServiceExeMissing, Converter={StaticResource BoolToVisibility}}"
+                                        Margin="0,12,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="SvcPilot.Service.exe:"
+                                               FontSize="12"
+                                               FontWeight="Medium"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,10,0" />
+                                    <TextBox Grid.Column="1"
+                                             Text="{Binding ServiceExePath, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}"
+                                             Padding="10,4"
+                                             Height="34"
+                                             FontSize="12"
+                                             ToolTip="Path to local SvcPilot.Service.exe (auto-detected when installed with SvcPilot Setup)" />
+                                    <Button Grid.Column="2"
+                                            Content="Browse..."
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="OnBrowseServiceExeClick"
+                                            Margin="8,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Background service binary not found automatically — install using SvcPilot Setup or browse to SvcPilot.Service.exe."
+                                           FontSize="11.5"
+                                           Foreground="#B45309"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
 
                             <!-- Service Action Buttons -->
                             <WrapPanel Margin="0,12,0,0">

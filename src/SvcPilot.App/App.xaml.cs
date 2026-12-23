@@ -21,6 +21,8 @@ public partial class App : Application
 
         LaunchedAtWindowsStartup = e.Args.Any(a =>
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
+        var launchSetupWizard = e.Args.Any(a =>
+            a.Equals("--setup-wizard", StringComparison.OrdinalIgnoreCase));
         var skipAutoElevate = e.Args.Any(a =>
             a.Equals("--no-elevate", StringComparison.OrdinalIgnoreCase));
         var isRestarting = e.Args.Any(a =>
@@ -52,10 +54,10 @@ public partial class App : Application
         if (!LaunchedAtWindowsStartup && !skipAutoElevate && !IsAdministrator())
         {
             var settings = new SettingsStore().Load();
-            if (settings.AlwaysRunAsAdministrator)
+            if (settings.AlwaysRunAsAdministrator || launchSetupWizard)
             {
                 ReleaseSingleInstanceForRestart();
-                if (TryRelaunchElevated())
+                if (TryRelaunchElevated(launchSetupWizard))
                 {
                     Shutdown();
                     return;
@@ -79,7 +81,7 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        var mainWindow = new MainWindow(LaunchedAtWindowsStartup);
+        var mainWindow = new MainWindow(LaunchedAtWindowsStartup, launchSetupWizard);
         MainWindow = mainWindow;
         mainWindow.Show();
     }
@@ -166,7 +168,7 @@ public partial class App : Application
         }
     }
 
-    private static bool TryRelaunchElevated()
+    private static bool TryRelaunchElevated(bool includeSetupWizard = false)
     {
         var exe = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exe))
@@ -174,12 +176,16 @@ public partial class App : Application
             return false;
         }
 
+        var args = includeSetupWizard
+            ? "--no-elevate --restarting --setup-wizard"
+            : "--no-elevate --restarting";
+
         try
         {
             Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = "--no-elevate --restarting",
+                Arguments = args,
                 UseShellExecute = true,
                 Verb = "runas"
             });

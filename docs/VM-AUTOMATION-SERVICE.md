@@ -5,12 +5,12 @@
 > **Why two executables?**
 > Keeping SMTP email alerting exclusively inside `SvcPilot.Service.exe` keeps the portable `SvcPilot.exe` desktop app **100% offline**.
 
-> **Tip — Visual Setup (No JSON or PowerShell Needed!):**
-> You can also run `SvcPilot.exe` (as Administrator) directly on your management VM and open the **VM Automation** tab to install/control `SvcPilotService`, sync your server list in 1 click, configure the Friday schedule & Outlook recipients visually, store masked DPAPI vault passwords, and run **Preflight Check** / **Test Email** with live output.
+> **Recommended — 1-Click Pro Installer & Guided Setup Wizard (No JSON or PowerShell Needed!):**
+> Run **`SvcPilot-Setup-v2.0.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
 
 ---
 
-## 1. Quick Setup on Your Management VM (Run as Administrator)
+## 1. Manual / CLI Setup on Your Management VM (Optional Alternative)
 
 1. Place `SvcPilot.Service.exe` and `scripts\Install-SvcPilotService.ps1` in a folder on your IT management VM (e.g., `C:\Tools\SvcPilotService\`).
 2. Open an **Administrator PowerShell** window and install the Windows Service:

@@ -2,6 +2,16 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.0.0] - 2026-12-23
+### Added
+- **Pro Windows Installer (`SvcPilot-Setup-v2.0.0-win-x64.exe`, `installer/SvcPilot.iss`):**
+  - Unified Inno Setup 6 installer offering two setup roles: **Management VM** (Desktop App + Always-On `SvcPilotService` Windows Service with NTFS ACL lockdown & 5-second SCM auto-recovery) or **Admin Workstation Only** (100% offline Desktop App).
+  - Installs cleanly into `C:\Program Files\SvcPilot\`, creates Desktop & Start Menu shortcuts, registers in Windows Installed Apps with a clean uninstaller (preserving `C:\ProgramData\SvcPilot` data), supports automatic in-place service upgrades, and is built automatically in `.github/workflows/release.yml`.
+- **Guided 4-Step First-Run "VM Automation Setup Wizard" (`VmSetupWizardDialog`, `--setup-wizard`):**
+  - Automatically opens right after installing on a Management VM (and re-openable anytime via **Setup Wizard...** in the **VM Automation** tab).
+  - Walks through **1. AD Service Account & Encrypted Vault** → **2. Maintenance Schedule & Time Zone** → **3. Outlook / SMTP Email Alerts (with inline Send Test Email)** → **4. Server Import/Sync, Live Read-Only Preflight Check & Enable Toggle**.
+- **Seamless Single-App Experience:** Automatically hides the technical `SvcPilot.Service.exe` path row inside the **VM Automation** tab whenever the background helper is auto-detected in `C:\Program Files\SvcPilot\`.
+
 ## [1.9.0] - 2026-12-23
 ### Added
 - **Visual "VM Automation" Tab Inside `SvcPilot.exe` (`AutomationViewModel`, `VmServiceController`, `VaultSecretDialog`):**

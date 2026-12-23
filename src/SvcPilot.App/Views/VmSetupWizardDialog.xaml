@@ -1,0 +1,380 @@
+<Window x:Class="SvcPilot.App.Views.VmSetupWizardDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SvcPilot — VM Automation Setup Wizard"
+        Icon="pack://application:,,,/Assets/app.ico"
+        Width="700"
+        Height="640"
+        MinWidth="640"
+        MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="White">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- HEADER + 4-STEP PROGRESS STEPPER -->
+        <Border Grid.Row="0"
+                Background="{StaticResource SidebarBrush}"
+                BorderBrush="{StaticResource BorderBrushLight}"
+                BorderThickness="0,0,0,1"
+                Padding="24,18,24,16">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                    <Image Source="pack://application:,,,/Assets/logo-256.png"
+                           Width="28" Height="28" Margin="0,0,10,0" VerticalAlignment="Center"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+                    <StackPanel>
+                        <TextBlock Text="VM Automation Setup Wizard"
+                                   FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock Text="Guided setup for unattended Friday rotations, encrypted vaulting, and Outlook alerts."
+                                   FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 4-Step Indicator Strip -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border x:Name="StepBadge1" Grid.Column="0" CornerRadius="6" Padding="10,6" BorderThickness="1">
+                        <TextBlock x:Name="StepLabel1" Text="1. AD Account" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    </Border>
+                    <Border x:Name="StepBadge2" Grid.Column="2" CornerRadius="6" Padding="10,6" BorderThickness="1">
+                        <TextBlock x:Name="StepLabel2" Text="2. Schedule" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    </Border>
+                    <Border x:Name="StepBadge3" Grid.Column="4" CornerRadius="6" Padding="10,6" BorderThickness="1">
+                        <TextBlock x:Name="StepLabel3" Text="3. Email Alerts" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    </Border>
+                    <Border x:Name="StepBadge4" Grid.Column="6" CornerRadius="6" Padding="10,6" BorderThickness="1">
+                        <TextBlock x:Name="StepLabel4" Text="4. Preflight &amp; Finish" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    </Border>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- WIZARD BODY -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="26,20,26,18">
+            <Grid>
+                <!-- STEP 1: AD ACCOUNT & ENCRYPTED VAULT -->
+                <StackPanel x:Name="StepPanel1" Visibility="Visible">
+                    <TextBlock Text="Step 1 — Active Directory Service Account"
+                               FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                    <TextBlock Text="Enter the domain service account whose password SvcPilot will rotate automatically. Its current password is encrypted immediately using Windows DPAPI (LocalMachine) with SYSTEM + Administrators NTFS permissions."
+                               FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,16" />
+
+                    <StackPanel Margin="0,0,0,14">
+                        <TextBlock Text="Target AD Service Account (DOMAIN\user) *"
+                                   FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                        <TextBox x:Name="AdAccountBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Height="36" Padding="10,5"
+                                 ToolTip="Example: CONTOSO\svc_bi_prod" />
+                    </StackPanel>
+
+                    <StackPanel Margin="0,0,0,14">
+                        <DockPanel Margin="0,0,0,5">
+                            <TextBlock x:Name="AdVaultStatusPill"
+                                       DockPanel.Dock="Right"
+                                       FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="#15803D"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="Current AD Account Password *"
+                                       FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
+                        </DockPanel>
+                        <PasswordBox x:Name="AdPasswordBox"
+                                     Style="{StaticResource ModernPasswordBoxStyle}"
+                                     Height="36" Padding="10,5" />
+                        <TextBlock x:Name="AdPasswordHint"
+                                   Text="Saved securely into C:\ProgramData\SvcPilot\vault.dpapi (never written to automation.json)."
+                                   FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+
+                    <Border Background="#F8FAFC" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,4,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Optional — Dedicated Non-Rotating WMI Admin Account"
+                                       FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Leave blank to connect with the rotating service account above, or enter a dedicated non-rotating admin account to minimize lockout risk."
+                                       FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="WMI Admin Username (Optional)" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBox x:Name="ConnectAsUserBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="WMI Admin Password (Optional)" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <PasswordBox x:Name="ConnectAsPasswordBox" Style="{StaticResource ModernPasswordBoxStyle}" Height="34" Padding="10,4" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- STEP 2: MAINTENANCE WINDOW & SCHEDULE -->
+                <StackPanel x:Name="StepPanel2" Visibility="Collapsed">
+                    <TextBlock Text="Step 2 — Maintenance Window &amp; Execution Policy"
+                               FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                    <TextBlock Text="Choose your preferred low-traffic maintenance window (for example, Friday 02:00–05:00). Whenever a password has 7 or fewer days left, SvcPilot catches it cleanly during that window."
+                               FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,18" />
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="160" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="115" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="115" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Preferred Day" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <ComboBox x:Name="PreferredDayCombo" Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Start Hour" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <ComboBox x:Name="StartHourCombo" ItemStringFormat="{}{0:D2}:00" Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="End Hour" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <ComboBox x:Name="EndHourCombo" ItemStringFormat="{}{0:D2}:00" Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="6">
+                            <TextBlock Text="Parallel Servers" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <ComboBox x:Name="ParallelServersCombo" Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Margin="0,0,0,14">
+                        <TextBlock Text="Schedule Time Zone" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                        <ComboBox x:Name="TimeZoneCombo" Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                    </StackPanel>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Rotate on preferred day when ≤ (days left)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <TextBox x:Name="RotateDaysBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Send urgent alert when ≤ (days left)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
+                            <TextBox x:Name="EmergencyDaysBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Margin="0,4,0,0">
+                        <CheckBox x:Name="RestartServicesCheck" Content="Restart affected Running services in wave order (never starts Disabled or pre-stopped services)" FontSize="12.5" Margin="0,0,0,8" />
+                        <CheckBox x:Name="RetryPostCheckBox" Content="Verify services after 60 seconds and auto-retry any stopped Automatic service once" FontSize="12.5" Margin="0,0,0,8" />
+                        <CheckBox x:Name="MissedWindowCheck" Content="Send alert email if a preferred rotation window is missed" FontSize="12.5" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- STEP 3: OUTLOOK / SMTP EMAIL ALERTS -->
+                <StackPanel x:Name="StepPanel3" Visibility="Collapsed">
+                    <DockPanel Margin="0,0,0,12">
+                        <CheckBox x:Name="EmailEnabledToggle"
+                                  DockPanel.Dock="Right"
+                                  Style="{StaticResource FluentToggleStyle}" />
+                        <StackPanel Margin="0,0,14,0">
+                            <TextBlock Text="Step 3 — Outlook / SMTP Email Reports (Optional)"
+                                       FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Receive green success confirmations, high-priority failure tables, and CSV audit logs."
+                                       FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="90" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="SMTP Host (e.g., smtp.office365.com)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox x:Name="SmtpHostBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Port" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox x:Name="SmtpPortBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                        <CheckBox x:Name="UseStartTlsCheck" Grid.Column="4" Content="STARTTLS" VerticalAlignment="Bottom" Margin="4,0,0,8" FontSize="12.5" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="From Address" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox x:Name="FromAddressBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="SMTP Username (blank = relay)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox x:Name="SmtpUsernameBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Margin="0,0,0,10">
+                        <DockPanel Margin="0,0,0,4">
+                            <TextBlock x:Name="SmtpVaultStatusPill" DockPanel.Dock="Right" FontSize="11.5" FontWeight="SemiBold" Foreground="#15803D" />
+                            <TextBlock Text="SMTP Password (encrypted in vault.dpapi)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
+                        </DockPanel>
+                        <PasswordBox x:Name="SmtpPasswordBox" Style="{StaticResource ModernPasswordBoxStyle}" Height="34" Padding="10,4" />
+                    </StackPanel>
+
+                    <StackPanel Margin="0,0,0,10">
+                        <TextBlock Text="Recipient Emails (one email per line — no commas needed)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                        <TextBox x:Name="RecipientsBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                                 Height="76" />
+                    </StackPanel>
+
+                    <WrapPanel Margin="0,0,0,12">
+                        <CheckBox x:Name="IncludePwdEmailCheck" Content="Include newly rotated password inside IT email reports" FontSize="12.5" Margin="0,0,18,4" />
+                        <CheckBox x:Name="AttachCsvCheck" Content="Attach CSV audit log" FontSize="12.5" Margin="0,0,0,4" />
+                    </WrapPanel>
+
+                    <DockPanel>
+                        <Button x:Name="WizardTestEmailButton"
+                                DockPanel.Dock="Left"
+                                Content="Send Test Email Now"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnWizardTestEmailClick" />
+                        <TextBlock x:Name="WizardEmailStatusText"
+                                   FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0" />
+                    </DockPanel>
+                </StackPanel>
+
+                <!-- STEP 4: SERVERS, READ-ONLY PREFLIGHT & FINISH -->
+                <StackPanel x:Name="StepPanel4" Visibility="Collapsed">
+                    <TextBlock Text="Step 4 — Servers, Preflight Verification &amp; Finish"
+                               FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                    <TextBlock Text="Import your server list (or sync from SvcPilot's Servers tab) and run a 100% read-only preflight audit to confirm AD, WMI, SQL WMI, and Scheduled Task / IIS App Pool lockout safety."
+                               FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,14" />
+
+                    <Border Background="#F8FAFC" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Import CSV / JSON..."
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="OnWizardImportServersClick"
+                                        Margin="0,0,8,0" />
+                                <Button Content="Sync Desktop Servers"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="OnWizardSyncServersClick" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                <TextBlock Text="Managed Servers" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock x:Name="WizardServersCountText" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <DockPanel Margin="0,0,0,10">
+                        <Button x:Name="WizardPreflightButton"
+                                DockPanel.Dock="Left"
+                                Content="Run Read-Only Preflight Check"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                Click="OnWizardPreflightClick" />
+                        <TextBlock x:Name="WizardPreflightStatusText"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0" />
+                    </DockPanel>
+
+                    <Border x:Name="WizardOutputBorder"
+                            Background="#0F172A"
+                            CornerRadius="6"
+                            Padding="10"
+                            Margin="0,0,0,14"
+                            Visibility="Collapsed">
+                        <TextBox x:Name="WizardPreflightOutputBox"
+                                 IsReadOnly="True"
+                                 Background="Transparent"
+                                 Foreground="#E2E8F0"
+                                 BorderThickness="0"
+                                 FontFamily="Consolas"
+                                 FontSize="11.5"
+                                 TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto"
+                                 Height="145" />
+                    </Border>
+
+                    <Border Background="#FFFBEB" BorderBrush="#FDE68A" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                        <DockPanel>
+                            <CheckBox x:Name="EnableAutomationFinalToggle"
+                                      DockPanel.Dock="Right"
+                                      Style="{StaticResource FluentToggleStyle}" />
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock Text="Enable automatic scheduled rotations now"
+                                           FontSize="13" FontWeight="SemiBold" Foreground="#92400E" />
+                                <TextBlock Text="Recommended: keep Off until your preflight check passes with 0 failures and you finish lab testing."
+                                           FontSize="11.5" Foreground="#78350F" TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- FOOTER NAVIGATION -->
+        <Border Grid.Row="2"
+                Background="#F9FAFB"
+                BorderBrush="{StaticResource BorderBrushLight}"
+                BorderThickness="0,1,0,0"
+                Padding="24,12">
+            <DockPanel>
+                <Button DockPanel.Dock="Left"
+                        Content="Skip for Now"
+                        Style="{StaticResource GhostButtonStyle}"
+                        IsCancel="True" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="BackButton"
+                            Content="← Back"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            MinWidth="88"
+                            Margin="0,0,8,0"
+                            Click="OnBackClick" />
+                    <Button x:Name="NextButton"
+                            Content="Next →"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            MinWidth="112"
+                            Click="OnNextOrFinishClick" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
