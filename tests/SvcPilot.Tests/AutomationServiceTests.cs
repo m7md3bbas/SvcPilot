@@ -150,7 +150,8 @@ public sealed class AutomationServiceTests
                 {
                     EnableWaveOrdering = true,
                     BaseRetryDelayMs = 5,
-                    InterWaveStabilizationDelayMs = 5
+                    InterWaveStabilizationDelayMs = 5,
+                    PostAdChangeReplicationDelayMs = 0
                 },
                 Email = new EmailNotificationConfig
                 {
@@ -164,6 +165,7 @@ public sealed class AutomationServiceTests
 
             var runner = new AutomationCycleRunner(
                 demo, demo, demo, vault, notifier,
+                lockManagerOverride: new LocalMutexLockManager($"Local\\SvcPilot.AutoTest.{Guid.NewGuid():N}"),
                 nowLocalProvider: () => new DateTime(2026, 12, 25, 3, 0, 0, DateTimeKind.Local));
 
             var report = await runner.ExecuteCycleAsync(config, forceRotateNow: false);
@@ -234,7 +236,9 @@ public sealed class AutomationServiceTests
                 }
             };
 
-            var runner = new AutomationCycleRunner(demo, demo, demo, vault, notifier);
+            var runner = new AutomationCycleRunner(
+                demo, demo, demo, vault, notifier,
+                lockManagerOverride: new LocalMutexLockManager($"Local\\SvcPilot.AutoTest.{Guid.NewGuid():N}"));
             var report = await runner.ExecuteCycleAsync(config, forceRotateNow: true);
 
             Assert.Equal(AutomationRunStatus.AbortedBeforeAdChange, report.Status);

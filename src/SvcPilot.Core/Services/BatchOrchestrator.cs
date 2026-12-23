@@ -324,6 +324,13 @@ public sealed class BatchOrchestrator
                         postRotationFallbackUser = rotatedAccount;
                     }
 
+                    var adReplicationDelayMs = (request.Resilience ?? new BatchResilienceOptions()).EffectivePostAdChangeDelayMs;
+                    if (adReplicationDelayMs > 0)
+                    {
+                        progress?.Report($"[Stage 3/4] Waiting {adReplicationDelayMs / 1000.0:0.#}s for Active Directory domain controller replication...");
+                        await Task.Delay(adReplicationDelayMs, cancellationToken);
+                    }
+
                     progress?.Report($"[Stage 4/4] Propagating new credentials to {targeted.Count} service(s) across {distinctServers.Count} server(s) (up to {_maxParallelServers} servers in parallel)...");
                 }
             }
@@ -409,13 +416,11 @@ public sealed class BatchOrchestrator
                 report.WavesExecuted++;
 
                 // Group by server inside the wave: parallel across distinct servers (bounded), strictly sequential inside each server
+                // Topological parent-before-dependent ordering guarantees e.g. MSSQLSERVER updates before SQLSERVERAGENT.
                 var serverGroups = waveServices
                     .GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g
-                        .OrderByDescending(s => s.DependentServices.Count)
-                        .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
-                        .ToList())
+                    .Select(g => OrderServerServicesParentFirst(g))
                     .ToList();
 
                 if (isMultiWave)
@@ -597,13 +602,15 @@ public sealed class BatchOrchestrator
         CancellationToken cancellationToken)
     {
         var outcomes = new List<ServiceUpdateOutcome>(servicesOnServer.Count);
+        var stoppedByParentOnServer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? serverUnreachableReason = null;
         var maxAttempts = 1 + resilience.EffectiveMaxRetries;
         var baseDelayMs = resilience.EffectiveBaseRetryDelayMs;
 
-        foreach (var svc in servicesOnServer)
+        for (var svcIdx = 0; svcIdx < servicesOnServer.Count; svcIdx++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var svc = servicesOnServer[svcIdx];
 
             var stepIndex = nextProgressIndex();
             var accountToUse = ResolveAccountName(svc, request.TargetAccountOverride);
@@ -684,6 +691,28 @@ public sealed class BatchOrchestrator
             }
 
             var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
+
+            // Build coordination context so restarting a parent (e.g. MSSQLSERVER) does NOT prematurely
+            // start a sibling dependent (e.g. SQLSERVERAGENT) that is queued later in this same batch with a new password.
+            HashSet<string>? deferredDependents = null;
+            for (var nextIdx = svcIdx + 1; nextIdx < servicesOnServer.Count; nextIdx++)
+            {
+                var sibling = servicesOnServer[nextIdx];
+                var siblingAccount = ResolveAccountName(sibling, request.TargetAccountOverride);
+                if (!AccountMatcher.IsGmsaAccount(siblingAccount))
+                {
+                    deferredDependents ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    deferredDependents.Add(sibling.ServiceName);
+                }
+            }
+
+            var restartContext = new ServiceRestartContext
+            {
+                DeferredDependentServices = deferredDependents,
+                OnDeferredDependentStopped = depName => stoppedByParentOnServer.Add(depName),
+                WasStoppedByBatchParent = stoppedByParentOnServer.Contains(svc.ServiceName)
+            };
+
             var attemptsUsed = 0;
             var finalSuccess = false;
             var finalAfterState = beforeState;
@@ -720,6 +749,7 @@ public sealed class BatchOrchestrator
                         accountToUse,
                         request.PasswordChars,
                         request.RestartAffectedServices,
+                        restartContext,
                         remoteAuthAccount: effectiveRemoteUser,
                         remoteAuthPassword: effectiveRemotePwd,
                         cancellationToken: cancellationToken);
@@ -1014,5 +1044,86 @@ public sealed class BatchOrchestrator
         return string.IsNullOrWhiteSpace(accountOverride)
             ? service.AccountName
             : accountOverride.Trim();
+    }
+
+    /// <summary>
+    /// Orders services on a single server so every parent service appears strictly before any
+    /// service listed in its <see cref="ServiceItem.DependentServices"/> (Kahn topological sort
+    /// with DependentServices.Count descending + DisplayName tie-breaking, graceful fallback on cycles).
+    /// </summary>
+    private static List<ServiceItem> OrderServerServicesParentFirst(IEnumerable<ServiceItem> services)
+    {
+        var list = services
+            .OrderByDescending(s => s.DependentServices.Count)
+            .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (list.Count <= 1)
+        {
+            return list;
+        }
+
+        var byName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < list.Count; i++)
+        {
+            byName.TryAdd(list[i].ServiceName, i);
+        }
+
+        var inDegree = new int[list.Count];
+        var children = new List<int>[list.Count];
+        for (var i = 0; i < list.Count; i++)
+        {
+            children[i] = new List<int>();
+        }
+
+        for (var parentIdx = 0; parentIdx < list.Count; parentIdx++)
+        {
+            foreach (var depName in list[parentIdx].DependentServices)
+            {
+                if (byName.TryGetValue(depName, out var childIdx) && childIdx != parentIdx && !children[parentIdx].Contains(childIdx))
+                {
+                    children[parentIdx].Add(childIdx);
+                    inDegree[childIdx]++;
+                }
+            }
+        }
+
+        var ordered = new List<ServiceItem>(list.Count);
+        var visited = new bool[list.Count];
+
+        while (ordered.Count < list.Count)
+        {
+            var nextIdx = -1;
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (!visited[i] && inDegree[i] == 0)
+                {
+                    nextIdx = i;
+                    break;
+                }
+            }
+
+            // Cycle fallback: pick highest-priority remaining item
+            if (nextIdx == -1)
+            {
+                for (var i = 0; i < list.Count; i++)
+                {
+                    if (!visited[i])
+                    {
+                        nextIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            visited[nextIdx] = true;
+            ordered.Add(list[nextIdx]);
+            foreach (var childIdx in children[nextIdx])
+            {
+                inDegree[childIdx] = Math.Max(0, inDegree[childIdx] - 1);
+            }
+        }
+
+        return ordered;
     }
 }

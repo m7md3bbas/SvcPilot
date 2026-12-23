@@ -30,6 +30,24 @@ public interface IServiceCredentialUpdater
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default);
 
+    Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
+        ServiceItem service,
+        string accountName,
+        ReadOnlyMemory<char> password,
+        bool restartService,
+        ServiceRestartContext? restartContext,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default) =>
+        UpdateServiceCredentialsAsync(
+            service,
+            accountName,
+            password,
+            restartService,
+            remoteAuthAccount,
+            remoteAuthPassword,
+            cancellationToken);
+
     Task<(bool Success, string AfterState, string Message)> StartServiceAsync(
         ServiceItem service,
         string? remoteAuthAccount = null,

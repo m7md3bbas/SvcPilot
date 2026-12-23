@@ -64,6 +64,7 @@ public sealed class AutomationConfig
     public int MinimumHoursBetweenRotations { get; set; } = 24;
 
     // Execution, Post-Rotation Health Verification & Team Locking
+    public int MaxParallelServers { get; set; } = 4;
     public bool RestartAffectedServices { get; set; } = true;
     public int PostRotationVerificationDelaySeconds { get; set; } = 60;
     public bool RetryStoppedAutoServicesAfterVerification { get; set; } = true;

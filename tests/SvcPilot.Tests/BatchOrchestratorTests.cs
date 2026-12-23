@@ -259,6 +259,7 @@ public sealed class BatchOrchestratorTests
             ChangeAdPasswordFirst = true,
             DryRun = false,
             RestartAffectedServices = false,
+            Resilience = new BatchResilienceOptions { PostAdChangeReplicationDelayMs = 0 },
             InitiatedBy = @"CONTOSO\svc_bi_prod"
         };
 
@@ -312,6 +313,7 @@ public sealed class BatchOrchestratorTests
             PasswordChars = "RotatedNewP@ss2026!".ToCharArray(),
             RemoteSession = session,
             ChangeAdPasswordFirst = true,
+            Resilience = new BatchResilienceOptions { PostAdChangeReplicationDelayMs = 0 },
             DryRun = false
         };
 

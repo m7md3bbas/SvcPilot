@@ -145,11 +145,13 @@ public sealed class AutomationCycleRunner
             }
 
             // 2. Scan ALL enabled servers first — abort BEFORE changing AD if any server is unreachable
+            var scanParallelism = Math.Clamp(config.MaxParallelServers * 2, MaxParallelScans, 16);
             progress?.Report($"Scanning {servers.Count} enabled server(s) before rotation...");
             var scanResults = await ScanServersInParallelAsync(
                 servers,
                 report.TargetAccount,
                 remoteSession,
+                scanParallelism,
                 cancellationToken);
 
             var offlineScans = scanResults.Where(r => !r.Reachable).ToList();
@@ -214,7 +216,11 @@ public sealed class AutomationCycleRunner
                     },
                     config.IsDemoMode);
 
-                var orchestrator = new BatchOrchestrator(_adService, _updater, lockManager: lockManager);
+                var orchestrator = new BatchOrchestrator(
+                    _adService,
+                    _updater,
+                    maxParallelServers: config.MaxParallelServers,
+                    lockManager: lockManager);
                 BatchUpdateReport batchReport;
 
                 using (var req = new BatchUpdateRequest
@@ -314,6 +320,20 @@ public sealed class AutomationCycleRunner
                     report.DaysUntilPasswordExpires = updatedAd.DaysUntilPasswordExpires;
                 }
 
+                // Track which services were successfully updated AND expected to remain Running.
+                // Never auto-start a service whose Stage 4 credential update failed/halted (it may still hold the OLD password!)
+                // and never unexpectedly boot a service that was already Stopped before rotation began.
+                var expectedRunningKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var outcome in batchReport.Outcomes)
+                {
+                    if (outcome.Success && !outcome.Skipped &&
+                        (outcome.BeforeState.Equals("Running", StringComparison.OrdinalIgnoreCase) ||
+                         outcome.AfterState.Equals("Running", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        expectedRunningKeys.Add(ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName));
+                    }
+                }
+
                 // 5. Post-Rotation Stability Verification (wait 60s -> re-scan -> auto-retry stopped Automatic services once)
                 var verifyDelaySec = Math.Clamp(config.PostRotationVerificationDelaySeconds, 0, 300);
                 if (verifyDelaySec > 0)
@@ -333,6 +353,7 @@ public sealed class AutomationCycleRunner
                     touchedServers,
                     report.TargetAccount,
                     remoteSession,
+                    scanParallelism,
                     cancellationToken);
 
                 var postFailures = 0;
@@ -357,7 +378,7 @@ public sealed class AutomationCycleRunner
                         continue;
                     }
 
-                    foreach (var svc in scan.Services.Where(s => s.IsStoppedAutoAlert))
+                    foreach (var svc in scan.Services.Where(s => s.IsStoppedAutoAlert && expectedRunningKeys.Contains(s.UniqueKey)))
                     {
                         var recovered = false;
                         var retryMessage = "Automatic service was found Stopped during post-rotation stability check.";
@@ -486,9 +507,10 @@ public sealed class AutomationCycleRunner
         IReadOnlyList<TargetServer> servers,
         string targetAccount,
         RemoteCredentialSession session,
+        int maxParallelScans,
         CancellationToken cancellationToken)
     {
-        using var throttle = new SemaphoreSlim(MaxParallelScans);
+        using var throttle = new SemaphoreSlim(Math.Clamp(maxParallelScans, 1, 16));
         var tasks = servers.Select(async srv =>
         {
             await throttle.WaitAsync(cancellationToken);

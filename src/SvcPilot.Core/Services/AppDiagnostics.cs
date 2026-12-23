@@ -11,11 +11,28 @@ public static class AppDiagnostics
     private const long MaxLogBytes = 2 * 1024 * 1024;
     private static readonly object Sync = new();
 
-    public static string LogFilePath { get; } = Path.Combine(
+    public static string LogFilePath { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SvcPilot",
         "Logs",
         "diagnostics.log");
+
+    /// <summary>
+    /// Overrides the diagnostics log directory (e.g., C:\ProgramData\SvcPilot\Logs when running
+    /// as the LocalSystem Windows Service so IT admins can find logs easily).
+    /// </summary>
+    public static void ConfigureLogDirectory(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            LogFilePath = Path.Combine(directory.Trim(), "diagnostics.log");
+        }
+    }
 
     public static void Info(string component, string message) => Write("INFO", component, message, null);
     public static void Warn(string component, string message, Exception? ex = null) => Write("WARN", component, message, ex);

@@ -56,7 +56,9 @@ internal sealed class DistributedLeaseHandle : IAsyncDisposable
                     var now = _utcNow();
                     var newExpiry = now.Add(_leaseTtl);
 
-                    foreach (var lease in _acquiredLeases)
+                    // Renew leases in bounded parallel (8-way) so 50-100 server fleets finish heartbeat passes in seconds.
+                    using var throttle = new SemaphoreSlim(8);
+                    var renewTasks = _acquiredLeases.Select(async lease =>
                     {
                         if (ct.IsCancellationRequested)
                         {
@@ -67,19 +69,22 @@ internal sealed class DistributedLeaseHandle : IAsyncDisposable
                         // another workstation could legitimately take it over.
                         if (lease.ExpiresUtc <= now.AddSeconds(15))
                         {
-                            continue;
+                            return;
                         }
 
+                        await throttle.WaitAsync(ct).ConfigureAwait(false);
                         try
                         {
-                            if (await _renewLeaseAsync(lease, newExpiry, ct).ConfigureAwait(false))
+                            using var renewCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            renewCts.CancelAfter(TimeSpan.FromSeconds(15));
+                            if (await _renewLeaseAsync(lease, newExpiry, renewCts.Token).ConfigureAwait(false))
                             {
                                 lease.ExpiresUtc = newExpiry;
                             }
                         }
-                        catch (OperationCanceledException)
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
-                            return;
+                            // Shutting down heartbeat loop
                         }
                         catch (Exception ex)
                         {
@@ -88,7 +93,13 @@ internal sealed class DistributedLeaseHandle : IAsyncDisposable
                                 $"Heartbeat renewal failed for {lease.ResourceType} '{lease.ResourceKey}' on '{lease.HostLocation}'",
                                 ex);
                         }
-                    }
+                        finally
+                        {
+                            throttle.Release();
+                        }
+                    }).ToList();
+
+                    await Task.WhenAll(renewTasks).ConfigureAwait(false);
                 }
                 finally
                 {

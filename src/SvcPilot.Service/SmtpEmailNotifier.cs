@@ -80,6 +80,7 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
             Timeout = 30_000
         };
 
+        const int maxSendAttempts = 3;
         char[] smtpPwdChars = Array.Empty<char>();
         try
         {
@@ -102,8 +103,27 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
                 smtp.UseDefaultCredentials = false;
             }
 
-            await smtp.SendMailAsync(message, cancellationToken);
-            return (true, $"Sent Outlook/SMTP notification to {recipientCount} recipient(s) via {email.SmtpHost}.");
+            for (var attempt = 1; attempt <= maxSendAttempts; attempt++)
+            {
+                try
+                {
+                    await smtp.SendMailAsync(message, cancellationToken);
+                    var retryNote = attempt > 1 ? $" (succeeded on attempt {attempt}/{maxSendAttempts})" : string.Empty;
+                    return (true, $"Sent Outlook/SMTP notification to {recipientCount} recipient(s) via {email.SmtpHost}{retryNote}.");
+                }
+                catch (SmtpException ex) when (attempt < maxSendAttempts && IsTransientSmtpError(ex))
+                {
+                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in 5s", ex);
+                    await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                }
+                catch (IOException ex) when (attempt < maxSendAttempts)
+                {
+                    AppDiagnostics.Warn(nameof(SmtpEmailNotifier), $"Transient SMTP network I/O failure on attempt {attempt}/{maxSendAttempts} via {email.SmtpHost}:{email.SmtpPort}; retrying in 5s", ex);
+                    await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                }
+            }
+
+            return (false, $"SMTP delivery failed ({email.SmtpHost}:{email.SmtpPort}) after {maxSendAttempts} attempts.");
         }
         catch (SmtpException ex)
         {
@@ -122,5 +142,30 @@ public sealed class SmtpEmailNotifier : IAutomationNotifier
                 Array.Clear(smtpPwdChars, 0, smtpPwdChars.Length);
             }
         }
+    }
+
+    internal static bool IsTransientSmtpError(SmtpException ex)
+    {
+        var msg = ex.Message ?? string.Empty;
+
+        // Permanent authentication, policy, or IP-reputation rejections must fail fast without retrying
+        if (msg.Contains("5.7.139", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("5.7.57", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("535 ", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("authentication unsuccessful", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("spamhaus", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("5.7.1", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return ex.StatusCode is
+            SmtpStatusCode.ServiceNotAvailable or
+            SmtpStatusCode.ServiceClosingTransmissionChannel or
+            SmtpStatusCode.MailboxBusy or
+            SmtpStatusCode.InsufficientStorage or
+            SmtpStatusCode.LocalErrorInProcessing or
+            SmtpStatusCode.GeneralFailure or
+            SmtpStatusCode.TransactionFailed;
     }
 }

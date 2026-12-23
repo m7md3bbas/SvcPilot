@@ -5,7 +5,8 @@ namespace SvcPilot.Core.Services;
 
 /// <summary>
 /// Classifies Windows/SQL WMI errors into actionable resilience categories so
-/// transient faults retry safely while auth/lockout errors NEVER retry and trip circuit breakers.
+/// transient faults (including slow service start/stop timeouts) retry safely while
+/// auth/lockout errors NEVER retry and network unreachable faults trip per-server breakers.
 /// </summary>
 public static class ResilienceClassifier
 {
@@ -40,13 +41,30 @@ public static class ResilienceClassifier
         "unauthorized"
     ];
 
+    /// <summary>
+    /// Slow service stop/start waits happen on completely ONLINE servers (e.g., heavy SQL Server
+    /// crash recovery or Dynamics AX AOS startup). They must be treated as Transient (retryable)
+    /// and must NEVER trip the Per-Server Unreachable Circuit Breaker.
+    /// </summary>
+    private static readonly string[] ServiceTransitionTimeoutTokens =
+    [
+        "waiting for service to reach",
+        "service request timeout",
+        "service start timed out",
+        "service stop timed out",
+        "start timed out",
+        "stop timed out",
+        "restart timed out",
+        "time out has expired and the operation has not been completed"
+    ];
+
     private static readonly string[] UnreachableTokens =
     [
         "rpc server is unavailable",
         "0x800706ba",
         "unreachable",
-        "timed out",
-        "timeout",
+        "connection timed out",
+        "wmi timeout",
         "network path was not found",
         "no such host",
         "host is down",
@@ -62,7 +80,7 @@ public static class ResilienceClassifier
             return FailureCategory.AuthenticationOrLockout;
         }
 
-        if (exception is TimeoutException or SocketException)
+        if (exception is SocketException)
         {
             return FailureCategory.ServerUnreachable;
         }
@@ -81,7 +99,14 @@ public static class ResilienceClassifier
             return FailureCategory.AuthenticationOrLockout;
         }
 
-        if (ContainsAny(combined, UnreachableTokens))
+        // Check service-transition timeouts BEFORE generic TimeoutException / UnreachableTokens!
+        if (exception?.GetType().FullName?.Equals("System.ServiceProcess.TimeoutException", StringComparison.Ordinal) == true ||
+            ContainsAny(combined, ServiceTransitionTimeoutTokens))
+        {
+            return FailureCategory.Transient;
+        }
+
+        if (exception is TimeoutException || ContainsAny(combined, UnreachableTokens))
         {
             return FailureCategory.ServerUnreachable;
         }

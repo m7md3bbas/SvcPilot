@@ -71,6 +71,36 @@ public sealed class BatchUpdateRequest : IDisposable
     }
 }
 
+/// <summary>
+/// Optional per-service coordination context passed from <see cref="Services.BatchOrchestrator"/>
+/// to <see cref="Services.IServiceCredentialUpdater"/> so restarting a parent service
+/// (e.g., MSSQLSERVER) stops running dependents cleanly without prematurely starting sibling
+/// dependents (e.g., SQLSERVERAGENT) that still hold the old password and are queued next in the batch.
+/// </summary>
+public sealed class ServiceRestartContext
+{
+    /// <summary>
+    /// Sibling service names queued later on the same server in the current batch.
+    /// If any are currently running dependents of the service being restarted, stop them cleanly
+    /// and defer starting them until the batch updates their own credentials.
+    /// </summary>
+    public IReadOnlySet<string>? DeferredDependentServices { get; init; }
+
+    /// <summary>
+    /// Invoked with the service name of each deferred dependent that was actively Running
+    /// when stopped by the parent restart, so the orchestrator remembers to start it after
+    /// updating its credentials.
+    /// </summary>
+    public Action<string>? OnDeferredDependentStopped { get; init; }
+
+    /// <summary>
+    /// True when this service was actively Running at the start of the batch and was temporarily
+    /// stopped by an upstream parent service earlier in this batch, so it must be started after
+    /// its credential update even though its live state is currently Stopped.
+    /// </summary>
+    public bool WasStoppedByBatchParent { get; init; }
+}
+
 public sealed class ServiceUpdateOutcome
 {
     public DateTime Timestamp { get; set; } = DateTime.Now;

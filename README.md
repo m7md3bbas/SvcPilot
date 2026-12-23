@@ -82,7 +82,7 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Portable Release *(Recommended — No .NET Install Required)*
-1. Download `SvcPilot-v1.8.0-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.8.0-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
+1. Download `SvcPilot-v1.8.1-win-x64.zip` (desktop app) or `SvcPilot-Service-v1.8.1-win-x64.zip` (headless VM Windows Service + installer scripts) from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest).
 2. Verify the download hash against `SHA256SUMS.txt`.
 3. Extract and run `SvcPilot.exe` (no installation needed), or follow [VM Automation Guide](docs/VM-AUTOMATION-SERVICE.md) to install `SvcPilot.Service.exe` on a management VM.
 
@@ -114,7 +114,7 @@ SvcPilot/
 ├── scripts/                # Self-healing Windows Service installer/uninstaller (5s SCM auto-recovery + ACL lockdown)
 ├── docs/                   # VM Automation Service deployment guide
 ├── tests/
-│   └── SvcPilot.Tests/     # 121 xUnit tests (waves, retry, circuit breakers, automation, per-server creds, 50x20 scale, locks, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/     # 139 xUnit tests (waves, retry, circuit breakers, hardening, automation, per-server creds, 50x20 scale, locks, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png        # App icon
 │   ├── social-preview.jpg  # GitHub Social Preview banner (1280x640)

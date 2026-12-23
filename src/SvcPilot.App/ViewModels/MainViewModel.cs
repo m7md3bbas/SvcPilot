@@ -249,7 +249,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public ObservableCollection<string> ActivityLog { get; }
 
     public string AppVersionLabel { get; } =
-        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.8.0"}";
+        $"v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.8.1"}";
 
     public ConnectionProfile SelectedProfile
     {

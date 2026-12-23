@@ -1,17 +1,48 @@
 using System.Management;
 using System.Runtime.Versioning;
 using System.ServiceProcess;
-using System.Text.RegularExpressions;
 using SvcPilot.Core.Models;
 
 namespace SvcPilot.Core.Services;
 
+public enum RestartAction
+{
+    Skip = 0,
+    StartOnly = 1,
+    StopAndStart = 2
+}
+
 [SupportedOSPlatform("windows")]
 public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 {
-    private static readonly TimeSpan ServiceOperationTimeout = TimeSpan.FromSeconds(60);
-    private static readonly Regex WmiServiceNameRegex =
-        new(@"Name=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public static readonly TimeSpan ServiceOperationTimeout = TimeSpan.FromSeconds(120);
+
+    public static (RestartAction Action, string Reason) EvaluateRestartDecision(
+        string? liveState,
+        string? startMode,
+        bool wasStoppedByBatchParent)
+    {
+        var normalizedMode = startMode?.Trim() ?? string.Empty;
+        var normalizedState = liveState?.Trim() ?? string.Empty;
+
+        if (normalizedMode.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            return (RestartAction.Skip, "Restart skipped: service is Disabled (password updated cleanly).");
+        }
+
+        if (normalizedState.Equals("Stopped", StringComparison.OrdinalIgnoreCase))
+        {
+            if (wasStoppedByBatchParent)
+            {
+                return (RestartAction.StartOnly, string.Empty);
+            }
+
+            var modeLabel = string.IsNullOrWhiteSpace(normalizedMode) ? "Unknown" : normalizedMode;
+            return (RestartAction.Skip, $"Restart skipped: service was already Stopped ({modeLabel}; password updated cleanly).");
+        }
+
+        return (RestartAction.StopAndStart, string.Empty);
+    }
 
     public Task<(bool Reachable, string Message)> CheckServerReachableAsync(
         string serverName,
@@ -30,6 +61,25 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         bool restartService,
         string? remoteAuthAccount = null,
         ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default) =>
+        UpdateServiceCredentialsAsync(
+            service,
+            accountName,
+            password,
+            restartService,
+            restartContext: null,
+            remoteAuthAccount,
+            remoteAuthPassword,
+            cancellationToken);
+
+    public Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
+        ServiceItem service,
+        string accountName,
+        ReadOnlyMemory<char> password,
+        bool restartService,
+        ServiceRestartContext? restartContext,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(
@@ -38,6 +88,7 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
                 accountName,
                 password,
                 restartService,
+                restartContext,
                 remoteAuthAccount,
                 remoteAuthPassword,
                 cancellationToken),
@@ -51,7 +102,7 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         CancellationToken cancellationToken = default)
     {
         var pwdText = remoteAuthPassword.IsEmpty ? null : new string(remoteAuthPassword.Span);
-        return Task.Run(() => StartServiceCore(service, remoteAuthAccount, pwdText), cancellationToken);
+        return Task.Run(() => StartServiceCore(service, remoteAuthAccount, pwdText, cancellationToken), cancellationToken);
     }
 
     private static (bool Reachable, string Message) CheckServerReachableCore(
@@ -77,6 +128,7 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         string accountName,
         ReadOnlyMemory<char> password,
         bool restartService,
+        ServiceRestartContext? restartContext,
         string? remoteAuthAccount,
         ReadOnlyMemory<char> remoteAuthPassword,
         CancellationToken cancellationToken)
@@ -117,11 +169,21 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             }
 
             var (restarted, afterState, restartMsg) = RestartWithDependencies(
-                service.ServerName,
-                service.ServiceName,
+                service,
                 remoteAuthAccount,
-                remotePwdText);
+                remotePwdText,
+                restartContext,
+                cancellationToken);
             return (restarted, afterState, $"{updateMsg} {restartMsg}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ManagementException mex) when (mex.ErrorCode == ManagementStatus.Timedout)
+        {
+            AppDiagnostics.Error(nameof(WmiServiceUpdater), $"WMI timeout updating '{service.ServiceName}' on '{service.ServerName}'", mex);
+            return (false, service.State, $"WMI timeout connecting to '{service.ServerName}': {mex.Message}");
         }
         catch (Exception ex)
         {
@@ -218,72 +280,157 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
     }
 
     private static (bool Success, string AfterState, string Message) RestartWithDependencies(
-        string serverName,
-        string serviceName,
+        ServiceItem service,
         string? remoteAuthAccount,
-        string? remoteAuthPassword)
+        string? remoteAuthPassword,
+        ServiceRestartContext? restartContext,
+        CancellationToken cancellationToken)
     {
-        if (!WmiConnectionFactory.IsLocalHost(serverName) &&
+        if (!WmiConnectionFactory.IsLocalHost(service.ServerName) &&
             !string.IsNullOrWhiteSpace(remoteAuthAccount) &&
             !string.IsNullOrEmpty(remoteAuthPassword))
         {
-            return RestartViaAuthenticatedWmi(serverName, serviceName, remoteAuthAccount, remoteAuthPassword);
+            return RestartViaAuthenticatedWmi(
+                service,
+                remoteAuthAccount,
+                remoteAuthPassword,
+                restartContext,
+                cancellationToken);
         }
+
+        var serverName = service.ServerName;
+        var serviceName = service.ServiceName;
 
         try
         {
             using var sc = CreateController(serverName, serviceName);
             sc.Refresh();
 
-            var runningDependents = new List<string>();
-            foreach (var dep in sc.DependentServices)
+            var liveState = sc.Status.ToString();
+            var liveStartMode = SafeReadLocalStartMode(sc, service.StartMode);
+            var (action, skipReason) = EvaluateRestartDecision(
+                liveState,
+                liveStartMode,
+                restartContext?.WasStoppedByBatchParent == true);
+
+            if (action == RestartAction.Skip)
             {
-                using (dep)
+                return (true, liveState, skipReason);
+            }
+
+            var immediateToRestart = new List<string>();
+            var deferredDependents = new List<string>();
+
+            if (action == RestartAction.StopAndStart)
+            {
+                var runningDependents = new List<string>();
+                foreach (var dep in sc.DependentServices)
                 {
-                    if (dep.Status == ServiceControllerStatus.Running)
+                    using (dep)
                     {
-                        runningDependents.Add(dep.ServiceName);
+                        if (dep.Status == ServiceControllerStatus.Running)
+                        {
+                            runningDependents.Add(dep.ServiceName);
+                        }
+                    }
+                }
+
+                foreach (var depName in runningDependents)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var depSc = CreateController(serverName, depName);
+                    depSc.Refresh();
+                    if (depSc.Status != ServiceControllerStatus.Stopped)
+                    {
+                        depSc.Stop();
+                        var (depStopped, depStopErr) = WaitForLocalServiceState(
+                            depSc,
+                            ServiceControllerStatus.Stopped,
+                            ServiceOperationTimeout,
+                            cancellationToken);
+                        if (!depStopped)
+                        {
+                            sc.Refresh();
+                            return (false, sc.Status.ToString(), $"Failed stopping dependent '{depName}': {depStopErr}");
+                        }
+                    }
+
+                    if (restartContext?.DeferredDependentServices?.Contains(depName) == true)
+                    {
+                        deferredDependents.Add(depName);
+                        restartContext.OnDeferredDependentStopped?.Invoke(depName);
+                    }
+                    else
+                    {
+                        immediateToRestart.Add(depName);
+                    }
+                }
+
+                sc.Refresh();
+                if (sc.Status != ServiceControllerStatus.Stopped)
+                {
+                    sc.Stop();
+                    var (stopped, stopErr) = WaitForLocalServiceState(
+                        sc,
+                        ServiceControllerStatus.Stopped,
+                        ServiceOperationTimeout,
+                        cancellationToken);
+                    if (!stopped)
+                    {
+                        sc.Refresh();
+                        return (false, sc.Status.ToString(), $"Service stop timed out or failed: {stopErr}");
                     }
                 }
             }
 
-            foreach (var depName in runningDependents)
-            {
-                using var depSc = CreateController(serverName, depName);
-                if (depSc.Status != ServiceControllerStatus.Stopped)
-                {
-                    depSc.Stop();
-                    depSc.WaitForStatus(ServiceControllerStatus.Stopped, ServiceOperationTimeout);
-                }
-            }
-
-            if (sc.Status != ServiceControllerStatus.Stopped)
-            {
-                sc.Stop();
-                sc.WaitForStatus(ServiceControllerStatus.Stopped, ServiceOperationTimeout);
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             sc.Start();
-            sc.WaitForStatus(ServiceControllerStatus.Running, ServiceOperationTimeout);
+            var (started, startErr) = WaitForLocalServiceState(
+                sc,
+                ServiceControllerStatus.Running,
+                ServiceOperationTimeout,
+                cancellationToken);
+            if (!started)
+            {
+                sc.Refresh();
+                return (false, sc.Status.ToString(), $"Service start failed: {startErr}");
+            }
 
             var restartedDependents = new List<string>();
-            foreach (var depName in runningDependents)
+            foreach (var depName in immediateToRestart)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 using var depSc = CreateController(serverName, depName);
+                depSc.Refresh();
                 if (depSc.Status != ServiceControllerStatus.Running)
                 {
                     depSc.Start();
-                    depSc.WaitForStatus(ServiceControllerStatus.Running, ServiceOperationTimeout);
+                    var (depStarted, depStartErr) = WaitForLocalServiceState(
+                        depSc,
+                        ServiceControllerStatus.Running,
+                        ServiceOperationTimeout,
+                        cancellationToken);
+                    if (!depStarted)
+                    {
+                        sc.Refresh();
+                        return (false, sc.Status.ToString(), $"Target restarted, but dependent '{depName}' failed to restart: {depStartErr}");
+                    }
+
                     restartedDependents.Add(depName);
                 }
             }
 
             sc.Refresh();
-            var depSummary = restartedDependents.Count > 0
-                ? $" Restarted dependents: {string.Join(", ", restartedDependents)}."
-                : string.Empty;
+            var summaryVerb = action == RestartAction.StartOnly
+                ? "Service started cleanly with updated credentials."
+                : "Service restarted cleanly.";
+            var depSummary = BuildDependentSummary(restartedDependents, deferredDependents);
 
-            return (true, sc.Status.ToString(), $"Service restarted cleanly.{depSummary}");
+            return (true, sc.Status.ToString(), $"{summaryVerb}{depSummary}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -294,51 +441,85 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
     }
 
     private static (bool Success, string AfterState, string Message) RestartViaAuthenticatedWmi(
-        string serverName,
-        string serviceName,
+        ServiceItem service,
         string remoteAuthAccount,
-        string remoteAuthPassword)
+        string remoteAuthPassword,
+        ServiceRestartContext? restartContext,
+        CancellationToken cancellationToken)
     {
+        var serverName = service.ServerName;
+        var serviceName = service.ServiceName;
+
         try
         {
             var scope = WmiConnectionFactory.CreateScope(serverName, @"root\cimv2", remoteAuthAccount, remoteAuthPassword);
             scope.Connect();
 
-            // 1. Discover currently running dependent services over authenticated WMI
-            var runningDependents = FindRunningDependentsViaWmi(scope, serviceName);
+            var (liveState, liveStartMode) = QueryWmiServiceStateAndStartMode(scope, serviceName, service.State, service.StartMode);
+            var (action, skipReason) = EvaluateRestartDecision(
+                liveState,
+                liveStartMode,
+                restartContext?.WasStoppedByBatchParent == true);
 
-            // 2. Stop running dependents first
-            foreach (var depName in runningDependents)
+            if (action == RestartAction.Skip)
             {
-                var (depStopped, depErr) = StopSingleServiceViaWmi(scope, depName);
-                if (!depStopped)
+                return (true, liveState, skipReason);
+            }
+
+            var immediateToRestart = new List<string>();
+            var deferredDependents = new List<string>();
+
+            if (action == RestartAction.StopAndStart)
+            {
+                // 1. Discover currently running dependent services with a single targeted WQL ASSOCIATORS OF query
+                var runningDependents = FindRunningDependentsViaWmi(scope, serviceName);
+
+                // 2. Stop running dependents first and defer restarting any siblings queued later in this batch
+                foreach (var depName in runningDependents)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (depStopped, depErr) = StopSingleServiceViaWmi(scope, depName, cancellationToken);
+                    if (!depStopped)
+                    {
+                        var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
+                        return (false, st, $"Failed stopping dependent '{depName}': {depErr}");
+                    }
+
+                    if (restartContext?.DeferredDependentServices?.Contains(depName) == true)
+                    {
+                        deferredDependents.Add(depName);
+                        restartContext.OnDeferredDependentStopped?.Invoke(depName);
+                    }
+                    else
+                    {
+                        immediateToRestart.Add(depName);
+                    }
+                }
+
+                // 3. Stop target service
+                var (stopped, stopErr) = StopSingleServiceViaWmi(scope, serviceName, cancellationToken);
+                if (!stopped)
                 {
                     var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
-                    return (false, st, $"Failed stopping dependent '{depName}': {depErr}");
+                    return (false, st, $"Remote WMI StopService failed: {stopErr}");
                 }
             }
 
-            // 3. Stop target service
-            var (stopped, stopErr) = StopSingleServiceViaWmi(scope, serviceName);
-            if (!stopped)
-            {
-                var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
-                return (false, st, $"Remote WMI StopService failed: {stopErr}");
-            }
-
             // 4. Start target service
-            var (started, startErr) = StartSingleServiceViaWmi(scope, serviceName);
+            cancellationToken.ThrowIfCancellationRequested();
+            var (started, startErr) = StartSingleServiceViaWmi(scope, serviceName, cancellationToken);
             if (!started)
             {
                 var st = QueryLiveState(serverName, serviceName, "Stopped", remoteAuthAccount, remoteAuthPassword);
                 return (false, st, $"Remote WMI StartService failed: {startErr}");
             }
 
-            // 5. Restart previously running dependents
+            // 5. Restart only immediate (non-deferred) previously running dependents
             var restartedDependents = new List<string>();
-            foreach (var depName in runningDependents)
+            foreach (var depName in immediateToRestart)
             {
-                var (depStarted, depErr) = StartSingleServiceViaWmi(scope, depName);
+                cancellationToken.ThrowIfCancellationRequested();
+                var (depStarted, depErr) = StartSingleServiceViaWmi(scope, depName, cancellationToken);
                 if (!depStarted)
                 {
                     var st = QueryLiveState(serverName, serviceName, "Running", remoteAuthAccount, remoteAuthPassword);
@@ -349,14 +530,24 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             }
 
             var afterState = QueryLiveState(serverName, serviceName, "Running", remoteAuthAccount, remoteAuthPassword);
-            var depSummary = restartedDependents.Count > 0
-                ? $" Restarted dependents: {string.Join(", ", restartedDependents)}."
-                : string.Empty;
+            var summaryVerb = action == RestartAction.StartOnly
+                ? "Service started cleanly via authenticated remote WMI."
+                : "Service restarted cleanly via authenticated remote WMI.";
+            var depSummary = BuildDependentSummary(restartedDependents, deferredDependents);
 
             return (
                 afterState.Equals("Running", StringComparison.OrdinalIgnoreCase),
                 afterState,
-                $"Service restarted cleanly via authenticated remote WMI.{depSummary}");
+                $"{summaryVerb}{depSummary}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ManagementException mex) when (mex.ErrorCode == ManagementStatus.Timedout)
+        {
+            AppDiagnostics.Warn(nameof(WmiServiceUpdater), $"Remote WMI timeout restarting '{serviceName}' on '{serverName}'", mex);
+            return (false, "Unknown", $"WMI timeout connecting to '{serverName}': {mex.Message}");
         }
         catch (Exception ex)
         {
@@ -371,30 +562,21 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         var running = new List<string>();
         try
         {
+            var escaped = EscapeWql(parentServiceName);
+            // Role=Antecedent returns only Win32_Service children that depend on parentServiceName in 1 targeted WMI query.
             using var searcher = new ManagementObjectSearcher(
                 scope,
-                new ObjectQuery("SELECT Antecedent, Dependent FROM Win32_DependentService"),
+                new ObjectQuery($"ASSOCIATORS OF {{Win32_Service.Name='{escaped}'}} WHERE AssocClass=Win32_DependentService Role=Antecedent"),
                 WmiConnectionFactory.CreateQueryOptions());
             using var results = searcher.Get();
-            foreach (ManagementObject rel in results)
+            foreach (ManagementObject depSvc in results)
             {
-                using (rel)
+                using (depSvc)
                 {
-                    var parentMatch = WmiServiceNameRegex.Match(rel["Antecedent"]?.ToString() ?? string.Empty);
-                    var childMatch = WmiServiceNameRegex.Match(rel["Dependent"]?.ToString() ?? string.Empty);
-                    if (!parentMatch.Success || !childMatch.Success)
-                    {
-                        continue;
-                    }
-
-                    if (!parentMatch.Groups[1].Value.Equals(parentServiceName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var depName = childMatch.Groups[1].Value;
-                    var state = QueryWmiServiceState(scope, depName);
-                    if (state.Equals("Running", StringComparison.OrdinalIgnoreCase) &&
+                    var depName = depSvc["Name"]?.ToString();
+                    var depState = depSvc["State"]?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(depName) &&
+                        depState.Equals("Running", StringComparison.OrdinalIgnoreCase) &&
                         !running.Contains(depName, StringComparer.OrdinalIgnoreCase))
                     {
                         running.Add(depName);
@@ -410,7 +592,10 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
         return running;
     }
 
-    private static (bool Success, string Message) StopSingleServiceViaWmi(ManagementScope scope, string serviceName)
+    private static (bool Success, string Message) StopSingleServiceViaWmi(
+        ManagementScope scope,
+        string serviceName,
+        CancellationToken cancellationToken)
     {
         var escaped = EscapeWql(serviceName);
         using var searcher = new ManagementObjectSearcher(
@@ -436,17 +621,17 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
                     return (false, $"{DescribeWin32ServiceCode(code)} (code {code}).");
                 }
 
-                var reached = WaitForWmiServiceState(scope, serviceName, "Stopped", ServiceOperationTimeout);
-                return reached
-                    ? (true, "Stopped.")
-                    : (false, "Timed out waiting for service to reach Stopped state.");
+                return WaitForWmiServiceState(scope, serviceName, "Stopped", ServiceOperationTimeout, cancellationToken);
             }
         }
 
         return (false, $"Service '{serviceName}' not found.");
     }
 
-    private static (bool Success, string Message) StartSingleServiceViaWmi(ManagementScope scope, string serviceName)
+    private static (bool Success, string Message) StartSingleServiceViaWmi(
+        ManagementScope scope,
+        string serviceName,
+        CancellationToken cancellationToken)
     {
         var escaped = EscapeWql(serviceName);
         using var searcher = new ManagementObjectSearcher(
@@ -472,35 +657,156 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
                     return (false, $"{DescribeWin32ServiceCode(code)} (code {code}).");
                 }
 
-                var reached = WaitForWmiServiceState(scope, serviceName, "Running", ServiceOperationTimeout);
-                return reached
-                    ? (true, "Running.")
-                    : (false, "Timed out waiting for service to reach Running state.");
+                return WaitForWmiServiceState(scope, serviceName, "Running", ServiceOperationTimeout, cancellationToken);
             }
         }
 
         return (false, $"Service '{serviceName}' not found.");
     }
 
-    private static bool WaitForWmiServiceState(
+    private static (bool Reached, string Message) WaitForWmiServiceState(
         ManagementScope scope,
         string serviceName,
         string desiredState,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
+        var waitingForRunning = desiredState.Equals("Running", StringComparison.OrdinalIgnoreCase);
+        var sawStartPending = false;
         var deadline = DateTime.UtcNow + timeout;
+
         while (DateTime.UtcNow < deadline)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var state = QueryWmiServiceState(scope, serviceName);
             if (state.Equals(desiredState, StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                return (true, $"{desiredState}.");
             }
 
-            Thread.Sleep(500);
+            if (waitingForRunning)
+            {
+                if (state.Equals("Start Pending", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawStartPending = true;
+                }
+                else if (sawStartPending && state.Equals("Stopped", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, "Service entered Start Pending and immediately reverted to Stopped (check Windows Event Viewer / credentials).");
+                }
+            }
+
+            if (cancellationToken.WaitHandle.WaitOne(500))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
 
-        return false;
+        return (false, $"Timed out after {(int)timeout.TotalSeconds}s waiting for service to reach {desiredState} state.");
+    }
+
+    private static (bool Reached, string Message) WaitForLocalServiceState(
+        ServiceController sc,
+        ServiceControllerStatus desiredStatus,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var waitingForRunning = desiredStatus == ServiceControllerStatus.Running;
+        var sawStartPending = false;
+        var deadline = DateTime.UtcNow + timeout;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            sc.Refresh();
+            var status = sc.Status;
+
+            if (status == desiredStatus)
+            {
+                return (true, $"{desiredStatus}.");
+            }
+
+            if (waitingForRunning)
+            {
+                if (status == ServiceControllerStatus.StartPending)
+                {
+                    sawStartPending = true;
+                }
+                else if (sawStartPending && status == ServiceControllerStatus.Stopped)
+                {
+                    return (false, "Service entered Start Pending and immediately reverted to Stopped (check Windows Event Viewer / credentials).");
+                }
+            }
+
+            if (cancellationToken.WaitHandle.WaitOne(500))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        return (false, $"Timed out after {(int)timeout.TotalSeconds}s waiting for service to reach {desiredStatus} state.");
+    }
+
+    private static (string State, string StartMode) QueryWmiServiceStateAndStartMode(
+        ManagementScope scope,
+        string serviceName,
+        string fallbackState,
+        string fallbackStartMode)
+    {
+        var escaped = EscapeWql(serviceName);
+        using var searcher = new ManagementObjectSearcher(
+            scope,
+            new ObjectQuery($"SELECT State, StartMode FROM Win32_Service WHERE Name = '{escaped}'"),
+            WmiConnectionFactory.CreateQueryOptions());
+        using var results = searcher.Get();
+        foreach (ManagementObject obj in results)
+        {
+            using (obj)
+            {
+                var state = obj["State"]?.ToString();
+                var mode = obj["StartMode"]?.ToString();
+                return (
+                    string.IsNullOrWhiteSpace(state) ? fallbackState : state,
+                    string.IsNullOrWhiteSpace(mode) ? fallbackStartMode : mode);
+            }
+        }
+
+        return (fallbackState, fallbackStartMode);
+    }
+
+    private static string SafeReadLocalStartMode(ServiceController sc, string fallbackStartMode)
+    {
+        try
+        {
+            return sc.StartType switch
+            {
+                ServiceStartMode.Disabled => "Disabled",
+                ServiceStartMode.Manual => "Manual",
+                ServiceStartMode.Automatic => "Automatic",
+                _ => sc.StartType.ToString()
+            };
+        }
+        catch
+        {
+            return fallbackStartMode;
+        }
+    }
+
+    private static string BuildDependentSummary(List<string> restartedDependents, List<string> deferredDependents)
+    {
+        var parts = new List<string>();
+        if (restartedDependents.Count > 0)
+        {
+            parts.Add($"Restarted dependents: {string.Join(", ", restartedDependents)}.");
+        }
+
+        if (deferredDependents.Count > 0)
+        {
+            parts.Add($"Deferred batch-queued dependents: {string.Join(", ", deferredDependents)}.");
+        }
+
+        return parts.Count > 0 ? $" {string.Join(" ", parts)}" : string.Empty;
     }
 
     private static string QueryWmiServiceState(ManagementScope scope, string serviceName)
@@ -525,8 +831,11 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
     private static (bool Success, string AfterState, string Message) StartServiceCore(
         ServiceItem service,
         string? remoteAuthAccount,
-        string? remoteAuthPassword)
+        string? remoteAuthPassword,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (service.StartMode.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
         {
             return (false, service.State, "Refused to start: service is Disabled.");
@@ -540,9 +849,13 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             {
                 var scope = WmiConnectionFactory.CreateScope(service.ServerName, @"root\cimv2", remoteAuthAccount, remoteAuthPassword);
                 scope.Connect();
-                var (ok, msg) = StartSingleServiceViaWmi(scope, service.ServiceName);
+                var (ok, msg) = StartSingleServiceViaWmi(scope, service.ServiceName, cancellationToken);
                 var after = QueryLiveState(service.ServerName, service.ServiceName, service.State, remoteAuthAccount, remoteAuthPassword);
                 return (ok, after, ok ? "Service started successfully via authenticated remote WMI." : $"Remote WMI StartService failed: {msg}");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -563,9 +876,19 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             }
 
             sc.Start();
-            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(45));
+            var (started, waitMsg) = WaitForLocalServiceState(
+                sc,
+                ServiceControllerStatus.Running,
+                ServiceOperationTimeout,
+                cancellationToken);
             sc.Refresh();
-            return (true, sc.Status.ToString(), "Service started successfully.");
+            return started
+                ? (true, sc.Status.ToString(), "Service started successfully.")
+                : (false, sc.Status.ToString(), $"Start failed: {waitMsg}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

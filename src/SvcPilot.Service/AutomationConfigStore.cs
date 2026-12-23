@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SvcPilot.Core.Models;
 using SvcPilot.Core.Services;
 
@@ -9,7 +10,8 @@ public sealed class AutomationConfigStore
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: true) }
     };
 
     public string FilePath { get; }

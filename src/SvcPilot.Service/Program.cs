@@ -13,6 +13,10 @@ internal static class Program
     {
         var configPath = GetArgValue(args, "--config");
         var configStore = new AutomationConfigStore(configPath);
+        var baseLogDir = Path.Combine(
+            Path.GetDirectoryName(configStore.FilePath) ?? AutomationConfig.DefaultBaseDirectory,
+            "Logs");
+        AppDiagnostics.ConfigureLogDirectory(baseLogDir);
 
         if (HasFlag(args, "--help") || HasFlag(args, "-h"))
         {
@@ -229,7 +233,8 @@ internal static class Program
                 EnableWaveOrdering = true,
                 MaxTransientRetries = 2,
                 BaseRetryDelayMs = 50,
-                InterWaveStabilizationDelayMs = 200
+                InterWaveStabilizationDelayMs = 200,
+                PostAdChangeReplicationDelayMs = 150
             };
 
             if (string.IsNullOrWhiteSpace(config.TargetAccount))

@@ -27,8 +27,10 @@
    - Set `"Enabled": true`
    - Set `"TargetAccount": "DOMAIN\\svc_account"`
    - Confirm schedule (`"PreferredRotationDay": "Friday"`, `"RotationWindowStartHour": 2`, `"RotationWindowEndHour": 5`, `"RotateOnPreferredDayWhenDaysLeftAtMost": 7`)
+   - *(Optional for large 20+ server fleets)* Tune `"MaxParallelServers"` (default `4`, max `16`) and `"Resilience.PostAdChangeReplicationDelayMs"` (default `5000` ms)
    - Configure `"Email"` (`Enabled: true`, `SmtpHost`, `SmtpPort`, `UseStartTls`, `FromAddress`, `ToAddresses`, `SmtpUsername`)
    - *(Optional)* `"IncludeNewPasswordInEmail"` defaults to `false` (recommended — status & error reports only; admins can run `--reveal-ad-password` on the VM). Only set to `true` if your IT team explicitly accepts receiving rotated passwords in internal email.
+   - Diagnostics logs are written automatically to `C:\ProgramData\SvcPilot\Logs\diagnostics.log` and CSV audit reports to `C:\ProgramData\SvcPilot\AuditLogs\`.
 
 5. Store encrypted passwords in the NTFS-hardened DPAPI machine vault (`vault.dpapi` — never written to `automation.json`):
    ```powershell

@@ -428,11 +428,30 @@ public sealed class DemoBackendProvider :
         return (true, $"[DEMO] Active Directory password changed successfully for '{accountName}'.");
     }
 
+    public Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
+        ServiceItem service,
+        string accountName,
+        ReadOnlyMemory<char> password,
+        bool restartService,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default) =>
+        UpdateServiceCredentialsAsync(
+            service,
+            accountName,
+            password,
+            restartService,
+            restartContext: null,
+            remoteAuthAccount,
+            remoteAuthPassword,
+            cancellationToken);
+
     public async Task<(bool Success, string AfterState, string Message)> UpdateServiceCredentialsAsync(
         ServiceItem service,
         string accountName,
         ReadOnlyMemory<char> password,
         bool restartService,
+        ServiceRestartContext? restartContext,
         string? remoteAuthAccount = null,
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default)
@@ -456,24 +475,50 @@ public sealed class DemoBackendProvider :
                 ? $"[DEMO] Updated via SQL Server WMI ({stored.SqlWmiNamespace})."
                 : "[DEMO] Updated via Windows WMI (Win32_Service.Change).";
 
-            if (restartService)
+            if (!restartService)
             {
-                stored.State = "Running";
-                foreach (var depName in stored.DependentServices)
-                {
-                    var dep = _simulatedServices.FirstOrDefault(s =>
-                        s.ServerName.Equals(stored.ServerName, StringComparison.OrdinalIgnoreCase) &&
-                        s.ServiceName.Equals(depName, StringComparison.OrdinalIgnoreCase));
-                    if (dep is not null && dep.IsAutomatic)
-                    {
-                        dep.State = "Running";
-                    }
-                }
-
-                return (true, stored.State, $"{methodMsg} Service restarted cleanly.");
+                return (true, stored.State, $"{methodMsg} Password updated (restart not requested).");
             }
 
-            return (true, stored.State, $"{methodMsg} Password updated (restart not requested).");
+            if (stored.StartMode.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                return (true, stored.State, $"{methodMsg} Restart skipped: service is Disabled.");
+            }
+
+            var wasStoppedManual = stored.State.Equals("Stopped", StringComparison.OrdinalIgnoreCase) &&
+                                   stored.StartMode.Equals("Manual", StringComparison.OrdinalIgnoreCase) &&
+                                   restartContext?.WasStoppedByBatchParent != true;
+            if (wasStoppedManual)
+            {
+                return (true, stored.State, $"{methodMsg} Restart skipped: Manual service was already Stopped.");
+            }
+
+            stored.State = "Running";
+            foreach (var depName in stored.DependentServices)
+            {
+                var dep = _simulatedServices.FirstOrDefault(s =>
+                    s.ServerName.Equals(stored.ServerName, StringComparison.OrdinalIgnoreCase) &&
+                    s.ServiceName.Equals(depName, StringComparison.OrdinalIgnoreCase));
+                if (dep is null)
+                {
+                    continue;
+                }
+
+                if (restartContext?.DeferredDependentServices?.Contains(dep.ServiceName) == true)
+                {
+                    if (dep.State.Equals("Running", StringComparison.OrdinalIgnoreCase))
+                    {
+                        dep.State = "Stopped";
+                        restartContext.OnDeferredDependentStopped?.Invoke(dep.ServiceName);
+                    }
+                }
+                else if (dep.IsAutomatic)
+                {
+                    dep.State = "Running";
+                }
+            }
+
+            return (true, stored.State, $"{methodMsg} Service restarted cleanly.");
         }
     }
 

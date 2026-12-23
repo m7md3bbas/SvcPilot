@@ -536,6 +536,7 @@ public sealed class DistributedLockingTests
             PasswordChars = "RotatedNewP@ss2026!".ToCharArray(),
             RemoteSession = session,
             ChangeAdPasswordFirst = true,
+            Resilience = new BatchResilienceOptions { PostAdChangeReplicationDelayMs = 0 },
             DryRun = false
         };
 

@@ -14,7 +14,9 @@ public sealed class ResilienceAndWavesTests
     [InlineData("Blocked for safety: SQL Server WMI namespace unavailable.", FailureCategory.SafetyBlocked, false)]
     [InlineData("Skipped: gMSA account is AD-managed.", FailureCategory.SafetyBlocked, false)]
     [InlineData("Error 1055: The service database is locked.", FailureCategory.Transient, true)]
-    [InlineData("Service start timed out waiting for SQL recovery.", FailureCategory.ServerUnreachable, false)]
+    [InlineData("Service start timed out waiting for SQL recovery.", FailureCategory.Transient, true)]
+    [InlineData("Timed out after 120s waiting for service to reach Running state.", FailureCategory.Transient, true)]
+    [InlineData("WMI timeout connecting to 'SQL-01': Timed out", FailureCategory.ServerUnreachable, false)]
     [InlineData("Transient WMI service restart busy.", FailureCategory.Transient, true)]
     public void ResilienceClassifier_CategorizesErrorsAndRetryEligibilityAccurately(
         string message,

@@ -2,6 +2,19 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [1.8.1] - 2026-12-23
+### Fixed
+- **Shared-Account Dependent Service Coordination (`BatchOrchestrator`, `WmiServiceUpdater`, `ServiceRestartContext`):** Fixed a critical production edge case where restarting a parent service (e.g., `MSSQLSERVER`) prematurely tried to restart a sibling dependent service (`SQLSERVERAGENT`) sharing the same rotating AD account before the dependent received the new password. Services within each server now execute in topological parent-before-dependent order, deferring restart of batch-queued dependents until their own credentials are updated and then starting them cleanly with the new password.
+- **Service Start/Stop Timeout Classification (`ResilienceClassifier`, `WmiServiceUpdater`):** Separated slow service start/stop transition timeouts (`System.ServiceProcess.TimeoutException`, `WaitForStatus`, WMI state waits) from network/RPC unreachable failures so heavy SQL Server or ERP services retry cleanly as `Transient` without falsely tripping the Per-Server Unreachable Circuit Breaker.
+- **`Disabled` and Pre-Stopped Service Safety (`WmiServiceUpdater`):** Updating credentials with restart enabled now checks live state and `StartMode` before restarting — cleanly updating passwords while never attempting to start `Disabled` services or unexpectedly launching services that were already `Stopped` before the batch (unless stopped by an upstream parent in the same batch).
+- **Post-Rotation Verification Guard (`AutomationCycleRunner`):** Post-rotation auto-start retries now target only services whose Stage 4 credential update succeeded and were expected to remain running — preventing old-password logon attempts against failed/halted services or false alarms on pre-stopped maintenance services.
+- **Unauthenticated SMTP Relays & `--test-email` Clarity (`SmtpEmailNotifier`, `Program`, `EmailReportFormatter`):** Leaving `SmtpUsername` blank in `automation.json` now explicitly uses unauthenticated SMTP relay mode without loading stale vaulted SMTP passwords, `--test-email` prints friendly errors cleanly without unhandled exceptions, and test emails are clearly labeled `[SvcPilot TEST]`.
+
+### Improved
+- **Multi-DC Active Directory Replication Wait (`BatchOrchestrator`, `BatchResilienceOptions`):** Added a configurable `PostAdChangeReplicationDelayMs` pause (default `5000 ms`) right after Stage 3 changes the AD password so multi-DC networks replicate before Stage 4 restarts services.
+- **Enterprise Timeouts, Early Crash Detection & Targeted WMI Queries (`WmiServiceUpdater`):** Raised `ServiceOperationTimeout` from 60s to 120s, added `CancellationToken` support and immediate crash-back-to-`Stopped` detection during start polling, and replaced full `Win32_DependentService` table scans with targeted WQL `ASSOCIATORS OF` queries.
+- **Large-Fleet Scale & VM Operations (`DistributedLeaseHandle`, `AutomationConfig`, `AutomationConfigStore`, `AppDiagnostics`, `SmtpEmailNotifier`):** Parallelized distributed lock heartbeat renewal (8-way bounded concurrency), exposed `MaxParallelServers` in `automation.json`, routed `SvcPilot.Service` diagnostics to `C:\ProgramData\SvcPilot\Logs\diagnostics.log`, serialized enum settings as readable strings (`"Friday"`, `"TargetServerWmi"`) while omitting computed `Effective*` properties (100% backward-compatible with legacy numeric configs), and added transient SMTP retry (up to 3 attempts, never retrying permanent auth/policy errors).
+
 ## [1.8.0] - 2026-12-22
 ### Added
 - **Headless VM Automation Windows Service (`SvcPilot.Service`, `AutomationCycleRunner`, `MachineVaultStore`, `RotationScheduleEvaluator`, `SmtpEmailNotifier`):**
