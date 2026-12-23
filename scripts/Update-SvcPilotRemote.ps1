@@ -196,8 +196,23 @@ $executeUpgradeBlock = {
 
         $newDesktopVer = if (Test-Path -LiteralPath $desktopExe) { (Get-Item -LiteralPath $desktopExe).VersionInfo.FileVersion } else { "(not installed)" }
         $newServiceVer = if (Test-Path -LiteralPath $serviceExe) { (Get-Item -LiteralPath $serviceExe).VersionInfo.FileVersion } else { "(not installed)" }
-        $svcStatuses = @(Get-Service -Name "SvcPilotService*" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ", "
-        if ([string]::IsNullOrWhiteSpace($svcStatuses)) { $svcStatuses = "None (Workstation)" }
+        $installedServices = @(Get-Service -Name "SvcPilotService*" -ErrorAction SilentlyContinue)
+
+        if ((Test-Path -LiteralPath $serviceExe) -and $installedServices.Count -eq 0) {
+            throw "SvcPilot.Service.exe is installed, but Windows Service 'SvcPilotService' is missing after upgrade. Check $logFile."
+        }
+
+        $notRunning = @($installedServices | Where-Object { $_.Status -ne 'Running' } | Select-Object -ExpandProperty Name)
+        if ($notRunning.Count -gt 0) {
+            throw "Service(s) not Running after upgrade: $($notRunning -join ', '). Check Windows Event Viewer."
+        }
+
+        $svcStatuses = if ($installedServices.Count -gt 0) {
+            @($installedServices | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ", "
+        }
+        else {
+            "None (Workstation)"
+        }
 
         [PSCustomObject]@{
             ExitCode          = $proc.ExitCode

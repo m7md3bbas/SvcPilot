@@ -2,6 +2,12 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.1.1] - 2026-12-23
+### Fixed
+- **Windows Service Registration Under `C:\Program Files\SvcPilot\` (`scripts/Install-SvcPilotService.ps1`):** Replaced `sc.exe create` with PowerShell's native `New-Service` + `sc.exe config start= delayed-auto` (plus an SCM deletion wait loop) so paths containing spaces (`Program Files`) never fail with `sc.exe` exit code `1639` under Windows PowerShell 5.1 during installer runs or silent remote upgrades.
+- **Post-Upgrade Service Verification (`scripts/Update-SvcPilotRemote.ps1`):** Explicitly fails the rollout if `SvcPilot.Service.exe` is installed on a Management VM but `SvcPilotService` is missing or not `Running` after silent setup.
+- **CI Test Stability (`ScaleAndStressTests`):** Updated `ScaleTest_50ServerImportMerge_ParallelDnsPreResolution` to assert true concurrent DNS execution (`peakConcurrency >= 2`) alongside a CI-safe timing ceiling so busy 2-vCPU GitHub Actions runners do not flake by ~25 ms.
+
 ## [2.1.0] - 2026-12-23
 ### Added
 - **Admin-Initiated Safe Remote Push Script (`scripts/Update-SvcPilotRemote.ps1`):**

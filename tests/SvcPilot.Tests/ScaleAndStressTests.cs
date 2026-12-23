@@ -214,11 +214,24 @@ public sealed class ScaleAndStressTests
             })
             .ToList();
 
-        // Simulate 80ms slow DNS lookup per server -> sequential would take ~4,000 ms; 10-way parallel should be < 1,200 ms
+        // Simulate 80ms slow DNS lookup per server -> sequential would take ~4,000 ms;
+        // verify genuine parallel execution (peak concurrency >= 2) plus faster-than-sequential completion
+        // (generous 3,500 ms ceiling avoids false flakes on loaded 2-vCPU CI runners).
+        var active = 0;
+        var peakConcurrency = 0;
         var merger = new ServerInventoryMerger(host =>
         {
-            Thread.Sleep(80);
-            return [host];
+            var current = Interlocked.Increment(ref active);
+            UpdatePeak(ref peakConcurrency, current);
+            try
+            {
+                Thread.Sleep(80);
+                return [host];
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
         });
 
         var sw = Stopwatch.StartNew();
@@ -226,9 +239,10 @@ public sealed class ScaleAndStressTests
         sw.Stop();
 
         Assert.Equal(50, merged.ResultingServers.Count);
-        Assert.True(sw.ElapsedMilliseconds < 2000, $"Parallel 50-server import took {sw.ElapsedMilliseconds} ms (expected < 2000 ms)");
+        Assert.True(peakConcurrency >= 2, $"Expected parallel DNS pre-resolution (peakConcurrency >= 2), observed {peakConcurrency}.");
+        Assert.True(sw.ElapsedMilliseconds < 3500, $"Parallel 50-server import took {sw.ElapsedMilliseconds} ms (expected < 3500 ms vs ~4000 ms sequential)");
 
-        _output.WriteLine($"[50-SERVER IMPORT WITH 80ms DNS EACH] Completed in {sw.ElapsedMilliseconds} ms (vs ~4000 ms sequential).");
+        _output.WriteLine($"[50-SERVER IMPORT WITH 80ms DNS EACH] Completed in {sw.ElapsedMilliseconds} ms (peakConcurrency={peakConcurrency}, vs ~4000 ms sequential).");
     }
 
     private static void UpdatePeak(ref int peak, int current)

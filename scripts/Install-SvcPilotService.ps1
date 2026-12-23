@@ -82,16 +82,27 @@ if ($existing) {
         $existing.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
     }
     sc.exe delete $serviceName | Out-Null
-    Start-Sleep -Seconds 2
+
+    # Wait for SCM to finish removing the deleted service entry before re-registering
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Service -Name $serviceName -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 # 5. Register service as Automatic (Delayed Start) under LocalSystem with explicit --config & --service-name
+# Use New-Service (Win32 CreateServiceW directly) so paths containing spaces (e.g., C:\Program Files\SvcPilot\)
+# are never corrupted by PowerShell 5.1 native-command quote stripping on sc.exe.
 Write-Host "Installing Windows Service '$serviceName'..." -ForegroundColor Cyan
 $binPathArg = "`"$resolvedExe`" --config `"$configFilePath`" --service-name `"$serviceName`""
-sc.exe create $serviceName binPath= $binPathArg DisplayName= "`"$displayName`"" start= delayed-auto obj= LocalSystem | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed with exit code $LASTEXITCODE." }
+New-Service -Name $serviceName `
+    -BinaryPathName $binPathArg `
+    -DisplayName $displayName `
+    -Description $description `
+    -StartupType Automatic | Out-Null
 
-sc.exe description $serviceName "`"$description`"" | Out-Null
+sc.exe config $serviceName start= delayed-auto | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "sc.exe config delayed-auto failed with exit code $LASTEXITCODE." }
 
 # 6. Configure self-healing SCM Auto-Recovery (restart in 5s -> 15s -> 60s if killed or crashed)
 Write-Host "Configuring 5-second SCM auto-recovery if process is killed or crashes..." -ForegroundColor Cyan
