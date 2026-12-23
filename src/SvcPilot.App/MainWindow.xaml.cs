@@ -13,6 +13,7 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly bool _launchedAtStartup;
     private readonly bool _launchSetupWizard;
+    private bool _applyingStagedUpdateOnExit;
 
     public MainWindow() : this(false, false)
     {
@@ -59,25 +60,77 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (!_viewModel.IsBatchRunning)
+        if (_viewModel.IsBatchRunning)
         {
+            var result = MessageBox.Show(
+                this,
+                "A live credential update batch is currently running.\n\n" +
+                "Closing SvcPilot now could leave some servers updated and others with the old password.\n\n" +
+                "Are you sure you want to close?",
+                "Batch Update In Progress",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+
+            if (result != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+
+        // Antigravity / VS Code-style apply-on-exit when already elevated (zero surprise UAC on close!)
+        if (!_applyingStagedUpdateOnExit &&
+            _viewModel.IsElevated &&
+            _viewModel.StagedUpdate is { } staged &&
+            !_viewModel.IsBatchRunning)
+        {
+            var (launched, _) = StagedUpdateManager.LaunchStagedUpdate(
+                staged,
+                waitForPid: Environment.ProcessId,
+                relaunchUi: false,
+                relaunchExePath: Environment.ProcessPath);
+            if (launched)
+            {
+                _applyingStagedUpdateOnExit = true;
+            }
+        }
+    }
+
+    private void OnRestartToUpdateClick(object sender, RoutedEventArgs e)
+    {
+        var staged = _viewModel.StagedUpdate;
+        if (staged is null)
+        {
+            _viewModel.RefreshStagedUpdateStatus();
             return;
         }
 
-        var result = MessageBox.Show(
-            this,
-            "A live credential update batch is currently running.\n\n" +
-            "Closing SvcPilot now could leave some servers updated and others with the old password.\n\n" +
-            "Are you sure you want to close?",
-            "Batch Update In Progress",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No);
-
-        if (result != MessageBoxResult.Yes)
+        if (_viewModel.IsBatchRunning)
         {
-            e.Cancel = true;
+            MessageBox.Show(
+                this,
+                "Wait for the active credential update batch to finish before restarting SvcPilot to apply the update.",
+                "Update Deferred",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
         }
+
+        var (launched, msg) = StagedUpdateManager.LaunchStagedUpdate(
+            staged,
+            waitForPid: Environment.ProcessId,
+            relaunchUi: true,
+            relaunchExePath: Environment.ProcessPath);
+
+        if (!launched)
+        {
+            MessageBox.Show(this, msg, "Restart to Update", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        _applyingStagedUpdateOnExit = true;
+        Application.Current.Shutdown();
     }
 
     private void OnNewProfileClick(object sender, RoutedEventArgs e)

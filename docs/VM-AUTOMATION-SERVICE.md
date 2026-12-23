@@ -6,7 +6,7 @@
 > Keeping SMTP email alerting exclusively inside `SvcPilot.Service.exe` keeps the portable `SvcPilot.exe` desktop app **100% offline**.
 
 > **Recommended — 1-Click Pro Installer & Guided Setup Wizard (No JSON or PowerShell Needed!):**
-> Run **`SvcPilot-Setup-v2.1.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
+> Run **`SvcPilot-Setup-v2.2.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
 
 ---
 
@@ -87,23 +87,19 @@
 
 ---
 
-## 4. Safe Remote Updates & Passive Release Alerts
+## 4. Automatic Background Updates & Remote Fleet Rollouts
 
-To protect corporate endpoints from antivirus heuristics and prevent unattended restarts during active rotations, SvcPilot **never** auto-downloads or auto-executes unsigned installers from the internet. Instead, it combines two enterprise-safe mechanisms:
+1. **Automatic Background Download + "Restart to Update" (Default on Management VMs):**
+   - `SvcPilotService` checks for new releases quietly in the background every 6 hours (HTTPS GitHub Releases or an internal UNC `\\FILESERVER\SvcPilotUpdates\latest.json` manifest) with **zero update email spam**.
+   - Downloads the installer into `C:\ProgramData\SvcPilot\Updates\` (NTFS-locked to `SYSTEM`/`Administrators` for write, read-only for `Users`) and **strictly verifies its 64-char SHA-256 digest** against `SHA256SUMS.txt` before staging.
+   - When ready, `SvcPilot.exe` shows an **`Update ready: vX.Y.Z` → `[ Restart to Update ]`** card in the left sidebar (while keeping `SvcPilot.exe` 100% offline). Clicking **Restart to Update** verifies no AD rotation is active, applies the upgrade silently, and reopens `SvcPilot.exe` on the new version (or close an elevated window to apply on exit).
 
-1. **Admin-Initiated Silent Remote Push (`scripts\Update-SvcPilotRemote.ps1`):**
-   From your IT workstation (no internet required on target VMs):
+2. **Admin-Initiated Silent Remote Push (`scripts\Update-SvcPilotRemote.ps1`):**
+   For air-gapped or batch multi-VM rollouts from your IT workstation:
    ```powershell
    .\scripts\Update-SvcPilotRemote.ps1 `
      -Computers "VM-MGMT-01","VM-MGMT-02" `
-     -InstallerPath "C:\Downloads\SvcPilot-Setup-v2.1.0-win-x64.exe"
+     -InstallerPath "C:\Downloads\SvcPilot-Setup-v2.2.0-win-x64.exe"
    ```
    - Automatically checks `SHA256SUMS.txt` (or `-ExpectedSha256`) locally **and** on the remote VM after transfer over WinRM (`Copy-Item -ToSession`).
-   - Refuses to interrupt any VM that has an active in-progress rotation (`active-job.json`) unless `-Force` is passed.
-   - Supports `-DryRun` to inspect installed versions and active jobs first without making changes.
-   - Stops extra multi-AD `SvcPilotService-*` instances cleanly, runs `/VERYSILENT /NORESTART`, preserves `C:\ProgramData\SvcPilot*`, and restarts all services.
-
-2. **Opt-In Passive Release Update Alerts (`SvcPilot.Service.exe --check-update`):**
-   - Enable **Release Update Alerts (Read-Only)** in the Desktop **VM Automation** tab (or `"UpdateCheck": { "Enabled": true }` in `automation.json`).
-   - Checks either the official HTTPS GitHub Releases API or an air-gapped internal UNC manifest (`\\FILESERVER\SvcPilotUpdates\latest.json`) once every 24 hours.
-   - Emails IT **once per new version** with the changelog, installer SHA-256 hash, and ready-to-paste `Update-SvcPilotRemote.ps1` command, and logs Event ID `1020` in Windows Event Viewer.
+   - Refuses to interrupt any VM that has an active in-progress rotation (`active-job.json`) unless `-Force` is passed, and verifies `SvcPilotService=Running` after upgrade.

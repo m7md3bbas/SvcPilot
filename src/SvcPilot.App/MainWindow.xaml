@@ -175,6 +175,48 @@
                         BorderThickness="0,1,0,0"
                         Padding="2,12,2,0">
                     <StackPanel>
+                        <!-- Antigravity / VS Code-style Staged Update Ready Card -->
+                        <Border Background="#EFF6FF"
+                                BorderBrush="#93C5FD"
+                                BorderThickness="1"
+                                CornerRadius="7"
+                                Padding="10,9"
+                                Margin="0,0,0,8"
+                                Visibility="{Binding ShowUpdateReadyBanner, Converter={StaticResource BoolToVisibility}}"
+                                ToolTip="{Binding StagedUpdateTooltip}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,3">
+                                    <Button DockPanel.Dock="Right"
+                                            Content="✕"
+                                            Command="{Binding DismissUpdateBannerCommand}"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Foreground="#1E40AF"
+                                            FontSize="10.5"
+                                            Padding="4,0"
+                                            Cursor="Hand"
+                                            ToolTip="Hide for now" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="#2563EB" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding StagedUpdateTitle}"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#1E3A8A" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock Text="Downloaded &amp; SHA-256 verified"
+                                           FontSize="10.5"
+                                           Foreground="#1D4ED8"
+                                           Margin="0,0,0,7" />
+                                <Button Content="Restart to Update"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Click="OnRestartToUpdateClick"
+                                        Padding="8,5"
+                                        FontSize="11.5"
+                                        HorizontalAlignment="Stretch" />
+                            </StackPanel>
+                        </Border>
+
                         <!-- Mode Switch Card -->
                         <Button Command="{Binding ToggleDemoModeCommand}"
                                 Cursor="Hand"
@@ -1448,7 +1490,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 4B: Passive Release Update Alerts (Read-Only) -->
+                    <!-- CARD 4B: Background Auto-Download & Staged Updates -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,12">
@@ -1456,9 +1498,9 @@
                                           Style="{StaticResource FluentToggleStyle}"
                                           IsChecked="{Binding UpdateCheckEnabled}" />
                                 <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Release Update Alerts (Read-Only)"
+                                    <TextBlock Text="Automatic Background Updates (Download &amp; Stage)"
                                                FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Checks GitHub Releases or an internal \\SERVER\share\latest.json and emails IT once per new version. Never downloads or executes binaries automatically."
+                                    <TextBlock Text="SvcPilotService downloads &amp; SHA-256 verifies new releases quietly in the background (no update emails). SvcPilot shows a 'Restart to Update' button when ready."
                                                FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                             </DockPanel>
@@ -1483,8 +1525,8 @@
                                 </StackPanel>
                             </Grid>
 
-                            <CheckBox Content="Email IT team when a newer release is available (includes SHA-256 &amp; Update-SvcPilotRemote.ps1 command)"
-                                      IsChecked="{Binding UpdateNotifyByEmail}"
+                            <CheckBox Content="Download &amp; SHA-256 verify installer automatically in background (ready for 1-click Restart to Update)"
+                                      IsChecked="{Binding AutoDownloadUpdates}"
                                       FontSize="12.5" />
                         </StackPanel>
                     </Border>
@@ -1516,11 +1558,11 @@
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RunHealthCommand}"
                                         Margin="0,0,8,6" />
-                                <Button Content="Check for Updates"
+                                <Button Content="Check &amp; Download Update"
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RunCheckUpdateCommand}"
                                         Margin="0,0,8,6"
-                                        ToolTip="Runs read-only SvcPilot.Service.exe --check-update to compare installed version against latest release" />
+                                        ToolTip="Checks for a newer release via local SvcPilot.Service.exe and stages the SHA-256 verified installer for 1-click Restart to Update" />
                                 <Button Content="Run Safe Demo Rotation"
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RunDemoRotationCommand}"

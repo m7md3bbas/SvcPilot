@@ -28,6 +28,7 @@ public sealed class AutomationViewModel : ViewModelBase
     private readonly Func<bool> _getIsElevated;
     private readonly Action<string> _setGlobalStatus;
     private readonly Action<string> _logActivity;
+    private readonly Action? _onStagedUpdateChanged;
 
     private AutomationConfig _loadedConfig = new();
     private bool _suppressDirtyTracking;
@@ -89,11 +90,12 @@ public sealed class AutomationViewModel : ViewModelBase
     private bool _includeNewPasswordInEmail;
     private bool _attachAuditCsv = true;
 
-    // Passive release update alerts (read-only, run by SvcPilot.Service.exe)
-    private bool _updateCheckEnabled;
+    // Background release updates (downloaded & SHA-256 verified by SvcPilot.Service.exe)
+    private bool _updateCheckEnabled = true;
+    private bool _autoDownloadUpdates = true;
     private string _updateSourceUrl = UpdateCheckConfig.DefaultGitHubLatestUrl;
-    private int _updateCheckIntervalHours = 24;
-    private bool _updateNotifyByEmail = true;
+    private int _updateCheckIntervalHours = 6;
+    private bool _updateNotifyByEmail = false;
 
     // Output console
     private string _actionOutputText = string.Empty;
@@ -104,13 +106,15 @@ public sealed class AutomationViewModel : ViewModelBase
         Func<string> getDesktopTargetAccount,
         Func<bool> getIsElevated,
         Action<string> setGlobalStatus,
-        Action<string> logActivity)
+        Action<string> logActivity,
+        Action? onStagedUpdateChanged = null)
     {
         _getDesktopServers = getDesktopServers;
         _getDesktopTargetAccount = getDesktopTargetAccount;
         _getIsElevated = getIsElevated;
         _setGlobalStatus = setGlobalStatus;
         _logActivity = logActivity;
+        _onStagedUpdateChanged = onStagedUpdateChanged;
 
         Instances = new ObservableCollection<VmServiceInstanceOption>();
         DaysOfWeekOptions = Enum.GetValues<DayOfWeek>();
@@ -140,7 +144,7 @@ public sealed class AutomationViewModel : ViewModelBase
         RunTestEmailCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Test Email", "--test-email"), () => !IsRunningAction && HasServiceExe);
         RunDemoRotationCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Safe Demo Rotation", "--force-rotate --demo"), () => !IsRunningAction && HasServiceExe);
         RunHealthCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Worker Health Check", "--health"), () => !IsRunningAction && HasServiceExe);
-        RunCheckUpdateCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Release Update Check", "--check-update"), () => !IsRunningAction && HasServiceExe);
+        RunCheckUpdateCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Check & Download Update", "--check-update --stage"), () => !IsRunningAction && HasServiceExe);
         ClearOutputCommand = new RelayCommand(() => { ActionOutputText = string.Empty; ActionStatusBadge = string.Empty; });
         OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
         OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
@@ -531,6 +535,12 @@ public sealed class AutomationViewModel : ViewModelBase
         set { if (SetProperty(ref _updateCheckEnabled, value)) MarkDirty(); }
     }
 
+    public bool AutoDownloadUpdates
+    {
+        get => _autoDownloadUpdates;
+        set { if (SetProperty(ref _autoDownloadUpdates, value)) MarkDirty(); }
+    }
+
     public string UpdateSourceUrl
     {
         get => _updateSourceUrl;
@@ -724,6 +734,7 @@ public sealed class AutomationViewModel : ViewModelBase
 
             var upd = cfg.UpdateCheck ?? new UpdateCheckConfig();
             UpdateCheckEnabled = upd.Enabled;
+            AutoDownloadUpdates = upd.AutoDownloadInBackground;
             UpdateSourceUrl = string.IsNullOrWhiteSpace(upd.SourceUrlOrPath)
                 ? UpdateCheckConfig.DefaultGitHubLatestUrl
                 : upd.SourceUrlOrPath;
@@ -950,6 +961,7 @@ public sealed class AutomationViewModel : ViewModelBase
             _setGlobalStatus(ActionStatusBadge);
             _logActivity($"VM Automation — {ActionStatusBadge}");
             LoadConfigAndStatus();
+            _onStagedUpdateChanged?.Invoke();
         }
         catch (Exception ex)
         {
@@ -1033,6 +1045,7 @@ public sealed class AutomationViewModel : ViewModelBase
             UpdateCheck = new UpdateCheckConfig
             {
                 Enabled = UpdateCheckEnabled,
+                AutoDownloadInBackground = AutoDownloadUpdates,
                 SourceUrlOrPath = string.IsNullOrWhiteSpace(UpdateSourceUrl)
                     ? UpdateCheckConfig.DefaultGitHubLatestUrl
                     : UpdateSourceUrl.Trim(),

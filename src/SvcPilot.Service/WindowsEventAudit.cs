@@ -21,6 +21,7 @@ internal static class WindowsEventAudit
     public const int EventRotationSucceeded = 1010;
     public const int EventReconciliationSucceeded = 1011;
     public const int EventUpdateAvailable = 1020;
+    public const int EventUpdateStaged = 1021;
     public const int EventPartialFailure = 2001;
     public const int EventCircuitBreakerTripped = 2002;
     public const int EventRotationAbortedOrAlert = 2003;
@@ -104,6 +105,14 @@ internal static class WindowsEventAudit
             $"Release URL: {info.ReleaseUrl}\n" +
             $"Installer SHA-256: {(string.IsNullOrWhiteSpace(info.InstallerSha256) ? "(not provided)" : info.InstallerSha256)}\n" +
             "Upgrade safely using scripts\\Update-SvcPilotRemote.ps1 after reviewing the release.");
+
+    public static void WriteUpdateStaged(StagedUpdateRecord record) =>
+        Write(
+            EventUpdateStaged,
+            EventLogEntryType.Information,
+            $"SvcPilot v{record.Version} downloaded and SHA-256 verified ({record.Sha256}).\n" +
+            $"Staged Installer: {record.InstallerPath}\n" +
+            "Open SvcPilot and click 'Restart to Update' to apply silently.");
 
     public static void WriteError(string context, Exception ex) =>
         Write(EventUnhandledError, EventLogEntryType.Error, $"{context}\n{ex.GetType().Name}: {ex.Message}");

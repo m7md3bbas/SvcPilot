@@ -2,6 +2,14 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.2.0] - 2026-12-23
+### Added
+- **VS Code / Antigravity-Style Background Staged Updates (`StagedUpdateManager`, `ReleaseUpdateChecker`):**
+  - `SvcPilot.Service.exe` quietly checks for new releases in the background (every 6 hours by default, zero update email spam), downloads the official installer into ACL-protected `C:\ProgramData\SvcPilot\Updates\`, and **strictly enforces mandatory 64-char SHA-256 verification** against `SHA256SUMS.txt` (or internal UNC `latest.json`) before staging `staged-update.json`.
+  - **1-Click "Restart to Update" Card in `SvcPilot.exe` Sidebar:** When a verified update is staged on disk, a Fluent blue **`Update ready: vX.Y.Z` → `[ Restart to Update ]`** card appears in the left sidebar — keeping `SvcPilot.exe` **100% offline** (pure local file read, zero `HttpClient`).
+  - **Seamless Reload & Apply-on-Exit:** Clicking **Restart to Update** re-verifies SHA-256, checks that no AD password rotation is actively running (`active-job.json`), closes `SvcPilot.exe`, silently upgrades both binaries and `SvcPilotService`, cleans up staged files, and automatically reopens `SvcPilot.exe` on the new version. Closing an elevated `SvcPilot.exe` also silently applies any ready staged update on exit so reopening launches straight into the new version.
+  - Logs Windows Event ID `1021` (`EventUpdateStaged`) when a verified update is downloaded and staged.
+
 ## [2.1.1] - 2026-12-23
 ### Fixed
 - **Windows Service Registration Under `C:\Program Files\SvcPilot\` (`scripts/Install-SvcPilotService.ps1`):** Replaced `sc.exe create` with PowerShell's native `New-Service` + `sc.exe config start= delayed-auto` (plus an SCM deletion wait loop) so paths containing spaces (`Program Files`) never fail with `sc.exe` exit code `1639` under Windows PowerShell 5.1 during installer runs or silent remote upgrades.
