@@ -218,7 +218,7 @@
                                                    Foreground="#1E3A8A" />
                                     </StackPanel>
                                 </DockPanel>
-                                <TextBlock Text="Downloaded &amp; SHA-256 verified"
+                                <TextBlock Text="Verified and ready to install"
                                            FontSize="10.5"
                                            Foreground="#1D4ED8"
                                            Margin="0,0,0,7" />
@@ -1030,7 +1030,7 @@
                                        FontSize="21"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Configure the unattended Windows Service visually — zero JSON editing or PowerShell typos."
+                            <TextBlock Text="Manage the background automation service, rotation schedule, credentials, and notifications."
                                        FontSize="12.5"
                                        Foreground="{StaticResource TextMutedBrush}"
                                        Margin="0,2,0,0" />
@@ -1051,7 +1051,7 @@
                                     Style="{StaticResource SecondaryButtonStyle}"
                                     Click="OnRestartAsAdminClick"
                                     Margin="12,0,0,0" />
-                            <TextBlock Text="Run SvcPilot as Administrator to save C:\ProgramData\SvcPilot files, update vault.dpapi, or start/stop SvcPilotService."
+                            <TextBlock Text="Administrator privileges are required to save service configuration, update vault credentials, or control SvcPilotService."
                                        FontSize="12.5"
                                        Foreground="#92400E"
                                        TextWrapping="Wrap"
@@ -1217,7 +1217,7 @@
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Keep Off while testing; turn On when ready for unattended Friday rotations."
+                                    <TextBlock Text="Run scheduled service-account password rotations automatically during the configured maintenance window."
                                                FontSize="12"
                                                Foreground="{StaticResource TextMutedBrush}"
                                                Margin="0,2,0,0" />
@@ -1373,7 +1373,7 @@
                         <StackPanel>
                             <TextBlock Text="Encrypted Machine Vault (vault.dpapi)"
                                        FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Stored with Windows DPAPI (LocalMachine), OS disk flush, automatic .bak backup, and SYSTEM + Administrators NTFS ACLs."
+                            <TextBlock Text="Machine-scoped Windows DPAPI credential store restricted to SYSTEM and Administrators."
                                        FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,12" />
 
                             <!-- Row 1: AD Password + Verify AD -->
@@ -1479,7 +1479,7 @@
                                 <StackPanel Margin="0,0,16,0">
                                     <TextBlock Text="Outlook / Exchange / Microsoft 365 Email Reports"
                                                FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Sent exclusively by SvcPilot.Service.exe — Desktop SvcPilot.exe remains 100% offline."
+                                    <TextBlock Text="Configure SMTP delivery and recipients for rotation reports and failure alerts."
                                                FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
                                 </StackPanel>
                             </DockPanel>
@@ -1527,7 +1527,7 @@
                                     <TextBox Text="{Binding FromAddress, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Height="34" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
-                                    <TextBlock Text="SMTP Auth Username (blank = unauthenticated relay)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="SMTP Auth Username (Optional)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding SmtpUsername, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Height="34" />
                                 </StackPanel>
                             </Grid>
@@ -1575,7 +1575,7 @@
                                             Padding="14,0" />
                                 </Grid>
 
-                                <TextBlock Text="Type an email &amp; press Enter (or paste comma/semicolon-separated emails). CSV format: one email per line, or columns with an &quot;Email&quot; header (e.g. Name,Role,Email)."
+                                <TextBlock Text="Enter an email address or paste a list. CSV files accept one email per line or an &quot;Email&quot; column (e.g., Name,Role,Email)."
                                            FontSize="11"
                                            Foreground="{StaticResource TextMutedBrush}"
                                            TextWrapping="Wrap"
@@ -1598,7 +1598,7 @@
                                         Padding="8,8,8,4"
                                         MinHeight="46">
                                     <Grid>
-                                        <TextBlock Text="No recipients added yet — add manually above or click Import CSV..."
+                                        <TextBlock Text="No recipients configured. Add an address above or import a CSV file."
                                                    FontSize="12"
                                                    Foreground="{StaticResource TextMutedBrush}"
                                                    VerticalAlignment="Center"
@@ -1754,7 +1754,7 @@
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Turn on to practice safely with simulated Contoso Windows &amp; SQL servers. Turn off for Live Mode against your real servers and Active Directory."
+                                    <TextBlock Text="Use simulated servers for evaluation. Disable to manage live Windows and SQL Server environments."
                                                FontSize="12.5"
                                                Foreground="{StaticResource TextMutedBrush}"
                                                TextWrapping="Wrap"
@@ -2054,7 +2054,7 @@
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Automatically requests Windows UAC elevation on manual launch. Skipped during --startup login scans so Windows Startup keeps working cleanly."
+                                    <TextBlock Text="Request Administrator privileges on manual launch (skipped during Windows startup scans)."
                                                FontSize="12.5"
                                                Foreground="{StaticResource TextMutedBrush}"
                                                TextWrapping="Wrap"
@@ -2138,7 +2138,7 @@
                                     <Run Text="SvcPilot " />
                                     <Run Text="{Binding AppVersionLabel, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" />
                                 </TextBlock>
-                                <TextBlock Text="Open-source GPLv3 Windows &amp; SQL Server Service Account Manager — check GitHub Releases for the latest version."
+                                <TextBlock Text="Windows and SQL Server service account management (GNU GPLv3)."
                                            FontSize="12"
                                            Foreground="{StaticResource TextMutedBrush}"
                                            TextWrapping="Wrap"

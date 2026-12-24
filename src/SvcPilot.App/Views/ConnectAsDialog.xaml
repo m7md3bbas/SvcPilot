@@ -58,7 +58,7 @@
                           FontSize="12.5"
                           FontWeight="SemiBold"
                           Foreground="{StaticResource TextPrimaryBrush}" />
-                <TextBlock Text="Encrypted with Windows DPAPI (CurrentUser scope) in %LocalAppData% — only your Windows account on this PC can decrypt it. Never saved in plaintext; click 'Use Windows Login' anytime to delete it."
+                <TextBlock Text="Protected with Windows DPAPI (CurrentUser). Only your Windows account on this machine can decrypt it."
                            FontSize="11.5"
                            Foreground="{StaticResource TextMutedBrush}"
                            TextWrapping="Wrap"

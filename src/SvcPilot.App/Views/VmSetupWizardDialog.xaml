@@ -31,7 +31,7 @@
                     <StackPanel>
                         <TextBlock Text="VM Automation Setup Wizard"
                                    FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                        <TextBlock Text="Guided setup for unattended Friday rotations, encrypted vaulting, and Outlook alerts."
+                        <TextBlock Text="Configure scheduled password rotation, vault credentials, and email notifications."
                                    FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0" />
                     </StackPanel>
                 </StackPanel>
@@ -69,9 +69,9 @@
             <Grid>
                 <!-- STEP 1: AD ACCOUNT & ENCRYPTED VAULT -->
                 <StackPanel x:Name="StepPanel1" Visibility="Visible">
-                    <TextBlock Text="Step 1 — Active Directory Service Account"
+                    <TextBlock Text="Step 1: Active Directory Service Account"
                                FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="Enter the domain service account whose password SvcPilot will rotate automatically. Its current password is encrypted immediately using Windows DPAPI (LocalMachine) with SYSTEM + Administrators NTFS permissions."
+                    <TextBlock Text="Specify the domain service account to rotate and store its current password in the encrypted machine vault."
                                FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,16" />
 
                     <StackPanel Margin="0,0,0,14">
@@ -103,9 +103,9 @@
 
                     <Border Background="#F8FAFC" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,4,0,0">
                         <StackPanel>
-                            <TextBlock Text="Optional — Dedicated Non-Rotating WMI Admin Account"
+                            <TextBlock Text="Optional: Dedicated WMI Administrator Account"
                                        FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Leave blank to connect with the rotating service account above, or enter a dedicated non-rotating admin account to minimize lockout risk."
+                            <TextBlock Text="Leave blank to use the rotating service account, or specify a separate non-rotating administrator account for WMI connections."
                                        FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -128,9 +128,9 @@
 
                 <!-- STEP 2: MAINTENANCE WINDOW & SCHEDULE -->
                 <StackPanel x:Name="StepPanel2" Visibility="Collapsed">
-                    <TextBlock Text="Step 2 — Maintenance Window &amp; Execution Policy"
+                    <TextBlock Text="Step 2: Maintenance Window &amp; Execution Policy"
                                FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="Choose your preferred low-traffic maintenance window (for example, Friday 02:00–05:00). Whenever a password has 7 or fewer days left, SvcPilot catches it cleanly during that window."
+                    <TextBlock Text="Set the preferred maintenance window and expiration thresholds for automatic rotation."
                                FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,18" />
 
                     <Grid Margin="0,0,0,14">
@@ -196,9 +196,9 @@
                                   DockPanel.Dock="Right"
                                   Style="{StaticResource FluentToggleStyle}" />
                         <StackPanel Margin="0,0,14,0">
-                            <TextBlock Text="Step 3 — Outlook / SMTP Email Reports (Optional)"
+                            <TextBlock Text="Step 3: Email Notifications (Optional)"
                                        FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Receive green success confirmations, high-priority failure tables, and CSV audit logs."
+                            <TextBlock Text="Configure SMTP delivery for rotation reports, failure alerts, and audit CSV attachments."
                                        FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
                         </StackPanel>
                     </DockPanel>
@@ -247,7 +247,7 @@
                     </StackPanel>
 
                     <StackPanel Margin="0,0,0,10">
-                        <TextBlock Text="Recipient Emails (one email per line — no commas needed)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                        <TextBlock Text="Recipient Email Addresses (one per line)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                         <TextBox x:Name="RecipientsBox"
                                  Style="{StaticResource ModernTextBoxStyle}"
                                  AcceptsReturn="True" TextWrapping="Wrap"
@@ -277,9 +277,9 @@
 
                 <!-- STEP 4: SERVERS, READ-ONLY PREFLIGHT & FINISH -->
                 <StackPanel x:Name="StepPanel4" Visibility="Collapsed">
-                    <TextBlock Text="Step 4 — Servers, Preflight Verification &amp; Finish"
+                    <TextBlock Text="Step 4: Servers, Preflight Check &amp; Activation"
                                FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="Import your server list (or sync from SvcPilot's Servers tab) and run a 100% read-only preflight audit to confirm AD, WMI, SQL WMI, and Scheduled Task / IIS App Pool lockout safety."
+                    <TextBlock Text="Sync or import managed servers and run a read-only preflight check before enabling automation."
                                FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,14" />
 
                     <Border Background="#F8FAFC" BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,12">
