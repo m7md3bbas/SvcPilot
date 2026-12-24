@@ -2,6 +2,19 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.3.0] - 2026-12-24
+### Added
+- **Live AD & SMTP Credential Verification (`--verify-ad-auth`, `--verify-smtp-auth`, `SmtpAuthVerifier`):**
+  - Added inline **Verify AD** (read-only AD bind, credential validation, and password expiration check) and **Verify SMTP** (TCP + STARTTLS/TLS + `AUTH LOGIN` check without sending any email) buttons with live status banners directly inside the Machine Vault card.
+  - Auto-syncs `Target AD Service Account` when saving the AD vault secret (if empty or placeholder) and auto-syncs `SMTP Auth Username` (and `From Email` if empty) when saving the SMTP vault secret.
+- **Recipient Chip Editor & Smart CSV Importer (`RecipientListParser`):**
+  - Replaced the plain multi-line recipient box with a validated manual input bar (Enter or `+ Add`, supports multi-email pastes), removable rounded recipient chips with live count, smart **Import CSV...** (auto-detects single-column lists, semicolon-delimited Outlook exports, and multi-column `Email` headers), and a 1-click **Sample CSV** template export.
+### Improved
+- **Streamlined VM Automation Workspace & Enterprise UI Copy:**
+  - Hides `Reinstall / Upgrade Service` when `SvcPilotService` is already installed (showing `Install Windows Service` only when Not Installed).
+  - Tucked advanced schedule & tuning controls into a collapsed **Advanced Schedule & Tuning** expander, moved **Send Test Email** inline inside the Email card, collapsed technical diagnostics into **Diagnostics & Preflight Tools**, and kept background updates enabled quietly without UI clutter.
+  - Polished UI copy across `MainWindow`, Setup Wizard, Vault, and Connect As dialogs to concise enterprise wording.
+
 ## [2.2.1] - 2026-12-23
 ### Improved
 - **Sidebar Version Badge:** Added a compact live version badge (`v2.2.1`) next to the `SvcPilot` brand header in the left navigation rail so installed version changes are immediately visible after a 1-click **Restart to Update**.
