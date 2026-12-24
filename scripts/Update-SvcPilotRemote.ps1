@@ -6,7 +6,8 @@
 
 .DESCRIPTION
     For each target computer, this script:
-      1. Verifies the installer SHA-256 hash locally (using -ExpectedSha256 or sibling SHA256SUMS.txt).
+      1. Verifies the installer SHA-256 hash locally (using -ExpectedSha256 or sibling SHA256SUMS.txt),
+         and the Authenticode signer when -TrustedPublisherThumbprint is supplied.
       2. Checks whether any SvcPilot instance on the target VM has an active rotation job in progress
          (skips safely unless -Force is specified).
       3. Copies the installer directly over the WinRM session (no SMB double-hop required) and
@@ -30,6 +31,8 @@ param(
     [string]$InstallerPath,
 
     [string]$ExpectedSha256 = "",
+
+    [string]$TrustedPublisherThumbprint = "",
 
     [ValidateSet("vm", "workstation")]
     [string]$InstallType = "vm",
@@ -89,6 +92,30 @@ if (-not [string]::IsNullOrWhiteSpace($expectedClean)) {
 }
 else {
     Write-Host "SHA-256 Check: Computed (pass -ExpectedSha256 or keep SHA256SUMS.txt alongside installer to enforce checksum match)" -ForegroundColor Yellow
+}
+
+# Optional publisher pin: installer must carry a valid Authenticode signature from this certificate (SHA-1 or SHA-256)
+if (-not [string]::IsNullOrWhiteSpace($TrustedPublisherThumbprint)) {
+    $pinStripped = $TrustedPublisherThumbprint -replace '[\s:-]', ''
+    if ($pinStripped -notmatch '^[0-9A-Fa-f]{40}$' -and $pinStripped -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "TrustedPublisherThumbprint must be a 40-char SHA-1 or 64-char SHA-256 hex thumbprint. Aborting rollout."
+    }
+    $pinClean = $pinStripped.ToUpperInvariant()
+    $sig = Get-AuthenticodeSignature -LiteralPath $resolvedInstaller
+    $actualThumb = ""
+    if ($sig.SignerCertificate) {
+        if ($pinClean.Length -eq 64) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try { $actualThumb = [BitConverter]::ToString($sha.ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '') } finally { $sha.Dispose() }
+        }
+        else {
+            $actualThumb = $sig.SignerCertificate.Thumbprint.ToUpperInvariant()
+        }
+    }
+    if ($sig.Status -ne 'Valid' -or $actualThumb -ne $pinClean) {
+        throw "Publisher check FAILED for '$installerFileName' (status: $($sig.Status), signer: $actualThumb). Aborting rollout."
+    }
+    Write-Host "Publisher   : VERIFIED ($($sig.SignerCertificate.Subject))" -ForegroundColor Green
 }
 
 Write-Host ""

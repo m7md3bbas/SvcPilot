@@ -77,6 +77,7 @@ Source: "..\scripts\Install-SvcPilotService.ps1"; DestDir: "{app}\scripts"; Comp
 Source: "..\scripts\Uninstall-SvcPilotService.ps1"; DestDir: "{app}\scripts"; Components: service; Flags: ignoreversion
 Source: "..\docs\VM-AUTOMATION-SERVICE.md"; DestDir: "{app}\docs"; Components: service; Flags: ignoreversion
 Source: "..\docs\PRODUCTION-LAB-TEST-PLAN.md"; DestDir: "{app}\docs"; Components: service; Flags: ignoreversion
+Source: "..\docs\ROLLBACK-RUNBOOK.md"; DestDir: "{app}\docs"; Components: service; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\SvcPilot"; Filename: "{app}\SvcPilot.exe"; IconFilename: "{app}\SvcPilot.exe"

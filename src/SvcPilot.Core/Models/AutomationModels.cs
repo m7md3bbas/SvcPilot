@@ -73,6 +73,15 @@ public sealed class UpdateCheckConfig
     public int CheckIntervalHours { get; set; } = 6;
     public bool NotifyByEmail { get; set; } = false;
     public bool IncludePrereleases { get; set; } = false;
+
+    /// <summary>
+    /// Pinned Authenticode signer certificate thumbprints (SHA-1 or SHA-256 hex). When any are set,
+    /// staged installers must carry a valid signature from one of these publishers.
+    /// </summary>
+    public List<string> TrustedPublisherThumbprints { get; set; } = new();
+
+    /// <summary>Refuse unsigned or untrusted installers even when no thumbprint is pinned.</summary>
+    public bool RequireSignedInstaller { get; set; } = false;
 }
 
 public sealed class StagedUpdateRecord
@@ -82,6 +91,9 @@ public sealed class StagedUpdateRecord
     public string InstallerPath { get; set; } = string.Empty;
     public string InstallerFileName { get; set; } = string.Empty;
     public string Sha256 { get; set; } = string.Empty;
+
+    /// <summary>SHA-1 thumbprint of the verified signer; empty when signing was not enforced.</summary>
+    public string SignerThumbprint { get; set; } = string.Empty;
     public string ReleaseName { get; set; } = string.Empty;
     public string ReleaseUrl { get; set; } = string.Empty;
     public string ReleaseNotesSummary { get; set; } = string.Empty;

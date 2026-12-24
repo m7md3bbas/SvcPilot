@@ -215,7 +215,8 @@ public static class StagedUpdateManager
         int waitForPid,
         bool relaunchUi,
         string? relaunchExePath = null,
-        string? updatesDirectory = null)
+        string? updatesDirectory = null,
+        UpdateCheckConfig? signingPolicy = null)
     {
         if (!File.Exists(staged.InstallerPath))
         {
@@ -236,6 +237,17 @@ public static class StagedUpdateManager
         var updatesDir = string.IsNullOrWhiteSpace(updatesDirectory)
             ? (Path.GetDirectoryName(staged.InstallerPath) ?? DefaultUpdatesDirectory)
             : updatesDirectory;
+
+        var effectivePolicy = signingPolicy ?? TryLoadSigningPolicyForUpdatesDir(updatesDir);
+        var (signerOk, signerMessage, verifiedSignerThumbprint) = VerifyStagedSigner(
+            staged,
+            InstallerSignatureVerifier.Inspect,
+            effectivePolicy);
+        if (!signerOk)
+        {
+            return (false, signerMessage);
+        }
+
         var manifestPath = GetStagedManifestPath(updatesDir);
         var targetUiExe = string.IsNullOrWhiteSpace(relaunchExePath)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SvcPilot", "SvcPilot.exe")
@@ -251,7 +263,8 @@ public static class StagedUpdateManager
             manifestPath,
             waitForPid,
             relaunchUi,
-            targetUiExe);
+            targetUiExe,
+            string.IsNullOrEmpty(verifiedSignerThumbprint) ? staged.SignerThumbprint : verifiedSignerThumbprint);
 
         File.WriteAllText(scriptPath, scriptContent, Encoding.UTF8);
 
@@ -291,9 +304,11 @@ public static class StagedUpdateManager
         string manifestPath,
         int waitForPid,
         bool relaunchUi,
-        string targetUiExe)
+        string targetUiExe,
+        string? expectedSignerThumbprint = null)
     {
         static string Esc(string s) => s.Replace("'", "''");
+        var signer = InstallerSignatureVerifier.NormalizeThumbprint(expectedSignerThumbprint);
         var relaunchFlag = relaunchUi ? "$true" : "$false";
 
         return $$"""
@@ -304,6 +319,7 @@ public static class StagedUpdateManager
             $waitPid = {{waitForPid}}
             $relaunch = {{relaunchFlag}}
             $uiExe = '{{Esc(targetUiExe)}}'
+            $expectedSigner = '{{signer}}'
             $logPath = Join-Path $env:TEMP 'svcpilot-staged-upgrade.log'
 
             try {
@@ -317,6 +333,20 @@ public static class StagedUpdateManager
                 if (-not (Test-Path -LiteralPath $installer)) { exit 2 }
                 $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
                 if ($actual -ne $expectedHash) { exit 3 }
+
+                if ($expectedSigner) {
+                    $sig = Get-AuthenticodeSignature -LiteralPath $installer
+                    $actualThumb = ''
+                    if ($sig.SignerCertificate) {
+                        if ($expectedSigner.Length -eq 64) {
+                            $sha = [System.Security.Cryptography.SHA256]::Create()
+                            try { $actualThumb = [BitConverter]::ToString($sha.ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '') } finally { $sha.Dispose() }
+                        } else {
+                            $actualThumb = $sig.SignerCertificate.Thumbprint.ToUpperInvariant()
+                        }
+                    }
+                    if ($sig.Status -ne 'Valid' -or $actualThumb -ne $expectedSigner) { exit 4 }
+                }
 
                 # Stop extra multi-AD instances before upgrade and restore them afterwards
                 $extraRunning = @(Get-Service -Name 'SvcPilotService-*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Select-Object -ExpandProperty Name)
@@ -344,6 +374,77 @@ public static class StagedUpdateManager
                 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
             }
             """;
+    }
+
+    /// <summary>
+    /// Re-checks the signer recorded at staging time and (when supplied) the active update signing policy.
+    /// Records staged without signing enforcement and with no active signing policy are accepted on SHA-256 alone.
+    /// </summary>
+    public static (bool Ok, string Message, string VerifiedThumbprint) VerifyStagedSigner(
+        StagedUpdateRecord staged,
+        Func<string, InstallerSignatureResult> inspector,
+        UpdateCheckConfig? signingPolicy = null)
+    {
+        var expected = InstallerSignatureVerifier.NormalizeThumbprint(staged.SignerThumbprint);
+        var policyEnforces = signingPolicy is not null &&
+            (signingPolicy.RequireSignedInstaller ||
+             signingPolicy.TrustedPublisherThumbprints.Any(p => !string.IsNullOrWhiteSpace(p)));
+
+        if (expected.Length == 0 && !policyEnforces)
+        {
+            return (true, string.Empty, string.Empty);
+        }
+
+        var sig = inspector(staged.InstallerPath);
+
+        if (policyEnforces)
+        {
+            var (allowed, policyMessage) = InstallerSignatureVerifier.EvaluatePolicy(sig, signingPolicy);
+            if (!allowed)
+            {
+                return (false, policyMessage, string.Empty);
+            }
+        }
+
+        if (expected.Length > 0)
+        {
+            var matchesExpected = expected.Length == 64
+                ? sig.ThumbprintSha256 == expected
+                : sig.ThumbprintSha1 == expected;
+
+            if (!sig.IsSigned || !sig.IsTrusted || !matchesExpected)
+            {
+                return (false, "Staged installer signature no longer matches the trusted publisher. Update aborted for safety.", string.Empty);
+            }
+        }
+
+        return (true, sig.Message, sig.IsTrusted ? sig.ThumbprintSha1 : string.Empty);
+    }
+
+    private static UpdateCheckConfig? TryLoadSigningPolicyForUpdatesDir(string updatesDir)
+    {
+        try
+        {
+            var parentDir = Directory.GetParent(updatesDir)?.FullName;
+            if (string.IsNullOrWhiteSpace(parentDir))
+            {
+                return null;
+            }
+
+            var cfgPath = Path.Combine(parentDir, "automation.json");
+            if (!File.Exists(cfgPath))
+            {
+                return null;
+            }
+
+            var store = new AutomationConfigStore(cfgPath);
+            return store.TryLoad(out var cfg, out _) ? cfg.UpdateCheck : null;
+        }
+        catch
+        {
+            // Non-admin desktop user may not have read access to ProgramData\SvcPilot\automation.json
+            return null;
+        }
     }
 
     private static bool IsElevated()

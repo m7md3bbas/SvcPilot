@@ -87,6 +87,11 @@ internal static class Program
             return await RunCheckUpdateAsync(configStore, stageOverride, sendNotify, sourceOverride);
         }
 
+        if (HasFlag(args, "--inspect-signature"))
+        {
+            return RunInspectSignature(GetArgValue(args, "--inspect-signature"), configStore);
+        }
+
         if (HasFlag(args, "--run-once") || HasFlag(args, "--force-rotate"))
         {
             var forceRotate = HasFlag(args, "--force-rotate");
@@ -426,6 +431,32 @@ internal static class Program
         return healthy ? 0 : 1;
     }
 
+    private static int RunInspectSignature(string? filePath, AutomationConfigStore configStore)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            Console.Error.WriteLine("Usage: SvcPilot.Service.exe --inspect-signature <installer.exe>");
+            return 2;
+        }
+
+        var sig = InstallerSignatureVerifier.Inspect(filePath);
+        var policy = configStore.LoadOrCreateDefault().UpdateCheck;
+        var (allowed, policyMessage) = InstallerSignatureVerifier.EvaluatePolicy(sig, policy);
+
+        Console.WriteLine($"File              : {filePath}");
+        Console.WriteLine($"Signed            : {(sig.IsSigned ? "Yes" : "No")}");
+        if (sig.IsSigned)
+        {
+            Console.WriteLine($"Trusted           : {(sig.IsTrusted ? "Yes" : "No")}");
+            Console.WriteLine($"Signer            : {sig.SignerSubject}");
+            Console.WriteLine($"Thumbprint SHA-1  : {sig.ThumbprintSha1}");
+            Console.WriteLine($"Thumbprint SHA-256: {sig.ThumbprintSha256}");
+        }
+
+        Console.WriteLine($"Update Policy     : {(allowed ? "ALLOWED" : "REFUSED")} - {policyMessage}");
+        return allowed ? 0 : 1;
+    }
+
     private static async Task<int> RunCheckUpdateAsync(
         AutomationConfigStore configStore,
         bool? stageOverride,
@@ -642,6 +673,7 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --preflight-check [--demo] Read-only AD, WMI, SQL WMI, Scheduled Task & IIS App Pool check");
         sb.AppendLine("  SvcPilot.Service.exe --health                Check worker heartbeat, vault status, and active jobs");
         sb.AppendLine("  SvcPilot.Service.exe --check-update [--stage|--no-stage] [--source <url|path>] Check & download verified update");
+        sb.AppendLine("  SvcPilot.Service.exe --inspect-signature <file> Show installer signer, thumbprints, and update policy result");
         sb.AppendLine("  SvcPilot.Service.exe --verify-ad-auth        Read-only live AD login & password expiry verification");
         sb.AppendLine("  SvcPilot.Service.exe --verify-smtp-auth      Live SMTP TLS + AUTH LOGIN verification (sends no email)");
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");

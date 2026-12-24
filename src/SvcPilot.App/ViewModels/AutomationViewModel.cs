@@ -1591,7 +1591,9 @@ public sealed class AutomationViewModel : ViewModelBase
                     : UpdateSourceUrl.Trim(),
                 CheckIntervalHours = UpdateCheckIntervalHours,
                 NotifyByEmail = UpdateNotifyByEmail,
-                IncludePrereleases = _loadedConfig.UpdateCheck?.IncludePrereleases ?? false
+                IncludePrereleases = _loadedConfig.UpdateCheck?.IncludePrereleases ?? false,
+                TrustedPublisherThumbprints = _loadedConfig.UpdateCheck?.TrustedPublisherThumbprints?.ToList() ?? new List<string>(),
+                RequireSignedInstaller = _loadedConfig.UpdateCheck?.RequireSignedInstaller ?? false
             }
         };
     }

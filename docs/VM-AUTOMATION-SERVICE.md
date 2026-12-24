@@ -54,7 +54,7 @@
 > ```powershell
 > .\Install-SvcPilotService.ps1 -InstanceName "AD2" -DataDirectory "C:\ProgramData\SvcPilot-AD2"
 > ```
-> Before enabling unattended production rotation, complete every scenario in [Controlled Lab Validation Plan](PRODUCTION-LAB-TEST-PLAN.md).
+> Before enabling unattended production rotation, complete every scenario in [Controlled Lab Validation Plan](PRODUCTION-LAB-TEST-PLAN.md) and review [Rotation Rollback & Recovery Runbook](ROLLBACK-RUNBOOK.md).
 
 ---
 
@@ -79,12 +79,14 @@
 | `SvcPilot.Service.exe --preflight-check` | Read-only check of AD, WMI, SQL WMI, Scheduled Tasks & IIS App Pools |
 | `SvcPilot.Service.exe --health` | Check worker heartbeat, vault status, and active reconciliation jobs |
 | `SvcPilot.Service.exe --check-update` | Read-only release update check (GitHub HTTPS or internal UNC `latest.json`) |
+| `SvcPilot.Service.exe --inspect-signature <installer.exe>` | Inspect Authenticode signer, SHA-1/SHA-256 thumbprints, and update signing policy |
 | `SvcPilot.Service.exe --verify-ad-auth` | Read-only live AD credential & password expiration verification |
 | `SvcPilot.Service.exe --verify-smtp-auth` | Live SMTP STARTTLS + `AUTH LOGIN` check (sends no email) |
 | `SvcPilot.Service.exe --test-email` | Send a test Outlook/SMTP email immediately |
 | `SvcPilot.Service.exe --run-once` | Run one schedule evaluation cycle interactively |
 | `SvcPilot.Service.exe --force-rotate --demo` | Run a safe simulated end-to-end rotation in Demo Mode |
-| `scripts\Update-SvcPilotRemote.ps1` | Push a SHA-256-verified silent upgrade remotely to one or more VMs over WinRM |
+| `scripts\Update-SvcPilotRemote.ps1` | Push a SHA-256- and publisher-verified silent upgrade remotely over WinRM |
+| `scripts\Sign-SvcPilotFiles.ps1` | Authenticode-sign SvcPilot binaries and installers with SHA-256 + RFC 3161 timestamp |
 | `scripts\Uninstall-SvcPilotService.ps1` | Stop and uninstall `SvcPilotService` |
 
 ---
@@ -94,6 +96,7 @@
 1. **Automatic Background Download + "Restart to Update" (Default on Management VMs):**
    - `SvcPilotService` checks for new releases quietly in the background every 6 hours (HTTPS GitHub Releases or an internal UNC `\\FILESERVER\SvcPilotUpdates\latest.json` manifest) with **zero update email spam**.
    - Downloads the installer into `C:\ProgramData\SvcPilot\Updates\` (NTFS-locked to `SYSTEM`/`Administrators` for write, read-only for `Users`) and **strictly verifies its 64-char SHA-256 digest** against `SHA256SUMS.txt` before staging.
+   - **Optional Authenticode publisher pinning (recommended for production):** Inspect a signed installer with `SvcPilot.Service.exe --inspect-signature <installer.exe>` and add its SHA-1 or SHA-256 thumbprint to `UpdateCheck.TrustedPublisherThumbprints` (or set `UpdateCheck.RequireSignedInstaller: true`) in `automation.json`. Both `SvcPilot.Service.exe` (at staging time) and `SvcPilot.exe` / the detached upgrade script (at apply time) refuse unsigned, untrusted, or differently signed installers, and fail closed on malformed thumbprints.
    - When ready, `SvcPilot.exe` shows an **`Update ready: vX.Y.Z` → `[ Restart to Update ]`** card in the left sidebar (while keeping `SvcPilot.exe` 100% offline). Clicking **Restart to Update** verifies no AD rotation is active, applies the upgrade silently, and reopens `SvcPilot.exe` on the new version (or close an elevated window to apply on exit).
 
 2. **Admin-Initiated Silent Remote Push (`scripts\Update-SvcPilotRemote.ps1`):**
@@ -103,5 +106,5 @@
      -Computers "VM-MGMT-01","VM-MGMT-02" `
      -InstallerPath "C:\Downloads\SvcPilot-Setup-v2.2.0-win-x64.exe"
    ```
-   - Automatically checks `SHA256SUMS.txt` (or `-ExpectedSha256`) locally **and** on the remote VM after transfer over WinRM (`Copy-Item -ToSession`).
+   - Automatically checks `SHA256SUMS.txt` (or `-ExpectedSha256`) locally **and** on the remote VM after transfer over WinRM (`Copy-Item -ToSession`). Pass `-TrustedPublisherThumbprint <sha1-or-sha256>` to enforce Authenticode publisher pinning before transfer.
    - Refuses to interrupt any VM that has an active in-progress rotation (`active-job.json`) unless `-Force` is passed, and verifies `SvcPilotService=Running` after upgrade.

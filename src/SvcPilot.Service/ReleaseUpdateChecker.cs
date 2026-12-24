@@ -24,13 +24,16 @@ public sealed class ReleaseUpdateChecker
 
     private readonly Func<string, int, CancellationToken, Task<string>> _fetchTextAsync;
     private readonly Func<string, string, long, CancellationToken, Task> _downloadFileAsync;
+    private readonly Func<string, InstallerSignatureResult> _inspectSignature;
 
     public ReleaseUpdateChecker(
         Func<string, int, CancellationToken, Task<string>>? customFetcher = null,
-        Func<string, string, long, CancellationToken, Task>? customDownloader = null)
+        Func<string, string, long, CancellationToken, Task>? customDownloader = null,
+        Func<string, InstallerSignatureResult>? customSignatureInspector = null)
     {
         _fetchTextAsync = customFetcher ?? FetchTextAsync;
         _downloadFileAsync = customDownloader ?? DownloadFileAsync;
+        _inspectSignature = customSignatureInspector ?? InstallerSignatureVerifier.Inspect;
     }
 
     public static string GetCurrentServiceVersion()
@@ -100,7 +103,8 @@ public sealed class ReleaseUpdateChecker
     public async Task<(bool Staged, StagedUpdateRecord? Record, string Message)> DownloadAndStageAsync(
         ReleaseUpdateInfo info,
         string updatesDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        UpdateCheckConfig? signingPolicy = null)
     {
         if (!info.Succeeded || !info.IsUpdateAvailable)
         {
@@ -126,7 +130,8 @@ public sealed class ReleaseUpdateChecker
         var existing = StagedUpdateManager.TryGetReadyStagedUpdate(info.CurrentVersion, updatesDirectory);
         if (existing is not null &&
             existing.Version.Equals(info.LatestVersion, StringComparison.OrdinalIgnoreCase) &&
-            StagedUpdateManager.VerifyFileSha256(existing.InstallerPath, expectedSha))
+            StagedUpdateManager.VerifyFileSha256(existing.InstallerPath, expectedSha) &&
+            InstallerSignatureVerifier.EvaluatePolicy(_inspectSignature(existing.InstallerPath), signingPolicy).Allowed)
         {
             return (true, existing, $"Update v{info.LatestVersion} is already downloaded and SHA-256 verified.");
         }
@@ -153,6 +158,19 @@ public sealed class ReleaseUpdateChecker
                 return (false, null, $"SHA-256 verification FAILED for {fileName}! Expected {expectedSha}, got {actualSha}. File deleted.");
             }
 
+            var signature = _inspectSignature(tempPath);
+            var (signatureAllowed, signatureMessage) = InstallerSignatureVerifier.EvaluatePolicy(signature, signingPolicy);
+            if (!signatureAllowed)
+            {
+                File.Delete(tempPath);
+                return (false, null, $"{fileName}: {signatureMessage} File deleted.");
+            }
+
+            if (!signature.IsTrusted)
+            {
+                AppDiagnostics.Warn(nameof(ReleaseUpdateChecker), $"{fileName}: {signatureMessage}");
+            }
+
             // Clean up any older staged .exe files so Updates\ stays tidy
             foreach (var oldExe in Directory.GetFiles(updatesDirectory, "SvcPilot-Setup-*.exe"))
             {
@@ -171,6 +189,7 @@ public sealed class ReleaseUpdateChecker
                 InstallerPath = finalPath,
                 InstallerFileName = fileName,
                 Sha256 = expectedSha,
+                SignerThumbprint = signature.IsTrusted ? signature.ThumbprintSha1 : string.Empty,
                 ReleaseName = info.ReleaseName,
                 ReleaseUrl = info.ReleaseUrl,
                 ReleaseNotesSummary = info.ReleaseNotesSummary,
@@ -252,7 +271,7 @@ public sealed class ReleaseUpdateChecker
             var shouldStage = stageOverride ?? updateCfg.AutoDownloadInBackground;
             if (shouldStage)
             {
-                var (didStage, _, stageMsg) = await DownloadAndStageAsync(info, updatesDir, cancellationToken);
+                var (didStage, _, stageMsg) = await DownloadAndStageAsync(info, updatesDir, cancellationToken, updateCfg);
                 staged = didStage;
                 note = $"{note} {stageMsg}";
             }

@@ -17,6 +17,9 @@ permissions:
 jobs:
   release-windows:
     runs-on: windows-latest
+    env:
+      SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+      SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -72,6 +75,21 @@ jobs:
             -p:DebugSymbols=false `
             -o dist/service-win-x64
 
+      - name: Sign Published Executables
+        if: env.SIGNING_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
+          $signParams = @{
+            PfxPath = $pfx
+            Files = @('dist/win-x64/SvcPilot.exe', 'dist/service-win-x64/SvcPilot.Service.exe')
+          }
+          if ($env:SIGNING_PFX_PASSWORD) {
+            $signParams.PfxPassword = ConvertTo-SecureString $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
+          }
+          ./scripts/Sign-SvcPilotFiles.ps1 @signParams
+
       - name: Package Release Bundles & Checksums
         shell: pwsh
         run: |
@@ -97,6 +115,7 @@ jobs:
           Copy-Item "scripts/Update-SvcPilotRemote.ps1" "$svcStaging/Update-SvcPilotRemote.ps1"
           Copy-Item "docs/VM-AUTOMATION-SERVICE.md" "$svcStaging/VM-AUTOMATION-SERVICE.md"
           Copy-Item "docs/PRODUCTION-LAB-TEST-PLAN.md" "$svcStaging/PRODUCTION-LAB-TEST-PLAN.md"
+          Copy-Item "docs/ROLLBACK-RUNBOOK.md" "$svcStaging/ROLLBACK-RUNBOOK.md"
           Copy-Item "LICENSE" "$svcStaging/LICENSE"
 
           $svcZipName = "SvcPilot-Service-$tag-win-x64.zip"
@@ -123,6 +142,18 @@ jobs:
             "installer\SvcPilot.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          if ($env:SIGNING_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+            $signParams = @{ PfxPath = $pfx; Files = @("dist/SvcPilot-Setup-$tag-win-x64.exe") }
+            if ($env:SIGNING_PFX_PASSWORD) {
+              $signParams.PfxPassword = ConvertTo-SecureString $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
+            }
+            ./scripts/Sign-SvcPilotFiles.ps1 @signParams
+          }
+          else {
+            Write-Warning 'SIGNING_PFX_BASE64 is not set: release binaries are unsigned.'
+          }
+
           $zipName = "SvcPilot-$tag-win-x64.zip"
           $svcZipName = "SvcPilot-Service-$tag-win-x64.zip"
           $exeStandalone = "SvcPilot-$tag-win-x64.exe"
@@ -148,3 +179,8 @@ jobs:
             dist/SvcPilot-${{ steps.version.outputs.tag }}-win-x64.exe
             dist/SvcPilot-Service-${{ steps.version.outputs.tag }}-win-x64.zip
             dist/SHA256SUMS.txt
+
+      - name: Remove Signing Certificate
+        if: always()
+        shell: pwsh
+        run: Remove-Item (Join-Path $env:RUNNER_TEMP 'codesign.pfx') -Force -ErrorAction SilentlyContinue
