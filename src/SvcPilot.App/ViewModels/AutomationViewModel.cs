@@ -52,18 +52,24 @@ public sealed class AutomationViewModel : ViewModelBase
     private int _syncedEnabledServers;
     private int _syncedTotalServers;
 
-    // Vault status & live auth verification pills
+    // Vault status & compact inline verification badges
     private bool _hasAdSecret;
     private string _adSecretUser = string.Empty;
-    private string _adVerifyResultText = string.Empty;
+    private string _adVerifyBadgeText = string.Empty;
+    private string _adVerifyTooltip = string.Empty;
+    private string _adVerifyErrorText = string.Empty;
     private HealthSeverity _adVerifySeverity = HealthSeverity.Unknown;
     private bool _hasSmtpSecret;
     private string _smtpSecretUser = string.Empty;
-    private string _smtpVerifyResultText = string.Empty;
+    private string _smtpVerifyBadgeText = string.Empty;
+    private string _smtpVerifyTooltip = string.Empty;
+    private string _smtpVerifyErrorText = string.Empty;
     private HealthSeverity _smtpVerifySeverity = HealthSeverity.Unknown;
     private bool _hasConnectAsSecret;
     private string _connectAsSecretUser = string.Empty;
-    private string _testEmailResultText = string.Empty;
+    private string _testEmailBadgeText = string.Empty;
+    private string _testEmailTooltip = string.Empty;
+    private string _testEmailErrorText = string.Empty;
     private HealthSeverity _testEmailSeverity = HealthSeverity.Unknown;
 
     // Pro Recipients editor
@@ -92,7 +98,7 @@ public sealed class AutomationViewModel : ViewModelBase
 
     // Email config
     private bool _emailEnabled;
-    private string _smtpHost = "smtp.office365.com";
+    private string _smtpHost = string.Empty;
     private int _smtpPort = 587;
     private bool _useStartTls = true;
     private string _fromAddress = string.Empty;
@@ -367,19 +373,39 @@ public sealed class AutomationViewModel : ViewModelBase
     public string AdSecretStatusText => HasAdSecret ? $"Saved ({_adSecretUser})" : "Not configured";
     public HealthSeverity AdSecretSeverity => HasAdSecret ? HealthSeverity.Healthy : HealthSeverity.Critical;
 
-    public string AdVerifyResultText
+    public string AdVerifyBadgeText
     {
-        get => _adVerifyResultText;
+        get => _adVerifyBadgeText;
         private set
         {
-            if (SetProperty(ref _adVerifyResultText, value))
+            if (SetProperty(ref _adVerifyBadgeText, value))
             {
-                OnPropertyChanged(nameof(HasAdVerifyResult));
+                OnPropertyChanged(nameof(HasAdVerifyBadge));
             }
         }
     }
 
-    public bool HasAdVerifyResult => !string.IsNullOrWhiteSpace(_adVerifyResultText);
+    public bool HasAdVerifyBadge => !string.IsNullOrWhiteSpace(_adVerifyBadgeText);
+
+    public string AdVerifyTooltip
+    {
+        get => _adVerifyTooltip;
+        private set => SetProperty(ref _adVerifyTooltip, value);
+    }
+
+    public string AdVerifyErrorText
+    {
+        get => _adVerifyErrorText;
+        private set
+        {
+            if (SetProperty(ref _adVerifyErrorText, value))
+            {
+                OnPropertyChanged(nameof(HasAdVerifyError));
+            }
+        }
+    }
+
+    public bool HasAdVerifyError => !string.IsNullOrWhiteSpace(_adVerifyErrorText);
 
     public HealthSeverity AdVerifySeverity
     {
@@ -401,22 +427,42 @@ public sealed class AutomationViewModel : ViewModelBase
     }
 
     public string SmtpSecretUser => _smtpSecretUser;
-    public string SmtpSecretStatusText => HasSmtpSecret ? $"Saved ({_smtpSecretUser})" : "Not set (optional for relay)";
+    public string SmtpSecretStatusText => HasSmtpSecret ? $"Saved ({_smtpSecretUser})" : "Not set";
     public HealthSeverity SmtpSecretSeverity => HasSmtpSecret ? HealthSeverity.Healthy : HealthSeverity.Unknown;
 
-    public string SmtpVerifyResultText
+    public string SmtpVerifyBadgeText
     {
-        get => _smtpVerifyResultText;
+        get => _smtpVerifyBadgeText;
         private set
         {
-            if (SetProperty(ref _smtpVerifyResultText, value))
+            if (SetProperty(ref _smtpVerifyBadgeText, value))
             {
-                OnPropertyChanged(nameof(HasSmtpVerifyResult));
+                OnPropertyChanged(nameof(HasSmtpVerifyBadge));
             }
         }
     }
 
-    public bool HasSmtpVerifyResult => !string.IsNullOrWhiteSpace(_smtpVerifyResultText);
+    public bool HasSmtpVerifyBadge => !string.IsNullOrWhiteSpace(_smtpVerifyBadgeText);
+
+    public string SmtpVerifyTooltip
+    {
+        get => _smtpVerifyTooltip;
+        private set => SetProperty(ref _smtpVerifyTooltip, value);
+    }
+
+    public string SmtpVerifyErrorText
+    {
+        get => _smtpVerifyErrorText;
+        private set
+        {
+            if (SetProperty(ref _smtpVerifyErrorText, value))
+            {
+                OnPropertyChanged(nameof(HasSmtpVerifyError));
+            }
+        }
+    }
+
+    public bool HasSmtpVerifyError => !string.IsNullOrWhiteSpace(_smtpVerifyErrorText);
 
     public HealthSeverity SmtpVerifySeverity
     {
@@ -424,19 +470,39 @@ public sealed class AutomationViewModel : ViewModelBase
         private set => SetProperty(ref _smtpVerifySeverity, value);
     }
 
-    public string TestEmailResultText
+    public string TestEmailBadgeText
     {
-        get => _testEmailResultText;
+        get => _testEmailBadgeText;
         private set
         {
-            if (SetProperty(ref _testEmailResultText, value))
+            if (SetProperty(ref _testEmailBadgeText, value))
             {
-                OnPropertyChanged(nameof(HasTestEmailResult));
+                OnPropertyChanged(nameof(HasTestEmailBadge));
             }
         }
     }
 
-    public bool HasTestEmailResult => !string.IsNullOrWhiteSpace(_testEmailResultText);
+    public bool HasTestEmailBadge => !string.IsNullOrWhiteSpace(_testEmailBadgeText);
+
+    public string TestEmailTooltip
+    {
+        get => _testEmailTooltip;
+        private set => SetProperty(ref _testEmailTooltip, value);
+    }
+
+    public string TestEmailErrorText
+    {
+        get => _testEmailErrorText;
+        private set
+        {
+            if (SetProperty(ref _testEmailErrorText, value))
+            {
+                OnPropertyChanged(nameof(HasTestEmailError));
+            }
+        }
+    }
+
+    public bool HasTestEmailError => !string.IsNullOrWhiteSpace(_testEmailErrorText);
 
     public HealthSeverity TestEmailSeverity
     {
@@ -834,9 +900,12 @@ public sealed class AutomationViewModel : ViewModelBase
         try
         {
             AutomationEnabled = cfg.Enabled;
-            TargetAccount = string.IsNullOrWhiteSpace(cfg.TargetAccount)
-                ? _getDesktopTargetAccount()
-                : cfg.TargetAccount;
+            var desktopAcct = _getDesktopTargetAccount();
+            TargetAccount = !string.IsNullOrWhiteSpace(cfg.TargetAccount)
+                ? cfg.TargetAccount
+                : (!string.IsNullOrWhiteSpace(desktopAcct) && !desktopAcct.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase)
+                    ? desktopAcct
+                    : string.Empty);
             PreferredRotationDay = cfg.PreferredRotationDay;
             RotationWindowStartHour = Math.Clamp(cfg.RotationWindowStartHour, 0, 23);
             RotationWindowEndHour = Math.Clamp(cfg.RotationWindowEndHour, 0, 23);
@@ -855,7 +924,7 @@ public sealed class AutomationViewModel : ViewModelBase
             PreferredDomainController = cfg.PreferredDomainController ?? string.Empty;
 
             EmailEnabled = cfg.Email.Enabled;
-            SmtpHost = string.IsNullOrWhiteSpace(cfg.Email.SmtpHost) ? "smtp.office365.com" : cfg.Email.SmtpHost;
+            SmtpHost = cfg.Email.SmtpHost ?? string.Empty;
             SmtpPort = Math.Clamp(cfg.Email.SmtpPort, 1, 65535);
             UseStartTls = cfg.Email.UseStartTls;
             FromAddress = cfg.Email.FromAddress ?? string.Empty;
@@ -957,11 +1026,13 @@ public sealed class AutomationViewModel : ViewModelBase
             var vault = new MachineVaultStore(_loadedConfig.VaultFilePath);
             vault.SetSecret(slotName, username, passwordChars);
 
-            // Auto-sync matching form fields so admins never hit blank SmtpUsername or stale CONTOSO TargetAccount
+            // Auto-sync matching form fields so admins never hit blank SmtpUsername or stale TargetAccount
             var autoSyncedConfig = false;
             if (slotName == MachineVaultStore.SlotAdAccount)
             {
-                AdVerifyResultText = string.Empty;
+                AdVerifyBadgeText = string.Empty;
+                AdVerifyTooltip = string.Empty;
+                AdVerifyErrorText = string.Empty;
                 if (string.IsNullOrWhiteSpace(TargetAccount) ||
                     TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
                 {
@@ -971,7 +1042,9 @@ public sealed class AutomationViewModel : ViewModelBase
             }
             else if (slotName == MachineVaultStore.SlotSmtpAuth)
             {
-                SmtpVerifyResultText = string.Empty;
+                SmtpVerifyBadgeText = string.Empty;
+                SmtpVerifyTooltip = string.Empty;
+                SmtpVerifyErrorText = string.Empty;
                 if (string.IsNullOrWhiteSpace(SmtpUsername))
                 {
                     SmtpUsername = username.Trim();
@@ -1167,24 +1240,38 @@ public sealed class AutomationViewModel : ViewModelBase
         if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
         {
             AdVerifySeverity = HealthSeverity.Critical;
-            AdVerifyResultText = "Save settings as Administrator before verifying AD login.";
+            AdVerifyBadgeText = "Save required";
+            AdVerifyErrorText = "Run as Administrator to save changes before verifying.";
             return;
         }
 
         IsRunningAction = true;
         AdVerifySeverity = HealthSeverity.Unknown;
-        AdVerifyResultText = "Verifying AD credentials...";
+        AdVerifyBadgeText = "Checking...";
+        AdVerifyTooltip = string.Empty;
+        AdVerifyErrorText = string.Empty;
         try
         {
             var args = $"--verify-ad-auth --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
             var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
             var cleanLine = ExtractFirstNonEmptyLine(output);
-            AdVerifySeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
-            AdVerifyResultText = string.IsNullOrWhiteSpace(cleanLine)
-                ? (exitCode == 0 ? "AD login verified." : "AD verification failed.")
-                : cleanLine;
-            _setGlobalStatus(AdVerifyResultText);
-            _logActivity($"AD Auth Verify: {AdVerifyResultText}");
+            AdVerifyTooltip = cleanLine;
+
+            if (exitCode == 0)
+            {
+                AdVerifySeverity = HealthSeverity.Healthy;
+                AdVerifyBadgeText = BuildCompactAdBadge(cleanLine);
+                AdVerifyErrorText = string.Empty;
+            }
+            else
+            {
+                AdVerifySeverity = HealthSeverity.Critical;
+                AdVerifyBadgeText = "Failed";
+                AdVerifyErrorText = StripPrefix(cleanLine, "FAILED:");
+            }
+
+            _setGlobalStatus(string.IsNullOrWhiteSpace(cleanLine) ? AdVerifyBadgeText : cleanLine);
+            _logActivity($"AD Verification: {cleanLine}");
         }
         finally
         {
@@ -1194,27 +1281,47 @@ public sealed class AutomationViewModel : ViewModelBase
 
     private async Task VerifySmtpAuthAsync()
     {
+        // Silently sync SmtpUsername from saved vault slot if left blank
+        if (string.IsNullOrWhiteSpace(SmtpUsername) && HasSmtpSecret && !string.IsNullOrWhiteSpace(SmtpSecretUser))
+        {
+            SmtpUsername = SmtpSecretUser;
+        }
+
         if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
         {
             SmtpVerifySeverity = HealthSeverity.Critical;
-            SmtpVerifyResultText = "Save settings as Administrator before verifying SMTP.";
+            SmtpVerifyBadgeText = "Save required";
+            SmtpVerifyErrorText = "Run as Administrator to save changes before verifying.";
             return;
         }
 
         IsRunningAction = true;
         SmtpVerifySeverity = HealthSeverity.Unknown;
-        SmtpVerifyResultText = "Connecting to SMTP server & checking auth...";
+        SmtpVerifyBadgeText = "Checking...";
+        SmtpVerifyTooltip = string.Empty;
+        SmtpVerifyErrorText = string.Empty;
         try
         {
             var args = $"--verify-smtp-auth --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
             var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
             var cleanLine = ExtractFirstNonEmptyLine(output);
-            SmtpVerifySeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
-            SmtpVerifyResultText = string.IsNullOrWhiteSpace(cleanLine)
-                ? (exitCode == 0 ? "SMTP connection & auth verified." : "SMTP verification failed.")
-                : cleanLine;
-            _setGlobalStatus(SmtpVerifyResultText);
-            _logActivity($"SMTP Auth Verify: {SmtpVerifyResultText}");
+            SmtpVerifyTooltip = cleanLine;
+
+            if (exitCode == 0)
+            {
+                SmtpVerifySeverity = HealthSeverity.Healthy;
+                SmtpVerifyBadgeText = "✓ Connected";
+                SmtpVerifyErrorText = string.Empty;
+            }
+            else
+            {
+                SmtpVerifySeverity = HealthSeverity.Critical;
+                SmtpVerifyBadgeText = "Failed";
+                SmtpVerifyErrorText = StripPrefix(cleanLine, "FAILED:");
+            }
+
+            _setGlobalStatus(string.IsNullOrWhiteSpace(cleanLine) ? SmtpVerifyBadgeText : cleanLine);
+            _logActivity($"SMTP Verification: {cleanLine}");
         }
         finally
         {
@@ -1224,34 +1331,81 @@ public sealed class AutomationViewModel : ViewModelBase
 
     private async Task RunInlineTestEmailAsync()
     {
+        if (string.IsNullOrWhiteSpace(SmtpUsername) && HasSmtpSecret && !string.IsNullOrWhiteSpace(SmtpSecretUser))
+        {
+            SmtpUsername = SmtpSecretUser;
+        }
+
         if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
         {
             TestEmailSeverity = HealthSeverity.Critical;
-            TestEmailResultText = "Save settings as Administrator before sending a test email.";
+            TestEmailBadgeText = "Save required";
+            TestEmailErrorText = "Run as Administrator to save changes before sending.";
             return;
         }
 
         IsRunningAction = true;
         TestEmailSeverity = HealthSeverity.Unknown;
-        TestEmailResultText = "Sending test email...";
+        TestEmailBadgeText = "Sending...";
+        TestEmailTooltip = string.Empty;
+        TestEmailErrorText = string.Empty;
         try
         {
             var args = $"--test-email --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
             var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
             var cleanLine = ExtractFirstNonEmptyLine(output);
-            TestEmailSeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
-            TestEmailResultText = string.IsNullOrWhiteSpace(cleanLine)
-                ? (exitCode == 0 ? "Test email sent." : "Test email failed.")
-                : cleanLine;
+            TestEmailTooltip = cleanLine;
+
+            if (exitCode == 0)
+            {
+                TestEmailSeverity = HealthSeverity.Healthy;
+                TestEmailBadgeText = "✓ Sent";
+                TestEmailErrorText = string.Empty;
+            }
+            else
+            {
+                TestEmailSeverity = HealthSeverity.Critical;
+                TestEmailBadgeText = "Failed";
+                TestEmailErrorText = cleanLine;
+            }
+
             ActionStatusBadge = exitCode == 0 ? "Test Email: Sent" : "Test Email: Failed";
-            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {TestEmailResultText}";
-            _setGlobalStatus(TestEmailResultText);
-            _logActivity($"Test Email: {TestEmailResultText}");
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {cleanLine}";
+            _setGlobalStatus(cleanLine);
+            _logActivity($"Test Email: {cleanLine}");
         }
         finally
         {
             IsRunningAction = false;
         }
+    }
+
+    private static string BuildCompactAdBadge(string line)
+    {
+        var daysMatch = System.Text.RegularExpressions.Regex.Match(line ?? string.Empty, @"\((\d+d left)\)");
+        if (daysMatch.Success)
+        {
+            return $"✓ Verified · {daysMatch.Groups[1].Value}";
+        }
+
+        if (line is not null && line.Contains("never expires", StringComparison.OrdinalIgnoreCase))
+        {
+            return "✓ Verified · Never expires";
+        }
+
+        return "✓ Verified";
+    }
+
+    private static string StripPrefix(string text, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return "Verification failed.";
+        }
+
+        return text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? text[prefix.Length..].Trim()
+            : text.Trim();
     }
 
     private static string ExtractFirstNonEmptyLine(string? text)

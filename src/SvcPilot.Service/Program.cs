@@ -114,37 +114,11 @@ internal static class Program
         var invStore = new ServerInventoryStore(config.ServerInventoryPath);
         if (!File.Exists(invStore.FilePath))
         {
-            invStore.Save(
-            [
-                new TargetServer
-                {
-                    Hostname = "SQL-SRV-01.contoso.local",
-                    DisplayName = "Primary SQL Server",
-                    EnvironmentTag = "Production",
-                    ExecutionWave = 1,
-                    Enabled = true
-                },
-                new TargetServer
-                {
-                    Hostname = "APP-SRV-01.contoso.local",
-                    DisplayName = "Application / ERP Server",
-                    EnvironmentTag = "Production",
-                    ExecutionWave = 2,
-                    Enabled = true
-                }
-            ]);
+            invStore.Save(Array.Empty<TargetServer>());
         }
 
         Console.WriteLine($"Automation config ready: {configStore.FilePath}");
         Console.WriteLine($"Server inventory ready : {invStore.FilePath}");
-        Console.WriteLine("Next steps:");
-        Console.WriteLine("  1. Edit automation.json (set Enabled=true, TargetAccount, PreferredRotationDay, and Email SMTP settings).");
-        Console.WriteLine("  2. Copy your servers.json into the ServerInventoryPath (set ExecutionWave 1=DB, 2=App/ERP, 3=Edge).");
-        Console.WriteLine("  3. Run as Administrator: SvcPilot.Service.exe --set-ad-password");
-        Console.WriteLine("  4. Optional SMTP auth  : SvcPilot.Service.exe --set-smtp-password");
-        Console.WriteLine("  5. Verify readiness    : SvcPilot.Service.exe --preflight-check");
-        Console.WriteLine("  6. Test email          : SvcPilot.Service.exe --test-email");
-        Console.WriteLine("  7. Install service     : scripts\\Install-SvcPilotService.ps1");
         return 0;
     }
 

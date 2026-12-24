@@ -25,14 +25,13 @@
         </StackPanel>
 
         <StackPanel Margin="0,0,0,12">
-            <TextBlock Text="Administrator username (DOMAIN\user or user@domain) *"
+            <TextBlock Text="Administrator Username"
                        FontSize="12"
                        FontWeight="Medium"
                        Foreground="{StaticResource TextSecondaryBrush}"
                        Margin="0,0,0,5" />
             <TextBox x:Name="UsernameBox"
-                     Style="{StaticResource ModernTextBoxStyle}"
-                     ToolTip="e.g., CONTOSO\admin_user" />
+                     Style="{StaticResource ModernTextBoxStyle}" />
         </StackPanel>
 
         <StackPanel Margin="0,0,0,14">

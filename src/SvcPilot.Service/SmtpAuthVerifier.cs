@@ -145,10 +145,7 @@ public sealed class SmtpAuthVerifier
 
                 if (authResult.Code.StartsWith("235", StringComparison.Ordinal))
                 {
-                    var warnBlank = string.IsNullOrWhiteSpace(authUser)
-                        ? " (Note: save Settings to store SMTP Auth Username in automation.json)"
-                        : string.Empty;
-                    return (true, $"Authenticated as '{effectiveUser}' on {host}:{port} ({(email.UseStartTls ? "TLS" : "Plain")}).{warnBlank}");
+                    return (true, $"Authenticated as '{effectiveUser}' on {host}:{port} ({(email.UseStartTls ? "TLS" : "Plain")}).");
                 }
 
                 return (false, $"SMTP authentication failed for '{effectiveUser}' on {host}:{port}: {authResult.FullText}");

@@ -231,43 +231,36 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Mode Switch Card -->
+                        <!-- Compact Demo Mode Indicator (visible ONLY while Demo Mode is active) -->
                         <Button Command="{Binding ToggleDemoModeCommand}"
+                                Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVisibility}}"
                                 Cursor="Hand"
                                 Background="Transparent"
                                 BorderThickness="0"
                                 HorizontalContentAlignment="Stretch"
                                 Padding="0"
-                                ToolTip="Click to toggle between Live Mode and Demo Mode">
-                            <Border Background="White"
-                                    BorderBrush="{StaticResource BorderBrushLight}"
+                                Margin="0,0,0,8"
+                                ToolTip="Evaluation mode active. Click to return to Live Mode.">
+                            <Border Background="#EFF6FF"
+                                    BorderBrush="#BFDBFE"
                                     BorderThickness="1"
                                     CornerRadius="7"
-                                    Padding="10,8">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center">
-                                            <Ellipse.Style>
-                                                <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="#16A34A" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsDemoMode}" Value="True">
-                                                            <Setter Property="Fill" Value="#0067C0" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Ellipse.Style>
-                                        </Ellipse>
-                                        <TextBlock Text="{Binding ModeBadgeText}"
-                                                   FontSize="12.5"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimaryBrush}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding ModeSubtitle}"
+                                    Padding="10,7">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="Exit"
                                                FontSize="11"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               Margin="15,2,0,0" />
-                                </StackPanel>
+                                               FontWeight="SemiBold"
+                                               Foreground="#1D4ED8"
+                                               VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="#2563EB" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="Demo Mode"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#1E3A8A" />
+                                    </StackPanel>
+                                </DockPanel>
                             </Border>
                         </Button>
 
@@ -279,8 +272,7 @@
                                 BorderThickness="0"
                                 HorizontalContentAlignment="Stretch"
                                 Padding="0"
-                                Margin="0,8,0,0"
-                                ToolTip="Set optional session-only administrator credentials for connecting to remote servers &amp; Active Directory">
+                                ToolTip="Set remote administrator credentials for WMI and Active Directory">
                             <Border Background="White"
                                     BorderBrush="{StaticResource BorderBrushLight}"
                                     BorderThickness="1"
@@ -781,17 +773,22 @@
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Auto-Assign Waves"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding AutoAssignWavesCommand}"
+                                Margin="0,0,8,0"
+                                ToolTip="Classify scanned servers automatically into Wave 1 (DB), Wave 2 (App), and Wave 3 (Edge)" />
                         <Button Content="Scan Selected"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 Command="{Binding ScanSelectedServerCommand}"
                                 Margin="0,0,8,0"
-                                ToolTip="Scan only the selected server without touching other servers" />
+                                ToolTip="Scan only the selected server" />
                         <Button Content="Connect As..."
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 IsEnabled="{Binding IsNotBusy}"
                                 Click="OnConnectAsClick"
                                 Margin="0,0,8,0"
-                                ToolTip="Authenticate remote servers in this profile (DOMAIN\user or email@domain, with optional DPAPI Remember me)" />
+                                ToolTip="Set remote administrator credentials for this profile" />
                         <Button Content="Import CSV / JSON"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 IsEnabled="{Binding IsNotBusy}"
@@ -812,10 +809,6 @@
                                    FontSize="21"
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource TextPrimaryBrush}" />
-                        <TextBlock Text="Adding a server scans only that server in isolation. Each profile keeps its own server list and Connect As login."
-                                   FontSize="12.5"
-                                   Foreground="{StaticResource TextMutedBrush}"
-                                   Margin="0,2,0,0" />
                     </StackPanel>
                 </DockPanel>
 
@@ -1211,21 +1204,17 @@
                             <DockPanel Margin="0,0,0,14">
                                 <CheckBox DockPanel.Dock="Right"
                                           Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding AutomationEnabled}" />
-                                <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Enable Scheduled Automatic Rotation"
-                                               FontSize="14"
-                                               FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Run scheduled service-account password rotations automatically during the configured maintenance window."
-                                               FontSize="12"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               Margin="0,2,0,0" />
-                                </StackPanel>
+                                          IsChecked="{Binding AutomationEnabled}"
+                                          ToolTip="Run scheduled password rotations automatically during the configured maintenance window" />
+                                <TextBlock Text="Enable scheduled password rotation"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           VerticalAlignment="Center" />
                             </DockPanel>
 
                             <StackPanel Margin="0,0,0,12">
-                                <TextBlock Text="Target AD Service Account (DOMAIN\user) *"
+                                <TextBlock Text="Target AD Service Account"
                                            FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                 <TextBox Text="{Binding TargetAccount, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource ModernTextBoxStyle}" Height="34" />
@@ -1287,11 +1276,11 @@
                                             <ColumnDefinition Width="1.2*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Preferred Domain Controller (Optional)"
+                                            <TextBlock Text="Preferred Domain Controller"
                                                        FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                             <TextBox Text="{Binding PreferredDomainController, UpdateSourceTrigger=PropertyChanged}"
                                                      Style="{StaticResource ModernTextBoxStyle}" Height="34"
-                                                     ToolTip="Leave blank for automatic Active Directory DC discovery" />
+                                                     ToolTip="Leave blank for automatic domain controller discovery" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Schedule Time Zone" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
@@ -1368,90 +1357,99 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 3: Encrypted Machine Vault (Masked PasswordBox Dialogs + Live Auth Verify) -->
+                    <!-- CARD 3: Stored Credentials (Compact Inline Status Badges) -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Encrypted Machine Vault (vault.dpapi)"
-                                       FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Machine-scoped Windows DPAPI credential store restricted to SYSTEM and Administrators."
-                                       FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,12" />
+                            <TextBlock Text="Stored Credentials"
+                                       FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"
+                                       Margin="0,0,0,12" />
 
-                            <!-- Row 1: AD Password + Verify AD -->
-                            <DockPanel Margin="0,0,0,6">
+                            <!-- Row 1: AD Password + Compact Verify AD Badge -->
+                            <DockPanel Margin="0,0,0,8">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Content="Verify AD"
                                             Style="{StaticResource SecondaryButtonStyle}"
                                             Command="{Binding VerifyAdAuthCommand}"
                                             Margin="0,0,6,0"
-                                            ToolTip="Tests vaulted AD credentials live against Active Directory (read-only) and checks password expiry" />
+                                            ToolTip="Verify vaulted credentials against Active Directory (read-only)" />
                                     <Button Content="Reveal (Audited)"
                                             Style="{StaticResource GhostButtonStyle}"
                                             Click="OnRevealVaultAdPasswordClick"
                                             IsEnabled="{Binding HasAdSecret}"
                                             Margin="0,0,6,0"
-                                            ToolTip="Reveals current vaulted AD password and writes Event ID 4001 to Windows Event Viewer" />
+                                            ToolTip="Reveal stored password (logged to Windows Event Viewer)" />
                                     <Button Content="Set AD Password..."
                                             Style="{StaticResource SecondaryButtonStyle}"
                                             Click="OnSetVaultAdPasswordClick" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="AD Service Account" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
+                                    <TextBlock Text="AD Service Account" FontSize="13" FontWeight="Medium" Width="155" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding AdSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding AdSecretSeverity, Converter={StaticResource SeverityToBorder}}">
                                         <TextBlock Text="{Binding AdSecretStatusText}" FontSize="11.5" FontWeight="SemiBold"
                                                    Foreground="{Binding AdSecretSeverity, Converter={StaticResource SeverityToFg}}" />
                                     </Border>
+                                    <Border CornerRadius="5" Padding="8,3" Margin="6,0,0,0" BorderThickness="1"
+                                            Visibility="{Binding HasAdVerifyBadge, Converter={StaticResource BoolToVisibility}}"
+                                            ToolTip="{Binding AdVerifyTooltip}"
+                                            Background="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBg}}"
+                                            BorderBrush="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBorder}}">
+                                        <TextBlock Text="{Binding AdVerifyBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{Binding AdVerifySeverity, Converter={StaticResource SeverityToFg}}" />
+                                    </Border>
                                 </StackPanel>
                             </DockPanel>
 
-                            <Border CornerRadius="6" Padding="10,6" Margin="165,0,0,10" BorderThickness="1"
-                                    Visibility="{Binding HasAdVerifyResult, Converter={StaticResource BoolToVisibility}}"
-                                    Background="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBg}}"
-                                    BorderBrush="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBorder}}">
-                                <TextBlock Text="{Binding AdVerifyResultText}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
-                                           Foreground="{Binding AdVerifySeverity, Converter={StaticResource SeverityToFg}}" />
-                            </Border>
+                            <TextBlock Text="{Binding AdVerifyErrorText}"
+                                       FontSize="11.5" Foreground="#B91C1C" TextWrapping="Wrap"
+                                       Margin="155,0,0,8"
+                                       Visibility="{Binding HasAdVerifyError, Converter={StaticResource BoolToVisibility}}" />
 
-                            <!-- Row 2: SMTP Password + Verify SMTP -->
-                            <DockPanel Margin="0,4,0,6">
+                            <!-- Row 2: SMTP Password + Compact Verify SMTP Badge -->
+                            <DockPanel Margin="0,2,0,8">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Content="Verify SMTP"
                                             Style="{StaticResource SecondaryButtonStyle}"
                                             Command="{Binding VerifySmtpAuthCommand}"
                                             Margin="0,0,6,0"
-                                            ToolTip="Tests live SMTP connection, STARTTLS, and authentication without sending an email" />
+                                            ToolTip="Verify SMTP connection and authentication without sending an email" />
                                     <Button Content="Set SMTP Password..."
                                             Style="{StaticResource SecondaryButtonStyle}"
                                             Click="OnSetVaultSmtpPasswordClick" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="SMTP / Email Auth" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
+                                    <TextBlock Text="SMTP Authentication" FontSize="13" FontWeight="Medium" Width="155" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding SmtpSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding SmtpSecretSeverity, Converter={StaticResource SeverityToBorder}}">
                                         <TextBlock Text="{Binding SmtpSecretStatusText}" FontSize="11.5" FontWeight="SemiBold"
                                                    Foreground="{Binding SmtpSecretSeverity, Converter={StaticResource SeverityToFg}}" />
                                     </Border>
+                                    <Border CornerRadius="5" Padding="8,3" Margin="6,0,0,0" BorderThickness="1"
+                                            Visibility="{Binding HasSmtpVerifyBadge, Converter={StaticResource BoolToVisibility}}"
+                                            ToolTip="{Binding SmtpVerifyTooltip}"
+                                            Background="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBg}}"
+                                            BorderBrush="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBorder}}">
+                                        <TextBlock Text="{Binding SmtpVerifyBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToFg}}" />
+                                    </Border>
                                 </StackPanel>
                             </DockPanel>
 
-                            <Border CornerRadius="6" Padding="10,6" Margin="165,0,0,10" BorderThickness="1"
-                                    Visibility="{Binding HasSmtpVerifyResult, Converter={StaticResource BoolToVisibility}}"
-                                    Background="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBg}}"
-                                    BorderBrush="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBorder}}">
-                                <TextBlock Text="{Binding SmtpVerifyResultText}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
-                                           Foreground="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToFg}}" />
-                            </Border>
+                            <TextBlock Text="{Binding SmtpVerifyErrorText}"
+                                       FontSize="11.5" Foreground="#B91C1C" TextWrapping="Wrap"
+                                       Margin="155,0,0,8"
+                                       Visibility="{Binding HasSmtpVerifyError, Converter={StaticResource BoolToVisibility}}" />
 
                             <!-- Row 3: Optional Connect As -->
-                            <DockPanel Margin="0,4,0,0">
+                            <DockPanel Margin="0,2,0,0">
                                 <Button DockPanel.Dock="Right"
                                         Content="Set Connect As..."
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Click="OnSetVaultConnectAsPasswordClick" />
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Separate WMI Admin" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
+                                    <TextBlock Text="Separate WMI Admin" FontSize="13" FontWeight="Medium" Width="155" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding ConnectAsSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding ConnectAsSecretSeverity, Converter={StaticResource SeverityToBorder}}">
@@ -1463,34 +1461,37 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 4: Outlook / SMTP Email Reports + Pro Recipients Manager -->
+                    <!-- CARD 4: Email Notifications + Recipient Chips -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,14">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border CornerRadius="5" Padding="8,3" Margin="0,0,8,0" BorderThickness="1"
+                                            Visibility="{Binding HasTestEmailBadge, Converter={StaticResource BoolToVisibility}}"
+                                            ToolTip="{Binding TestEmailTooltip}"
+                                            Background="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBg}}"
+                                            BorderBrush="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBorder}}">
+                                        <TextBlock Text="{Binding TestEmailBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{Binding TestEmailSeverity, Converter={StaticResource SeverityToFg}}" />
+                                    </Border>
                                     <Button Content="Send Test Email"
                                             Style="{StaticResource SecondaryButtonStyle}"
                                             Command="{Binding RunTestEmailCommand}"
                                             Margin="0,0,12,0"
-                                            ToolTip="Sends one [SvcPilot TEST] email using these settings to confirm inbox delivery" />
+                                            ToolTip="Send a test email to confirm SMTP delivery" />
                                     <CheckBox Style="{StaticResource FluentToggleStyle}"
-                                              IsChecked="{Binding EmailEnabled}" />
+                                              IsChecked="{Binding EmailEnabled}"
+                                              ToolTip="Enable SMTP rotation reports and failure alerts" />
                                 </StackPanel>
-                                <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Outlook / Exchange / Microsoft 365 Email Reports"
-                                               FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Configure SMTP delivery and recipients for rotation reports and failure alerts."
-                                               FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
-                                </StackPanel>
+                                <TextBlock Text="Email Notifications"
+                                           FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"
+                                           VerticalAlignment="Center" />
                             </DockPanel>
 
-                            <Border CornerRadius="6" Padding="10,6" Margin="0,0,0,12" BorderThickness="1"
-                                    Visibility="{Binding HasTestEmailResult, Converter={StaticResource BoolToVisibility}}"
-                                    Background="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBg}}"
-                                    BorderBrush="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBorder}}">
-                                <TextBlock Text="{Binding TestEmailResultText}" FontSize="12" FontWeight="Medium" TextWrapping="Wrap"
-                                           Foreground="{Binding TestEmailSeverity, Converter={StaticResource SeverityToFg}}" />
-                            </Border>
+                            <TextBlock Text="{Binding TestEmailErrorText}"
+                                       FontSize="11.5" Foreground="#B91C1C" TextWrapping="Wrap"
+                                       Margin="0,0,0,10"
+                                       Visibility="{Binding HasTestEmailError, Converter={StaticResource BoolToVisibility}}" />
 
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
@@ -1501,7 +1502,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="SMTP Host (e.g., smtp.office365.com)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="SMTP Host" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding SmtpHost, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Height="34" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
@@ -1523,16 +1524,16 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="From Email Address" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="From Address" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding FromAddress, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Height="34" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
-                                    <TextBlock Text="SMTP Auth Username (Optional)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="SMTP Username" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding SmtpUsername, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Height="34" />
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Pro Recipient Email Manager (Manual Add + Removable Chips + Smart CSV Import & Template) -->
+                            <!-- Recipient Email Manager -->
                             <StackPanel Margin="0,0,0,12">
                                 <DockPanel Margin="0,0,0,6">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1540,14 +1541,14 @@
                                                 Style="{StaticResource GhostButtonStyle}"
                                                 Click="OnExportSampleRecipientsCsvClick"
                                                 Margin="0,0,4,0"
-                                                ToolTip="Save an example recipients.csv template showing how to format emails for import" />
+                                                ToolTip="Export a sample CSV template for recipient imports" />
                                         <Button Content="Import CSV..."
                                                 Style="{StaticResource SecondaryButtonStyle}"
                                                 Click="OnImportRecipientsCsvClick"
-                                                ToolTip="Import emails automatically from a .csv or .txt file (supports single-column lists or Name,Role,Email columns)" />
+                                                ToolTip="Import recipients from a CSV or text file" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="Recipient Email Addresses"
+                                        <TextBlock Text="Recipients"
                                                    FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding RecipientsCountLabel}"
                                                    FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
@@ -1566,7 +1567,7 @@
                                              Style="{StaticResource ModernTextBoxStyle}"
                                              Height="34"
                                              KeyDown="OnNewRecipientKeyDown"
-                                             ToolTip="Type an email address (or paste multiple separated by commas/semicolons) and press Enter" />
+                                             ToolTip="Enter an email address or paste a list, then press Enter" />
                                     <Button Grid.Column="2"
                                             Content="+ Add"
                                             Style="{StaticResource PrimaryButtonStyle}"
@@ -1575,10 +1576,9 @@
                                             Padding="14,0" />
                                 </Grid>
 
-                                <TextBlock Text="Enter an email address or paste a list. CSV files accept one email per line or an &quot;Email&quot; column (e.g., Name,Role,Email)."
+                                <TextBlock Text="Enter an address, paste a list, or import a CSV file."
                                            FontSize="11"
                                            Foreground="{StaticResource TextMutedBrush}"
-                                           TextWrapping="Wrap"
                                            Margin="0,0,0,6" />
 
                                 <!-- Validation / Import Feedback -->
@@ -1736,127 +1736,78 @@
                     <TextBlock Text="Settings"
                                FontSize="21"
                                FontWeight="SemiBold"
-                               Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="Configure connection mode, startup health checks, and local audit storage."
-                               FontSize="12.5"
-                               Foreground="{StaticResource TextMutedBrush}"
-                               Margin="0,2,0,18" />
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               Margin="0,0,0,16" />
 
-                    <!-- Mode Setting -->
-                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
-                        <StackPanel>
-                            <DockPanel>
-                                <CheckBox DockPanel.Dock="Right"
-                                          Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding IsDemoMode}" />
-                                <StackPanel Margin="0,0,20,0">
-                                    <TextBlock Text="Demo Mode (Simulated Lab)"
-                                               FontSize="14"
-                                               FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Use simulated servers for evaluation. Disable to manage live Windows and SQL Server environments."
-                                               FontSize="12.5"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               TextWrapping="Wrap"
-                                               Margin="0,3,0,0" />
-                                </StackPanel>
-                            </DockPanel>
-
-                            <Border BorderBrush="{StaticResource BorderBrushLight}"
-                                    BorderThickness="0,1,0,0"
-                                    Padding="0,14,0,0"
-                                    Margin="0,14,0,0"
-                                    Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVisibility}}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Right"
-                                              Style="{StaticResource FluentToggleStyle}"
-                                              IsEnabled="{Binding IsNotBusy}"
-                                              IsChecked="{Binding IsDemoStressLabActive}" />
-                                    <StackPanel Margin="0,0,20,0">
-                                        <TextBlock Text="50-Server Stress Lab (1,000 simulated services)"
-                                                   FontSize="13.5"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <TextBlock Text="Load 50 simulated servers with 20 services each to test UI scrolling, search filtering, team locking, and 1,000-service batch runs safely before production."
-                                                   FontSize="12"
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,3,0,0" />
-                                    </StackPanel>
-                                </DockPanel>
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Network Profiles (Office LAN vs VPN Site) -->
+                    <!-- Network Profiles -->
                     <Border Style="{StaticResource CardBorderStyle}"
                             Margin="0,0,0,12"
                             Visibility="{Binding IsLiveMode, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel>
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                                    <Button Content="+ New Profile"
-                                            Style="{StaticResource SecondaryButtonStyle}"
-                                            IsEnabled="{Binding CanManageProfiles}"
-                                            Click="OnNewProfileClick"
-                                            Margin="0,0,8,0" />
-                                    <Button Content="Delete Profile"
-                                            Style="{StaticResource DangerButtonStyle}"
-                                            IsEnabled="{Binding CanDeleteActiveProfile}"
-                                            Click="OnDeleteProfileClick" />
-                                </StackPanel>
-                                <StackPanel>
-                                    <TextBlock Text="Network Profiles (Office LAN / VPN)"
-                                               FontSize="14"
-                                               FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,3,0,0">
-                                        <Run Text="Active: " />
-                                        <Run Text="{Binding SelectedProfile.Name, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <Run Text=" — " />
-                                        <Run Text="{Binding ActiveProfileSubtitle, Mode=OneWay}" />
-                                    </TextBlock>
-                                </StackPanel>
-                            </DockPanel>
-                        </StackPanel>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                <Button Content="+ New Profile"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        IsEnabled="{Binding CanManageProfiles}"
+                                        Click="OnNewProfileClick"
+                                        Margin="0,0,8,0" />
+                                <Button Content="Delete Profile"
+                                        Style="{StaticResource DangerButtonStyle}"
+                                        IsEnabled="{Binding CanDeleteActiveProfile}"
+                                        Click="OnDeleteProfileClick" />
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Network Profiles"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0">
+                                    <Run Text="Active: " />
+                                    <Run Text="{Binding SelectedProfile.Name, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </DockPanel>
                     </Border>
 
-                    <!-- Startup Monitoring -->
+                    <!-- Startup & Launch Toggles (Clean Titles Only) -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,14">
+                            <DockPanel Margin="0,0,0,12">
                                 <CheckBox DockPanel.Dock="Right"
                                           Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding AutoScanOnStartup}" />
-                                <StackPanel Margin="0,0,20,0">
-                                    <TextBlock Text="Auto-scan on launch"
-                                               FontSize="14"
-                                               FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Off by default. Turn on to automatically scan enabled servers and Active Directory health whenever SvcPilot opens."
-                                               FontSize="12.5"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               TextWrapping="Wrap"
-                                               Margin="0,3,0,0" />
-                                </StackPanel>
+                                          IsChecked="{Binding AutoScanOnStartup}"
+                                          ToolTip="Automatically scan enabled servers and AD health when SvcPilot opens" />
+                                <TextBlock Text="Scan servers on launch"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           VerticalAlignment="Center" />
                             </DockPanel>
 
-                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,0,0,12">
                                 <DockPanel>
                                     <CheckBox DockPanel.Dock="Right"
                                               Style="{StaticResource FluentToggleStyle}"
-                                              IsChecked="{Binding RunAtWindowsStartup}" />
-                                    <StackPanel Margin="0,0,20,0">
-                                        <TextBlock Text="Run at Windows startup"
-                                                   FontSize="14"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <TextBlock Text="Launches with --startup when you sign in to Windows and alerts you if any Automatic service is currently stopped."
-                                                   FontSize="12.5"
-                                                   Foreground="{StaticResource TextMutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,3,0,0" />
-                                    </StackPanel>
+                                              IsChecked="{Binding RunAtWindowsStartup}"
+                                              ToolTip="Start minimized on Windows sign-in and alert on stopped Automatic services" />
+                                    <TextBlock Text="Launch at Windows startup"
+                                               FontSize="14"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right"
+                                              Style="{StaticResource FluentToggleStyle}"
+                                              IsChecked="{Binding AlwaysRunAsAdministrator}"
+                                              ToolTip="Request Administrator privileges on manual launch (skipped during startup scans)" />
+                                    <TextBlock Text="Always run as Administrator"
+                                               FontSize="14"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
                                 </DockPanel>
                             </Border>
                         </StackPanel>
@@ -1865,15 +1816,11 @@
                     <!-- Team Coordination (Distributed Locking) -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Team Coordination (Distributed Locking)"
+                            <TextBlock Text="Team Coordination"
                                        FontSize="14"
                                        FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Prevents two admins on different PCs from rotating the same AD account or updating the same server at the same time."
-                                       FontSize="12.5"
-                                       Foreground="{StaticResource TextMutedBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,3,0,12" />
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       Margin="0,0,0,10" />
 
                             <TextBlock Text="Locking Mode"
                                        FontSize="12"
@@ -1887,16 +1834,11 @@
                                       FontSize="12.5"
                                       Padding="10,5"
                                       VerticalContentAlignment="Center" />
-                            <TextBlock Text="{Binding TeamLockModeDescription}"
-                                       FontSize="12"
-                                       Foreground="{StaticResource TextMutedBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,6,0,0" />
 
                             <!-- WMI Mode Options -->
-                            <StackPanel Margin="0,14,0,0"
+                            <StackPanel Margin="0,12,0,0"
                                         Visibility="{Binding IsTeamLockWmiMode, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="Optional Coordinator Server (for AD Account Lock)"
+                                <TextBlock Text="Coordinator Server"
                                            FontSize="12"
                                            FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"
@@ -1908,18 +1850,14 @@
                                           Height="34"
                                           FontSize="12.5"
                                           Padding="10,5"
-                                          VerticalContentAlignment="Center" />
-                                <TextBlock Text="Optional: choose 1 always-on Windows server (e.g., your management or primary server) so teammates share a single Active Directory account lock even when targeting different servers. Leave blank for per-server locks only."
-                                           FontSize="11.5"
-                                           Foreground="{StaticResource TextMutedBrush}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,5,0,0" />
+                                          VerticalContentAlignment="Center"
+                                          ToolTip="Optional always-on server used for shared Active Directory account locking" />
                             </StackPanel>
 
                             <!-- Shared Folder Mode Options -->
-                            <StackPanel Margin="0,14,0,0"
+                            <StackPanel Margin="0,12,0,0"
                                         Visibility="{Binding IsTeamLockSharedFolderMode, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="Shared Lock Folder (Windows SMB / UNC Path)"
+                                <TextBlock Text="Shared Lock Folder (SMB / UNC)"
                                            FontSize="12"
                                            FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"
@@ -1936,17 +1874,12 @@
                                              IsEnabled="{Binding IsNotBusy}"
                                              Height="34" />
                                 </DockPanel>
-                                <TextBlock Text="Use a standard Windows SMB network share (e.g., \\FILESERVER\IT-Team\SvcPilotLocks). Avoid OneDrive or Dropbox synced folders."
-                                           FontSize="11.5"
-                                           Foreground="{StaticResource TextMutedBrush}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,5,0,0" />
                             </StackPanel>
 
                             <!-- Lease TTL + Active Team Locks Inspector -->
-                            <StackPanel Margin="0,14,0,0"
+                            <StackPanel Margin="0,12,0,0"
                                         Visibility="{Binding IsTeamLockDistributed, Converter={StaticResource BoolToVisibility}}">
-                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
+                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,0,0,12">
                                     <DockPanel>
                                         <ComboBox DockPanel.Dock="Right"
                                                   Width="110"
@@ -1956,21 +1889,15 @@
                                                   IsEnabled="{Binding IsNotBusy}"
                                                   VerticalContentAlignment="Center"
                                                   ItemStringFormat="{}{0} min" />
-                                        <StackPanel Margin="0,0,16,0">
-                                            <TextBlock Text="Lease Timeout (Auto-Expiry)"
-                                                       FontSize="13"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimaryBrush}" />
-                                            <TextBlock Text="Automatically renewed while a batch runs. If a PC crashes or loses network, its lock expires safely after this duration."
-                                                       FontSize="12"
-                                                       Foreground="{StaticResource TextMutedBrush}"
-                                                       TextWrapping="Wrap"
-                                                       Margin="0,2,0,0" />
-                                        </StackPanel>
+                                        <TextBlock Text="Lease Timeout"
+                                                   FontSize="13"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                   VerticalAlignment="Center" />
                                     </DockPanel>
                                 </Border>
 
-                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                                <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
                                     <StackPanel>
                                         <DockPanel>
                                             <Button DockPanel.Dock="Right"
@@ -2042,47 +1969,28 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Permissions & Audit Folder -->
-                    <Border Style="{StaticResource CardBorderStyle}">
+                    <!-- Session & Storage -->
+                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,14">
-                                <CheckBox DockPanel.Dock="Right"
-                                          Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding AlwaysRunAsAdministrator}" />
-                                <StackPanel Margin="0,0,20,0">
-                                    <TextBlock Text="Always run as Administrator on launch"
+                            <DockPanel Margin="0,0,0,12">
+                                <Button DockPanel.Dock="Right"
+                                        Content="Restart as Admin"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="OnRestartAsAdminClick"
+                                        Visibility="{Binding IsNotElevated, Converter={StaticResource BoolToVisibility}}" />
+                                <StackPanel>
+                                    <TextBlock Text="Windows Privileges"
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Request Administrator privileges on manual launch (skipped during Windows startup scans)."
-                                               FontSize="12.5"
-                                               Foreground="{StaticResource TextMutedBrush}"
-                                               TextWrapping="Wrap"
-                                               Margin="0,3,0,0" />
+                                    <TextBlock FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0">
+                                        <Run Text="Session: " />
+                                        <Run Text="{Binding ElevationLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    </TextBlock>
                                 </StackPanel>
                             </DockPanel>
 
-                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right"
-                                            Content="Restart as Admin"
-                                            Style="{StaticResource SecondaryButtonStyle}"
-                                            Click="OnRestartAsAdminClick"
-                                            Visibility="{Binding IsNotElevated, Converter={StaticResource BoolToVisibility}}" />
-                                    <StackPanel>
-                                        <TextBlock Text="Windows Privileges"
-                                                   FontSize="14"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
-                                            <Run Text="Current session: " />
-                                            <Run Text="{Binding ElevationLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                        </TextBlock>
-                                    </StackPanel>
-                                </DockPanel>
-                            </Border>
-
-                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,0,0,14">
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,0,0,12">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right"
                                             Content="Connect As..."
@@ -2090,12 +1998,11 @@
                                             IsEnabled="{Binding IsNotBusy}"
                                             Click="OnConnectAsClick" />
                                     <StackPanel Margin="0,0,16,0">
-                                        <TextBlock Text="Remote Connection Credentials"
+                                        <TextBlock Text="Remote Credentials"
                                                    FontSize="14"
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <TextBlock FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0">
-                                            <Run Text="Active identity: " />
+                                        <TextBlock FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0">
                                             <Run Text="{Binding ConnectAsLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
                                             <Run Text=" (" /><Run Text="{Binding ConnectAsSubtitle, Mode=OneWay}" /><Run Text=")" />
                                         </TextBlock>
@@ -2103,7 +2010,7 @@
                                 </DockPanel>
                             </Border>
 
-                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right"
                                             Content="Open Folder"
@@ -2118,15 +2025,15 @@
                                                    FontSize="12"
                                                    Foreground="{StaticResource TextMutedBrush}"
                                                    TextTrimming="CharacterEllipsis"
-                                                   Margin="0,3,0,0" />
+                                                   Margin="0,2,0,0" />
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
                         </StackPanel>
                     </Border>
 
-                    <!-- About & Updates Card -->
-                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
+                    <!-- About -->
+                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <DockPanel>
                             <Button DockPanel.Dock="Right"
                                     Content="GitHub Releases"
@@ -2142,10 +2049,53 @@
                                            FontSize="12"
                                            Foreground="{StaticResource TextMutedBrush}"
                                            TextWrapping="Wrap"
-                                           Margin="0,3,0,0" />
+                                           Margin="0,2,0,0" />
                             </StackPanel>
                         </DockPanel>
                     </Border>
+
+                    <!-- Collapsed Evaluation / Demo Mode -->
+                    <Expander Header="Evaluation Mode"
+                              IsExpanded="False"
+                              FontSize="12.5"
+                              FontWeight="SemiBold"
+                              Foreground="{StaticResource TextMutedBrush}"
+                              Margin="2,0,0,0">
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,8,0,0">
+                            <StackPanel>
+                                <DockPanel>
+                                    <CheckBox DockPanel.Dock="Right"
+                                              Style="{StaticResource FluentToggleStyle}"
+                                              IsChecked="{Binding IsDemoMode}"
+                                              ToolTip="Use simulated servers instead of live infrastructure" />
+                                    <TextBlock Text="Demo Mode"
+                                               FontSize="13.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                </DockPanel>
+
+                                <Border BorderBrush="{StaticResource BorderBrushLight}"
+                                        BorderThickness="0,1,0,0"
+                                        Padding="0,12,0,0"
+                                        Margin="0,12,0,0"
+                                        Visibility="{Binding IsDemoMode, Converter={StaticResource BoolToVisibility}}">
+                                    <DockPanel>
+                                        <CheckBox DockPanel.Dock="Right"
+                                                  Style="{StaticResource FluentToggleStyle}"
+                                                  IsEnabled="{Binding IsNotBusy}"
+                                                  IsChecked="{Binding IsDemoStressLabActive}"
+                                                  ToolTip="Load 50 simulated servers (1,000 services) for scale testing" />
+                                        <TextBlock Text="50-Server Stress Lab"
+                                                   FontSize="13.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Expander>
                 </StackPanel>
             </ScrollViewer>
 

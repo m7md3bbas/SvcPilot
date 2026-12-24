@@ -29,8 +29,7 @@
                        Foreground="{StaticResource TextSecondaryBrush}"
                        Margin="0,0,0,5" />
             <TextBox x:Name="HostnameBox"
-                     Style="{StaticResource ModernTextBoxStyle}"
-                     ToolTip="e.g., SQL-SRV-01.contoso.local or localhost" />
+                     Style="{StaticResource ModernTextBoxStyle}" />
         </StackPanel>
 
         <StackPanel Margin="0,0,0,12">
@@ -40,8 +39,7 @@
                        Foreground="{StaticResource TextSecondaryBrush}"
                        Margin="0,0,0,5" />
             <TextBox x:Name="DisplayNameBox"
-                     Style="{StaticResource ModernTextBoxStyle}"
-                     ToolTip="e.g., Primary BI Database Server" />
+                     Style="{StaticResource ModernTextBoxStyle}" />
         </StackPanel>
 
         <StackPanel Margin="0,0,0,12">

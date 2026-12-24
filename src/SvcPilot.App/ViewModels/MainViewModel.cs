@@ -216,6 +216,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         StartStoppedAutoCommand = new AsyncRelayCommand(StartStoppedAutoServicesAsync, () => !IsBusy && StoppedAutoAlertCount > 0);
         RefreshActiveLocksCommand = new AsyncRelayCommand(RefreshActiveLocksAsync, () => !IsBusy && IsTeamLockDistributed);
         RemoveServerCommand = new RelayCommand(RemoveSelectedServer, () => SelectedServer is not null && !IsBusy);
+        AutoAssignWavesCommand = new RelayCommand(AutoAssignServerWaves, () => !IsBusy && Services.Count > 0);
         DeleteProfileCommand = new RelayCommand(DeleteActiveProfile, () => CanDeleteActiveProfile);
         SelectAllVisibleCommand = new RelayCommand(() => SetSelectionOnVisible(true), () => !IsBusy);
         ClearSelectionCommand = new RelayCommand(() => SetSelectionOnAll(false), () => !IsBusy);
@@ -357,6 +358,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public AsyncRelayCommand StartStoppedAutoCommand { get; }
     public AsyncRelayCommand RefreshActiveLocksCommand { get; }
     public RelayCommand RemoveServerCommand { get; }
+    public RelayCommand AutoAssignWavesCommand { get; }
     public RelayCommand DeleteProfileCommand { get; }
     public RelayCommand SelectAllVisibleCommand { get; }
     public RelayCommand ClearSelectionCommand { get; }
@@ -2480,6 +2482,54 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ConnectAsSubtitle));
     }
 
+    private void AutoAssignServerWaves()
+    {
+        if (Services.Count == 0 || Servers.Count == 0)
+        {
+            StatusMessage = "Scan servers first so SvcPilot can detect SQL, ERP, and application roles.";
+            return;
+        }
+
+        var byHost = Services
+            .Select(s => s.Model)
+            .GroupBy(s => s.ServerName.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+        var updated = 0;
+        var w1 = 0;
+        var w2 = 0;
+        var w3 = 0;
+        var skipped = 0;
+
+        foreach (var row in Servers)
+        {
+            if (!byHost.TryGetValue(row.Hostname.Trim(), out var hostServices) || hostServices.Count == 0)
+            {
+                skipped++;
+                continue;
+            }
+
+            var recommended = WaveAutoClassifier.ClassifyServerWave(hostServices);
+            if (row.ExecutionWave != recommended)
+            {
+                row.ExecutionWave = recommended;
+                updated++;
+            }
+
+            switch (recommended)
+            {
+                case 1: w1++; break;
+                case 2: w2++; break;
+                default: w3++; break;
+            }
+        }
+
+        var summary = $"Auto-assigned waves ({updated} changed): {w1} Wave 1 (DB), {w2} Wave 2 (App), {w3} Wave 3 (Edge)" +
+                      (skipped > 0 ? $" · {skipped} unscanned skipped." : ".");
+        StatusMessage = summary;
+        LogActivity(summary);
+    }
+
     private void RaiseAllCommandStates()
     {
         ScanCommand.RaiseCanExecuteChanged();
@@ -2489,6 +2539,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         StartStoppedAutoCommand.RaiseCanExecuteChanged();
         RefreshActiveLocksCommand.RaiseCanExecuteChanged();
         RemoveServerCommand.RaiseCanExecuteChanged();
+        AutoAssignWavesCommand.RaiseCanExecuteChanged();
         DeleteProfileCommand.RaiseCanExecuteChanged();
         SelectAllVisibleCommand.RaiseCanExecuteChanged();
         ClearSelectionCommand.RaiseCanExecuteChanged();

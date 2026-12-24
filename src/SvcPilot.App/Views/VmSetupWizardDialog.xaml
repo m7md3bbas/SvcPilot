@@ -75,12 +75,11 @@
                                FontSize="12.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,16" />
 
                     <StackPanel Margin="0,0,0,14">
-                        <TextBlock Text="Target AD Service Account (DOMAIN\user) *"
+                        <TextBlock Text="Target AD Service Account"
                                    FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,5" />
                         <TextBox x:Name="AdAccountBox"
                                  Style="{StaticResource ModernTextBoxStyle}"
-                                 Height="36" Padding="10,5"
-                                 ToolTip="Example: CONTOSO\svc_bi_prod" />
+                                 Height="36" Padding="10,5" />
                     </StackPanel>
 
                     <StackPanel Margin="0,0,0,14">
@@ -212,7 +211,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="SMTP Host (e.g., smtp.office365.com)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBlock Text="SMTP Host" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                             <TextBox x:Name="SmtpHostBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
@@ -233,7 +232,7 @@
                             <TextBox x:Name="FromAddressBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="SMTP Username (blank = relay)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBlock Text="SMTP Username" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                             <TextBox x:Name="SmtpUsernameBox" Style="{StaticResource ModernTextBoxStyle}" Height="34" Padding="10,4" />
                         </StackPanel>
                     </Grid>
@@ -241,7 +240,7 @@
                     <StackPanel Margin="0,0,0,10">
                         <DockPanel Margin="0,0,0,4">
                             <TextBlock x:Name="SmtpVaultStatusPill" DockPanel.Dock="Right" FontSize="11.5" FontWeight="SemiBold" Foreground="#15803D" />
-                            <TextBlock Text="SMTP Password (encrypted in vault.dpapi)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="SMTP Password" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
                         </DockPanel>
                         <PasswordBox x:Name="SmtpPasswordBox" Style="{StaticResource ModernPasswordBoxStyle}" Height="34" Padding="10,4" />
                     </StackPanel>
