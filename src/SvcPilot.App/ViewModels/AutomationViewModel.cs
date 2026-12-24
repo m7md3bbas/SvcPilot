@@ -52,13 +52,24 @@ public sealed class AutomationViewModel : ViewModelBase
     private int _syncedEnabledServers;
     private int _syncedTotalServers;
 
-    // Vault status
+    // Vault status & live auth verification pills
     private bool _hasAdSecret;
     private string _adSecretUser = string.Empty;
+    private string _adVerifyResultText = string.Empty;
+    private HealthSeverity _adVerifySeverity = HealthSeverity.Unknown;
     private bool _hasSmtpSecret;
     private string _smtpSecretUser = string.Empty;
+    private string _smtpVerifyResultText = string.Empty;
+    private HealthSeverity _smtpVerifySeverity = HealthSeverity.Unknown;
     private bool _hasConnectAsSecret;
     private string _connectAsSecretUser = string.Empty;
+    private string _testEmailResultText = string.Empty;
+    private HealthSeverity _testEmailSeverity = HealthSeverity.Unknown;
+
+    // Pro Recipients editor
+    private string _newRecipientInput = string.Empty;
+    private string _recipientFeedbackText = string.Empty;
+    private HealthSeverity _recipientFeedbackSeverity = HealthSeverity.Unknown;
 
     // Schedule & rotation config
     private bool _automationEnabled;
@@ -117,6 +128,7 @@ public sealed class AutomationViewModel : ViewModelBase
         _onStagedUpdateChanged = onStagedUpdateChanged;
 
         Instances = new ObservableCollection<VmServiceInstanceOption>();
+        Recipients = new ObservableCollection<string>();
         DaysOfWeekOptions = Enum.GetValues<DayOfWeek>();
         HourOptions = Enumerable.Range(0, 24).ToArray();
         ParallelServerOptions = [1, 2, 4, 6, 8, 12, 16];
@@ -141,7 +153,17 @@ public sealed class AutomationViewModel : ViewModelBase
         RestartServiceCommand = new AsyncRelayCommand(() => ControlServiceAsync("Restart"), () => !IsRunningAction && IsServiceInstalled);
         InstallOrUpgradeServiceCommand = new AsyncRelayCommand(InstallOrUpgradeServiceAsync, () => !IsRunningAction && HasServiceExe);
         RunPreflightCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Preflight Check (Read-Only)", "--preflight-check"), () => !IsRunningAction && HasServiceExe);
-        RunTestEmailCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Test Email", "--test-email"), () => !IsRunningAction && HasServiceExe);
+        RunTestEmailCommand = new AsyncRelayCommand(RunInlineTestEmailAsync, () => !IsRunningAction && HasServiceExe);
+        VerifyAdAuthCommand = new AsyncRelayCommand(VerifyAdAuthAsync, () => !IsRunningAction && HasServiceExe && HasAdSecret);
+        VerifySmtpAuthCommand = new AsyncRelayCommand(VerifySmtpAuthAsync, () => !IsRunningAction && HasServiceExe);
+        AddRecipientCommand = new RelayCommand(AddRecipientsFromInput, () => !IsRunningAction);
+        RemoveRecipientCommand = new RelayCommand(param =>
+        {
+            if (param is string email)
+            {
+                RemoveRecipient(email);
+            }
+        });
         RunDemoRotationCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Safe Demo Rotation", "--force-rotate --demo"), () => !IsRunningAction && HasServiceExe);
         RunHealthCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Worker Health Check", "--health"), () => !IsRunningAction && HasServiceExe);
         RunCheckUpdateCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Check & Download Update", "--check-update --stage"), () => !IsRunningAction && HasServiceExe);
@@ -151,6 +173,7 @@ public sealed class AutomationViewModel : ViewModelBase
     }
 
     public ObservableCollection<VmServiceInstanceOption> Instances { get; }
+    public ObservableCollection<string> Recipients { get; }
     public IReadOnlyList<DayOfWeek> DaysOfWeekOptions { get; }
     public IReadOnlyList<int> HourOptions { get; }
     public IReadOnlyList<int> ParallelServerOptions { get; }
@@ -165,6 +188,10 @@ public sealed class AutomationViewModel : ViewModelBase
     public AsyncRelayCommand InstallOrUpgradeServiceCommand { get; }
     public AsyncRelayCommand RunPreflightCommand { get; }
     public AsyncRelayCommand RunTestEmailCommand { get; }
+    public AsyncRelayCommand VerifyAdAuthCommand { get; }
+    public AsyncRelayCommand VerifySmtpAuthCommand { get; }
+    public RelayCommand AddRecipientCommand { get; }
+    public RelayCommand RemoveRecipientCommand { get; }
     public AsyncRelayCommand RunDemoRotationCommand { get; }
     public AsyncRelayCommand RunHealthCommand { get; }
     public AsyncRelayCommand RunCheckUpdateCommand { get; }
@@ -234,11 +261,14 @@ public sealed class AutomationViewModel : ViewModelBase
         {
             if (SetProperty(ref _isServiceInstalled, value))
             {
+                OnPropertyChanged(nameof(IsServiceNotInstalled));
                 OnPropertyChanged(nameof(InstallButtonLabel));
                 RaiseCommandStates();
             }
         }
     }
+
+    public bool IsServiceNotInstalled => !IsServiceInstalled;
 
     public bool IsServiceRunning
     {
@@ -337,6 +367,26 @@ public sealed class AutomationViewModel : ViewModelBase
     public string AdSecretStatusText => HasAdSecret ? $"Saved ({_adSecretUser})" : "Not configured";
     public HealthSeverity AdSecretSeverity => HasAdSecret ? HealthSeverity.Healthy : HealthSeverity.Critical;
 
+    public string AdVerifyResultText
+    {
+        get => _adVerifyResultText;
+        private set
+        {
+            if (SetProperty(ref _adVerifyResultText, value))
+            {
+                OnPropertyChanged(nameof(HasAdVerifyResult));
+            }
+        }
+    }
+
+    public bool HasAdVerifyResult => !string.IsNullOrWhiteSpace(_adVerifyResultText);
+
+    public HealthSeverity AdVerifySeverity
+    {
+        get => _adVerifySeverity;
+        private set => SetProperty(ref _adVerifySeverity, value);
+    }
+
     public bool HasSmtpSecret
     {
         get => _hasSmtpSecret;
@@ -353,6 +403,81 @@ public sealed class AutomationViewModel : ViewModelBase
     public string SmtpSecretUser => _smtpSecretUser;
     public string SmtpSecretStatusText => HasSmtpSecret ? $"Saved ({_smtpSecretUser})" : "Not set (optional for relay)";
     public HealthSeverity SmtpSecretSeverity => HasSmtpSecret ? HealthSeverity.Healthy : HealthSeverity.Unknown;
+
+    public string SmtpVerifyResultText
+    {
+        get => _smtpVerifyResultText;
+        private set
+        {
+            if (SetProperty(ref _smtpVerifyResultText, value))
+            {
+                OnPropertyChanged(nameof(HasSmtpVerifyResult));
+            }
+        }
+    }
+
+    public bool HasSmtpVerifyResult => !string.IsNullOrWhiteSpace(_smtpVerifyResultText);
+
+    public HealthSeverity SmtpVerifySeverity
+    {
+        get => _smtpVerifySeverity;
+        private set => SetProperty(ref _smtpVerifySeverity, value);
+    }
+
+    public string TestEmailResultText
+    {
+        get => _testEmailResultText;
+        private set
+        {
+            if (SetProperty(ref _testEmailResultText, value))
+            {
+                OnPropertyChanged(nameof(HasTestEmailResult));
+            }
+        }
+    }
+
+    public bool HasTestEmailResult => !string.IsNullOrWhiteSpace(_testEmailResultText);
+
+    public HealthSeverity TestEmailSeverity
+    {
+        get => _testEmailSeverity;
+        private set => SetProperty(ref _testEmailSeverity, value);
+    }
+
+    public string NewRecipientInput
+    {
+        get => _newRecipientInput;
+        set => SetProperty(ref _newRecipientInput, value);
+    }
+
+    public string RecipientFeedbackText
+    {
+        get => _recipientFeedbackText;
+        private set
+        {
+            if (SetProperty(ref _recipientFeedbackText, value))
+            {
+                OnPropertyChanged(nameof(HasRecipientFeedback));
+            }
+        }
+    }
+
+    public bool HasRecipientFeedback => !string.IsNullOrWhiteSpace(_recipientFeedbackText);
+
+    public HealthSeverity RecipientFeedbackSeverity
+    {
+        get => _recipientFeedbackSeverity;
+        private set => SetProperty(ref _recipientFeedbackSeverity, value);
+    }
+
+    public string RecipientsCountLabel => Recipients.Count switch
+    {
+        0 => "No recipients added yet",
+        1 => "1 recipient configured",
+        _ => $"{Recipients.Count} recipients configured"
+    };
+
+    public bool HasNoRecipients => Recipients.Count == 0;
 
     public bool HasConnectAsSecret
     {
@@ -514,7 +639,14 @@ public sealed class AutomationViewModel : ViewModelBase
     public string RecipientsText
     {
         get => _recipientsText;
-        set { if (SetProperty(ref _recipientsText, value)) MarkDirty(); }
+        set
+        {
+            if (SetProperty(ref _recipientsText, value))
+            {
+                SyncRecipientsCollectionFromText(value);
+                MarkDirty();
+            }
+        }
     }
 
     public bool IncludeNewPasswordInEmail
@@ -729,6 +861,7 @@ public sealed class AutomationViewModel : ViewModelBase
             FromAddress = cfg.Email.FromAddress ?? string.Empty;
             SmtpUsername = cfg.Email.SmtpUsername ?? string.Empty;
             RecipientsText = string.Join(Environment.NewLine, cfg.Email.ToAddresses ?? new List<string>());
+            SyncRecipientsCollectionFromText(RecipientsText);
             IncludeNewPasswordInEmail = cfg.Email.IncludeNewPasswordInEmail;
             AttachAuditCsv = cfg.Email.AttachAuditCsv;
 
@@ -823,6 +956,40 @@ public sealed class AutomationViewModel : ViewModelBase
         {
             var vault = new MachineVaultStore(_loadedConfig.VaultFilePath);
             vault.SetSecret(slotName, username, passwordChars);
+
+            // Auto-sync matching form fields so admins never hit blank SmtpUsername or stale CONTOSO TargetAccount
+            var autoSyncedConfig = false;
+            if (slotName == MachineVaultStore.SlotAdAccount)
+            {
+                AdVerifyResultText = string.Empty;
+                if (string.IsNullOrWhiteSpace(TargetAccount) ||
+                    TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
+                {
+                    TargetAccount = username.Trim();
+                    autoSyncedConfig = true;
+                }
+            }
+            else if (slotName == MachineVaultStore.SlotSmtpAuth)
+            {
+                SmtpVerifyResultText = string.Empty;
+                if (string.IsNullOrWhiteSpace(SmtpUsername))
+                {
+                    SmtpUsername = username.Trim();
+                    autoSyncedConfig = true;
+                }
+
+                if (string.IsNullOrWhiteSpace(FromAddress) && RecipientListParser.IsValidEmail(username))
+                {
+                    FromAddress = username.Trim();
+                    autoSyncedConfig = true;
+                }
+            }
+
+            if (autoSyncedConfig)
+            {
+                SaveConfiguration(showBanner: false);
+            }
+
             LoadConfigAndStatus();
             var msg = $"Saved encrypted '{slotName}' secret for '{username}' into {_loadedConfig.VaultFilePath}.";
             _setGlobalStatus(msg);
@@ -885,6 +1052,225 @@ public sealed class AutomationViewModel : ViewModelBase
         {
             IsRunningAction = false;
         }
+    }
+
+    public void AddRecipientsFromInput()
+    {
+        var result = RecipientListParser.ParseManualInput(NewRecipientInput, Recipients);
+        ApplyRecipientImportResult(result, clearManualInput: result.AddedEmails.Count > 0 || result.DuplicateCount > 0);
+    }
+
+    public void ImportRecipientsFromCsvFile(string filePath)
+    {
+        try
+        {
+            var content = File.ReadAllText(filePath);
+            var result = RecipientListParser.ParseCsvContent(content, Recipients);
+            ApplyRecipientImportResult(result, clearManualInput: false, sourceName: Path.GetFileName(filePath));
+        }
+        catch (Exception ex)
+        {
+            RecipientFeedbackSeverity = HealthSeverity.Critical;
+            RecipientFeedbackText = $"Could not read CSV file: {ex.Message}";
+        }
+    }
+
+    public void RemoveRecipient(string email)
+    {
+        var existing = Recipients.FirstOrDefault(r => r.Equals(email, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            return;
+        }
+
+        Recipients.Remove(existing);
+        SyncRecipientsTextFromCollection();
+        RecipientFeedbackText = string.Empty;
+        MarkDirty();
+    }
+
+    private void ApplyRecipientImportResult(RecipientImportResult result, bool clearManualInput, string? sourceName = null)
+    {
+        if (result.AddedEmails.Count == 0 && result.DuplicateCount == 0 && result.InvalidEntries.Count == 0)
+        {
+            RecipientFeedbackSeverity = HealthSeverity.Warning;
+            RecipientFeedbackText = sourceName is null
+                ? "Enter an email address (e.g., it-admin@company.com)."
+                : $"No email addresses found in '{sourceName}'.";
+            return;
+        }
+
+        foreach (var email in result.AddedEmails)
+        {
+            Recipients.Add(email);
+        }
+
+        if (result.AddedEmails.Count > 0)
+        {
+            SyncRecipientsTextFromCollection();
+            MarkDirty();
+        }
+
+        if (clearManualInput && result.InvalidEntries.Count == 0)
+        {
+            NewRecipientInput = string.Empty;
+        }
+
+        var parts = new List<string>();
+        if (result.AddedEmails.Count > 0)
+        {
+            parts.Add(sourceName is null
+                ? $"Added {result.AddedEmails.Count} recipient(s)"
+                : $"Imported {result.AddedEmails.Count} recipient(s) from {sourceName}");
+        }
+
+        if (result.DuplicateCount > 0)
+        {
+            parts.Add($"{result.DuplicateCount} duplicate(s) skipped");
+        }
+
+        if (result.InvalidEntries.Count > 0)
+        {
+            var sampleInvalid = string.Join(", ", result.InvalidEntries.Take(3));
+            parts.Add($"invalid: {sampleInvalid}{(result.InvalidEntries.Count > 3 ? ", ..." : "")}");
+        }
+
+        RecipientFeedbackSeverity = result.InvalidEntries.Count > 0
+            ? (result.AddedEmails.Count > 0 ? HealthSeverity.Warning : HealthSeverity.Critical)
+            : HealthSeverity.Healthy;
+        RecipientFeedbackText = string.Join(" · ", parts);
+    }
+
+    private void SyncRecipientsCollectionFromText(string? raw)
+    {
+        var parsed = VmServiceController.ParseRecipientLines(raw);
+        Recipients.Clear();
+        foreach (var addr in parsed)
+        {
+            Recipients.Add(addr);
+        }
+
+        OnPropertyChanged(nameof(RecipientsCountLabel));
+        OnPropertyChanged(nameof(HasNoRecipients));
+    }
+
+    private void SyncRecipientsTextFromCollection()
+    {
+        _recipientsText = string.Join(Environment.NewLine, Recipients);
+        OnPropertyChanged(nameof(RecipientsText));
+        OnPropertyChanged(nameof(RecipientsCountLabel));
+        OnPropertyChanged(nameof(HasNoRecipients));
+    }
+
+    private async Task VerifyAdAuthAsync()
+    {
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            AdVerifySeverity = HealthSeverity.Critical;
+            AdVerifyResultText = "Save settings as Administrator before verifying AD login.";
+            return;
+        }
+
+        IsRunningAction = true;
+        AdVerifySeverity = HealthSeverity.Unknown;
+        AdVerifyResultText = "Verifying AD credentials...";
+        try
+        {
+            var args = $"--verify-ad-auth --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+            var cleanLine = ExtractFirstNonEmptyLine(output);
+            AdVerifySeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
+            AdVerifyResultText = string.IsNullOrWhiteSpace(cleanLine)
+                ? (exitCode == 0 ? "AD login verified." : "AD verification failed.")
+                : cleanLine;
+            _setGlobalStatus(AdVerifyResultText);
+            _logActivity($"AD Auth Verify: {AdVerifyResultText}");
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private async Task VerifySmtpAuthAsync()
+    {
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            SmtpVerifySeverity = HealthSeverity.Critical;
+            SmtpVerifyResultText = "Save settings as Administrator before verifying SMTP.";
+            return;
+        }
+
+        IsRunningAction = true;
+        SmtpVerifySeverity = HealthSeverity.Unknown;
+        SmtpVerifyResultText = "Connecting to SMTP server & checking auth...";
+        try
+        {
+            var args = $"--verify-smtp-auth --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+            var cleanLine = ExtractFirstNonEmptyLine(output);
+            SmtpVerifySeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
+            SmtpVerifyResultText = string.IsNullOrWhiteSpace(cleanLine)
+                ? (exitCode == 0 ? "SMTP connection & auth verified." : "SMTP verification failed.")
+                : cleanLine;
+            _setGlobalStatus(SmtpVerifyResultText);
+            _logActivity($"SMTP Auth Verify: {SmtpVerifyResultText}");
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private async Task RunInlineTestEmailAsync()
+    {
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            TestEmailSeverity = HealthSeverity.Critical;
+            TestEmailResultText = "Save settings as Administrator before sending a test email.";
+            return;
+        }
+
+        IsRunningAction = true;
+        TestEmailSeverity = HealthSeverity.Unknown;
+        TestEmailResultText = "Sending test email...";
+        try
+        {
+            var args = $"--test-email --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+            var cleanLine = ExtractFirstNonEmptyLine(output);
+            TestEmailSeverity = exitCode == 0 ? HealthSeverity.Healthy : HealthSeverity.Critical;
+            TestEmailResultText = string.IsNullOrWhiteSpace(cleanLine)
+                ? (exitCode == 0 ? "Test email sent." : "Test email failed.")
+                : cleanLine;
+            ActionStatusBadge = exitCode == 0 ? "Test Email: Sent" : "Test Email: Failed";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {TestEmailResultText}";
+            _setGlobalStatus(TestEmailResultText);
+            _logActivity($"Test Email: {TestEmailResultText}");
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    private static string ExtractFirstNonEmptyLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        foreach (var line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim();
+            if (!string.IsNullOrWhiteSpace(trimmed))
+            {
+                return trimmed;
+            }
+        }
+
+        return string.Empty;
     }
 
     private async Task ControlServiceAsync(string action)
@@ -1100,6 +1486,9 @@ public sealed class AutomationViewModel : ViewModelBase
         InstallOrUpgradeServiceCommand.RaiseCanExecuteChanged();
         RunPreflightCommand.RaiseCanExecuteChanged();
         RunTestEmailCommand.RaiseCanExecuteChanged();
+        VerifyAdAuthCommand.RaiseCanExecuteChanged();
+        VerifySmtpAuthCommand.RaiseCanExecuteChanged();
+        AddRecipientCommand.RaiseCanExecuteChanged();
         RunDemoRotationCommand.RaiseCanExecuteChanged();
         RunHealthCommand.RaiseCanExecuteChanged();
         RunCheckUpdateCommand.RaiseCanExecuteChanged();

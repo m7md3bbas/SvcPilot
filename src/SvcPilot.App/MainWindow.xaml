@@ -1192,9 +1192,10 @@
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding RestartServiceCommand}"
                                         Margin="0,0,8,4" />
-                                <Button Content="{Binding InstallButtonLabel}"
-                                        Style="{StaticResource SecondaryButtonStyle}"
+                                <Button Content="Install Windows Service"
+                                        Style="{StaticResource PrimaryButtonStyle}"
                                         Command="{Binding InstallOrUpgradeServiceCommand}"
+                                        Visibility="{Binding IsServiceNotInstalled, Converter={StaticResource BoolToVisibility}}"
                                         Margin="0,0,8,4" />
                                 <Button Content="Open Data Folder"
                                         Style="{StaticResource GhostButtonStyle}"
@@ -1216,41 +1217,27 @@
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="Keep Off while testing preflight and email delivery; turn On when ready for unattended Friday rotations."
+                                    <TextBlock Text="Keep Off while testing; turn On when ready for unattended Friday rotations."
                                                FontSize="12"
                                                Foreground="{StaticResource TextMutedBrush}"
                                                Margin="0,2,0,0" />
                                 </StackPanel>
                             </DockPanel>
 
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="1.2*" />
-                                    <ColumnDefinition Width="14" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Target AD Service Account (DOMAIN\user) *"
-                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding TargetAccount, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource ModernTextBoxStyle}" Height="34" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Preferred Domain Controller (Optional)"
-                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding PreferredDomainController, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource ModernTextBoxStyle}" Height="34"
-                                             ToolTip="Leave blank for automatic Active Directory DC discovery" />
-                                </StackPanel>
-                            </Grid>
+                            <StackPanel Margin="0,0,0,12">
+                                <TextBlock Text="Target AD Service Account (DOMAIN\user) *"
+                                           FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding TargetAccount, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource ModernTextBoxStyle}" Height="34" />
+                            </StackPanel>
 
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="160" />
                                     <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="110" />
+                                    <ColumnDefinition Width="120" />
                                     <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="110" />
+                                    <ColumnDefinition Width="120" />
                                     <ColumnDefinition Width="12" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
@@ -1279,65 +1266,88 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="6">
-                                    <TextBlock Text="Schedule Time Zone" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <ComboBox ItemsSource="{Binding TimeZoneOptions}"
-                                              SelectedItem="{Binding SelectedTimeZone, Mode=TwoWay}"
-                                              Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                                    <TextBlock Text="Rotate When ≤ Days Left" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding RotateDaysAtMost, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
                                 </StackPanel>
                             </Grid>
 
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
+                            <!-- Collapsible Advanced Schedule & Tuning -->
+                            <Expander Header="Advanced Schedule &amp; Tuning"
+                                      IsExpanded="False"
+                                      FontSize="12.5"
+                                      FontWeight="SemiBold"
+                                      Foreground="{StaticResource TextSecondaryBrush}"
+                                      Margin="0,0,0,12">
+                                <StackPanel Margin="0,10,0,2">
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="1.2*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Preferred Domain Controller (Optional)"
+                                                       FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding PreferredDomainController, UpdateSourceTrigger=PropertyChanged}"
+                                                     Style="{StaticResource ModernTextBoxStyle}" Height="34"
+                                                     ToolTip="Leave blank for automatic Active Directory DC discovery" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Schedule Time Zone" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <ComboBox ItemsSource="{Binding TimeZoneOptions}"
+                                                      SelectedItem="{Binding SelectedTimeZone, Mode=TwoWay}"
+                                                      Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                                        </StackPanel>
+                                    </Grid>
 
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Rotate ≤ Days" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding RotateDaysAtMost, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Urgent Alert ≤ Days" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding EmergencyAlertDays, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Parallel Servers" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <ComboBox ItemsSource="{Binding ParallelServerOptions}"
+                                                      SelectedItem="{Binding MaxParallelServers, Mode=TwoWay}"
+                                                      Height="34" Padding="8,4" VerticalContentAlignment="Center" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="Check Every (min)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding CheckIntervalMinutes, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="6">
+                                            <TextBlock Text="Audit Retention (d)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding AuditRetentionDays, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <WrapPanel Margin="0,2,0,0">
+                                        <CheckBox Content="Restart affected services after update"
+                                                  IsChecked="{Binding RestartAffectedServices}"
+                                                  FontWeight="Normal" FontSize="12.5" Margin="0,0,18,4" />
+                                        <CheckBox Content="Auto-retry stopped Auto services after 60s check"
+                                                  IsChecked="{Binding RetryStoppedAutoServices}"
+                                                  FontWeight="Normal" FontSize="12.5" Margin="0,0,18,4" />
+                                        <CheckBox Content="Alert if Friday window is missed"
+                                                  IsChecked="{Binding NotifyOnMissedWindow}"
+                                                  FontWeight="Normal" FontSize="12.5" Margin="0,0,0,4" />
+                                    </WrapPanel>
                                 </StackPanel>
-
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Urgent Alert ≤ Days" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding EmergencyAlertDays, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="4">
-                                    <TextBlock Text="Parallel Servers" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <ComboBox ItemsSource="{Binding ParallelServerOptions}"
-                                              SelectedItem="{Binding MaxParallelServers, Mode=TwoWay}"
-                                              Height="34" Padding="8,4" VerticalContentAlignment="Center" />
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="6">
-                                    <TextBlock Text="Check Every (min)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding CheckIntervalMinutes, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="8">
-                                    <TextBlock Text="Audit Retention (d)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding AuditRetentionDays, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
-                                </StackPanel>
-                            </Grid>
-
-                            <WrapPanel Margin="0,2,0,12">
-                                <CheckBox Content="Restart affected services after update"
-                                          IsChecked="{Binding RestartAffectedServices}"
-                                          FontSize="12.5" Margin="0,0,18,4" />
-                                <CheckBox Content="Auto-retry stopped Auto services after 60s check"
-                                          IsChecked="{Binding RetryStoppedAutoServices}"
-                                          FontSize="12.5" Margin="0,0,18,4" />
-                                <CheckBox Content="Alert if Friday window is missed"
-                                          IsChecked="{Binding NotifyOnMissedWindow}"
-                                          FontSize="12.5" Margin="0,0,0,4" />
-                            </WrapPanel>
+                            </Expander>
 
                             <!-- Synced Servers Row -->
                             <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
@@ -1358,7 +1368,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 3: Encrypted Machine Vault (Masked PasswordBox Dialogs) -->
+                    <!-- CARD 3: Encrypted Machine Vault (Masked PasswordBox Dialogs + Live Auth Verify) -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="Encrypted Machine Vault (vault.dpapi)"
@@ -1366,9 +1376,14 @@
                             <TextBlock Text="Stored with Windows DPAPI (LocalMachine), OS disk flush, automatic .bak backup, and SYSTEM + Administrators NTFS ACLs."
                                        FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,12" />
 
-                            <!-- Row 1: AD Password -->
-                            <DockPanel Margin="0,0,0,10">
+                            <!-- Row 1: AD Password + Verify AD -->
+                            <DockPanel Margin="0,0,0,6">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Verify AD"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding VerifyAdAuthCommand}"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Tests vaulted AD credentials live against Active Directory (read-only) and checks password expiry" />
                                     <Button Content="Reveal (Audited)"
                                             Style="{StaticResource GhostButtonStyle}"
                                             Click="OnRevealVaultAdPasswordClick"
@@ -1380,7 +1395,7 @@
                                             Click="OnSetVaultAdPasswordClick" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="AD Service Account" FontSize="13" FontWeight="Medium" Width="170" VerticalAlignment="Center" />
+                                    <TextBlock Text="AD Service Account" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding AdSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding AdSecretSeverity, Converter={StaticResource SeverityToBorder}}">
@@ -1390,14 +1405,28 @@
                                 </StackPanel>
                             </DockPanel>
 
-                            <!-- Row 2: SMTP Password -->
-                            <DockPanel Margin="0,0,0,10">
-                                <Button DockPanel.Dock="Right"
-                                        Content="Set SMTP Password..."
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Click="OnSetVaultSmtpPasswordClick" />
+                            <Border CornerRadius="6" Padding="10,6" Margin="165,0,0,10" BorderThickness="1"
+                                    Visibility="{Binding HasAdVerifyResult, Converter={StaticResource BoolToVisibility}}"
+                                    Background="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBg}}"
+                                    BorderBrush="{Binding AdVerifySeverity, Converter={StaticResource SeverityToBorder}}">
+                                <TextBlock Text="{Binding AdVerifyResultText}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
+                                           Foreground="{Binding AdVerifySeverity, Converter={StaticResource SeverityToFg}}" />
+                            </Border>
+
+                            <!-- Row 2: SMTP Password + Verify SMTP -->
+                            <DockPanel Margin="0,4,0,6">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Verify SMTP"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding VerifySmtpAuthCommand}"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Tests live SMTP connection, STARTTLS, and authentication without sending an email" />
+                                    <Button Content="Set SMTP Password..."
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="OnSetVaultSmtpPasswordClick" />
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="SMTP / Email Auth" FontSize="13" FontWeight="Medium" Width="170" VerticalAlignment="Center" />
+                                    <TextBlock Text="SMTP / Email Auth" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding SmtpSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding SmtpSecretSeverity, Converter={StaticResource SeverityToBorder}}">
@@ -1407,14 +1436,22 @@
                                 </StackPanel>
                             </DockPanel>
 
+                            <Border CornerRadius="6" Padding="10,6" Margin="165,0,0,10" BorderThickness="1"
+                                    Visibility="{Binding HasSmtpVerifyResult, Converter={StaticResource BoolToVisibility}}"
+                                    Background="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBg}}"
+                                    BorderBrush="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToBorder}}">
+                                <TextBlock Text="{Binding SmtpVerifyResultText}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
+                                           Foreground="{Binding SmtpVerifySeverity, Converter={StaticResource SeverityToFg}}" />
+                            </Border>
+
                             <!-- Row 3: Optional Connect As -->
-                            <DockPanel>
+                            <DockPanel Margin="0,4,0,0">
                                 <Button DockPanel.Dock="Right"
                                         Content="Set Connect As..."
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Click="OnSetVaultConnectAsPasswordClick" />
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Separate WMI Admin" FontSize="13" FontWeight="Medium" Width="170" VerticalAlignment="Center" />
+                                    <TextBlock Text="Separate WMI Admin" FontSize="13" FontWeight="Medium" Width="165" VerticalAlignment="Center" />
                                     <Border CornerRadius="5" Padding="8,3" BorderThickness="1"
                                             Background="{Binding ConnectAsSecretSeverity, Converter={StaticResource SeverityToBg}}"
                                             BorderBrush="{Binding ConnectAsSecretSeverity, Converter={StaticResource SeverityToBorder}}">
@@ -1426,13 +1463,19 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 4: Outlook / SMTP Email Notifications -->
+                    <!-- CARD 4: Outlook / SMTP Email Reports + Pro Recipients Manager -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,14">
-                                <CheckBox DockPanel.Dock="Right"
-                                          Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding EmailEnabled}" />
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Send Test Email"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding RunTestEmailCommand}"
+                                            Margin="0,0,12,0"
+                                            ToolTip="Sends one [SvcPilot TEST] email using these settings to confirm inbox delivery" />
+                                    <CheckBox Style="{StaticResource FluentToggleStyle}"
+                                              IsChecked="{Binding EmailEnabled}" />
+                                </StackPanel>
                                 <StackPanel Margin="0,0,16,0">
                                     <TextBlock Text="Outlook / Exchange / Microsoft 365 Email Reports"
                                                FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
@@ -1440,6 +1483,14 @@
                                                FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
                                 </StackPanel>
                             </DockPanel>
+
+                            <Border CornerRadius="6" Padding="10,6" Margin="0,0,0,12" BorderThickness="1"
+                                    Visibility="{Binding HasTestEmailResult, Converter={StaticResource BoolToVisibility}}"
+                                    Background="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBg}}"
+                                    BorderBrush="{Binding TestEmailSeverity, Converter={StaticResource SeverityToBorder}}">
+                                <TextBlock Text="{Binding TestEmailResultText}" FontSize="12" FontWeight="Medium" TextWrapping="Wrap"
+                                           Foreground="{Binding TestEmailSeverity, Converter={StaticResource SeverityToFg}}" />
+                            </Border>
 
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
@@ -1465,7 +1516,7 @@
                                           FontSize="12.5" />
                             </Grid>
 
-                            <Grid Margin="0,0,0,10">
+                            <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="12" />
@@ -1481,16 +1532,117 @@
                                 </StackPanel>
                             </Grid>
 
-                            <StackPanel Margin="0,0,0,10">
-                                <TextBlock Text="Recipient Email Addresses (one email per line — no commas needed)"
-                                           FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                <TextBox Text="{Binding RecipientsText, UpdateSourceTrigger=PropertyChanged}"
-                                         Style="{StaticResource ModernTextBoxStyle}"
-                                         AcceptsReturn="True"
-                                         TextWrapping="Wrap"
-                                         VerticalScrollBarVisibility="Auto"
-                                         VerticalContentAlignment="Top"
-                                         Height="84" />
+                            <!-- Pro Recipient Email Manager (Manual Add + Removable Chips + Smart CSV Import & Template) -->
+                            <StackPanel Margin="0,0,0,12">
+                                <DockPanel Margin="0,0,0,6">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Sample CSV"
+                                                Style="{StaticResource GhostButtonStyle}"
+                                                Click="OnExportSampleRecipientsCsvClick"
+                                                Margin="0,0,4,0"
+                                                ToolTip="Save an example recipients.csv template showing how to format emails for import" />
+                                        <Button Content="Import CSV..."
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Click="OnImportRecipientsCsvClick"
+                                                ToolTip="Import emails automatically from a .csv or .txt file (supports single-column lists or Name,Role,Email columns)" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Recipient Email Addresses"
+                                                   FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RecipientsCountLabel}"
+                                                   FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Manual Input + Add Button -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding NewRecipientInput, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource ModernTextBoxStyle}"
+                                             Height="34"
+                                             KeyDown="OnNewRecipientKeyDown"
+                                             ToolTip="Type an email address (or paste multiple separated by commas/semicolons) and press Enter" />
+                                    <Button Grid.Column="2"
+                                            Content="+ Add"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Command="{Binding AddRecipientCommand}"
+                                            Height="34"
+                                            Padding="14,0" />
+                                </Grid>
+
+                                <TextBlock Text="Type an email &amp; press Enter (or paste comma/semicolon-separated emails). CSV format: one email per line, or columns with an &quot;Email&quot; header (e.g. Name,Role,Email)."
+                                           FontSize="11"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,6" />
+
+                                <!-- Validation / Import Feedback -->
+                                <Border CornerRadius="6" Padding="8,5" Margin="0,0,0,8" BorderThickness="1"
+                                        Visibility="{Binding HasRecipientFeedback, Converter={StaticResource BoolToVisibility}}"
+                                        Background="{Binding RecipientFeedbackSeverity, Converter={StaticResource SeverityToBg}}"
+                                        BorderBrush="{Binding RecipientFeedbackSeverity, Converter={StaticResource SeverityToBorder}}">
+                                    <TextBlock Text="{Binding RecipientFeedbackText}" FontSize="11.5" FontWeight="Medium" TextWrapping="Wrap"
+                                               Foreground="{Binding RecipientFeedbackSeverity, Converter={StaticResource SeverityToFg}}" />
+                                </Border>
+
+                                <!-- Removable Recipient Chips -->
+                                <Border Background="#F9FAFB"
+                                        BorderBrush="{StaticResource BorderBrushLight}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,8,8,4"
+                                        MinHeight="46">
+                                    <Grid>
+                                        <TextBlock Text="No recipients added yet — add manually above or click Import CSV..."
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="4,0,0,4"
+                                                   Visibility="{Binding HasNoRecipients, Converter={StaticResource BoolToVisibility}}" />
+                                        <ItemsControl ItemsSource="{Binding Recipients}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="#EFF6FF"
+                                                            BorderBrush="#BFDBFE"
+                                                            BorderThickness="1"
+                                                            CornerRadius="14"
+                                                            Padding="10,4,6,4"
+                                                            Margin="0,0,6,6">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding}"
+                                                                       FontSize="12"
+                                                                       FontWeight="Medium"
+                                                                       Foreground="#1E3A8A"
+                                                                       VerticalAlignment="Center" />
+                                                            <Button Content="✕"
+                                                                    Command="{Binding DataContext.RemoveRecipientCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                    CommandParameter="{Binding}"
+                                                                    Background="Transparent"
+                                                                    BorderThickness="0"
+                                                                    Foreground="#1D4ED8"
+                                                                    FontSize="10.5"
+                                                                    FontWeight="Bold"
+                                                                    Padding="5,0,2,0"
+                                                                    Margin="4,0,0,0"
+                                                                    Cursor="Hand"
+                                                                    ToolTip="Remove recipient" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Grid>
+                                </Border>
                             </StackPanel>
 
                             <WrapPanel>
@@ -1504,111 +1656,72 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- CARD 4B: Background Auto-Download & Staged Updates -->
-                    <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,12">
-                                <CheckBox DockPanel.Dock="Right"
-                                          Style="{StaticResource FluentToggleStyle}"
-                                          IsChecked="{Binding UpdateCheckEnabled}" />
-                                <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Automatic Background Updates (Download &amp; Stage)"
-                                               FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="SvcPilotService downloads &amp; SHA-256 verifies new releases quietly in the background (no update emails). SvcPilot shows a 'Restart to Update' button when ready."
-                                               FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                </StackPanel>
-                            </DockPanel>
+                    <!-- Collapsible Diagnostics & Preflight Tools (Hidden by default; background updates stay enabled silently) -->
+                    <Expander Header="Diagnostics &amp; Preflight Tools"
+                              IsExpanded="False"
+                              FontSize="12.5"
+                              FontWeight="SemiBold"
+                              Foreground="{StaticResource TextMutedBrush}"
+                              Margin="2,2,0,0">
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,8,0,0">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding ActionStatusBadge}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource PrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="Advanced Read-Only Diagnostics"
+                                               FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                </DockPanel>
 
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="3*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="120" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Update Source (HTTPS GitHub Releases URL or internal UNC latest.json)"
-                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding UpdateSourceUrl, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource ModernTextBoxStyle}" Height="34" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Check Every (hrs)"
-                                               FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding UpdateCheckIntervalHours, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource ModernTextBoxStyle}" Height="34" />
-                                </StackPanel>
-                            </Grid>
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Content="Run Preflight Check (Read-Only)"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Command="{Binding RunPreflightCommand}"
+                                            Margin="0,0,8,6" />
+                                    <Button Content="Check Health"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding RunHealthCommand}"
+                                            Margin="0,0,8,6" />
+                                    <Button Content="Check &amp; Download Update"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding RunCheckUpdateCommand}"
+                                            Margin="0,0,8,6" />
+                                    <Button Content="Run Safe Demo Rotation"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Command="{Binding RunDemoRotationCommand}"
+                                            Margin="0,0,8,6" />
+                                    <Button Content="Open Audit Logs"
+                                            Style="{StaticResource GhostButtonStyle}"
+                                            Command="{Binding OpenLogsFolderCommand}"
+                                            Margin="0,0,4,6" />
+                                    <Button Content="Clear"
+                                            Style="{StaticResource GhostButtonStyle}"
+                                            Command="{Binding ClearOutputCommand}"
+                                            Visibility="{Binding HasActionOutput, Converter={StaticResource BoolToVisibility}}"
+                                            Margin="0,0,0,6" />
+                                </WrapPanel>
 
-                            <CheckBox Content="Download &amp; SHA-256 verify installer automatically in background (ready for 1-click Restart to Update)"
-                                      IsChecked="{Binding AutoDownloadUpdates}"
-                                      FontSize="12.5" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- CARD 5: Read-Only Verification & Live Output Console -->
-                    <Border Style="{StaticResource CardBorderStyle}">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,10">
-                                <TextBlock DockPanel.Dock="Right"
-                                           Text="{Binding ActionStatusBadge}"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="{StaticResource PrimaryBrush}"
-                                           VerticalAlignment="Center" />
-                                <TextBlock Text="Verify &amp; Test (Runs Local SvcPilot.Service.exe)"
-                                           FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
-                            </DockPanel>
-
-                            <WrapPanel Margin="0,0,0,12">
-                                <Button Content="Run Preflight Check (Read-Only)"
-                                        Style="{StaticResource PrimaryButtonStyle}"
-                                        Command="{Binding RunPreflightCommand}"
-                                        Margin="0,0,8,6" />
-                                <Button Content="Send Test Email"
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Command="{Binding RunTestEmailCommand}"
-                                        Margin="0,0,8,6" />
-                                <Button Content="Check Health"
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Command="{Binding RunHealthCommand}"
-                                        Margin="0,0,8,6" />
-                                <Button Content="Check &amp; Download Update"
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Command="{Binding RunCheckUpdateCommand}"
-                                        Margin="0,0,8,6"
-                                        ToolTip="Checks for a newer release via local SvcPilot.Service.exe and stages the SHA-256 verified installer for 1-click Restart to Update" />
-                                <Button Content="Run Safe Demo Rotation"
-                                        Style="{StaticResource SecondaryButtonStyle}"
-                                        Command="{Binding RunDemoRotationCommand}"
-                                        Margin="0,0,8,6" />
-                                <Button Content="Open Audit Logs"
-                                        Style="{StaticResource GhostButtonStyle}"
-                                        Command="{Binding OpenLogsFolderCommand}"
-                                        Margin="0,0,4,6" />
-                                <Button Content="Clear"
-                                        Style="{StaticResource GhostButtonStyle}"
-                                        Command="{Binding ClearOutputCommand}"
-                                        Visibility="{Binding HasActionOutput, Converter={StaticResource BoolToVisibility}}"
-                                        Margin="0,0,0,6" />
-                            </WrapPanel>
-
-                            <Border Background="#0F172A"
-                                    CornerRadius="6"
-                                    Padding="12"
-                                    Visibility="{Binding HasActionOutput, Converter={StaticResource BoolToVisibility}}">
-                                <TextBox Text="{Binding ActionOutputText, Mode=OneWay}"
-                                         IsReadOnly="True"
-                                         Background="Transparent"
-                                         Foreground="#E2E8F0"
-                                         BorderThickness="0"
-                                         FontFamily="Consolas"
-                                         FontSize="12"
-                                         TextWrapping="Wrap"
-                                         VerticalScrollBarVisibility="Auto"
-                                         MaxHeight="280" />
-                            </Border>
-                        </StackPanel>
-                    </Border>
+                                <Border Background="#0F172A"
+                                        CornerRadius="6"
+                                        Padding="12"
+                                        Visibility="{Binding HasActionOutput, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBox Text="{Binding ActionOutputText, Mode=OneWay}"
+                                             IsReadOnly="True"
+                                             Background="Transparent"
+                                             Foreground="#E2E8F0"
+                                             BorderThickness="0"
+                                             FontFamily="Consolas"
+                                             FontSize="12"
+                                             TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto"
+                                             MaxHeight="280" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Expander>
                 </StackPanel>
             </ScrollViewer>
 

@@ -683,4 +683,61 @@ public partial class MainWindow : Window
         var wizard = new VmSetupWizardDialog(_viewModel.Automation) { Owner = this };
         wizard.ShowDialog();
     }
+
+    private void OnNewRecipientKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            _viewModel.Automation.AddRecipientsFromInput();
+            e.Handled = true;
+        }
+    }
+
+    private void OnImportRecipientsCsvClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Import Recipient Emails from CSV or Text File",
+            Filter = "CSV or Text Files (*.csv;*.txt)|*.csv;*.txt|All Files (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            _viewModel.Automation.ImportRecipientsFromCsvFile(dialog.FileName);
+        }
+    }
+
+    private void OnExportSampleRecipientsCsvClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save Sample Recipients CSV Template",
+            FileName = "recipients-sample.csv",
+            Filter = "CSV Files (*.csv)|*.csv"
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            System.IO.File.WriteAllText(dialog.FileName, RecipientListParser.BuildSampleCsv());
+            MessageBox.Show(
+                this,
+                $"Sample CSV template saved to:\n{dialog.FileName}\n\n" +
+                "Format options:\n" +
+                "• One email per line (simple list), OR\n" +
+                "• Columns with an 'Email' header (e.g., Name,Role,Email).\n\n" +
+                "Edit the file with your IT team's emails, then click 'Import CSV...'.",
+                "Sample Recipients CSV Saved",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not save sample CSV: {ex.Message}", "Export Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
 }

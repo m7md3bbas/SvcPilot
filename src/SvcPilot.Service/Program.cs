@@ -57,6 +57,16 @@ internal static class Program
             return await RunTestEmailAsync(configStore);
         }
 
+        if (HasFlag(args, "--verify-ad-auth"))
+        {
+            return await RunVerifyAdAuthAsync(configStore);
+        }
+
+        if (HasFlag(args, "--verify-smtp-auth"))
+        {
+            return await RunVerifySmtpAuthAsync(configStore);
+        }
+
         if (HasFlag(args, "--preflight-check"))
         {
             return await RunPreflightCheckAsync(configStore, HasFlag(args, "--demo"));
@@ -233,6 +243,79 @@ internal static class Program
         {
             Array.Clear(pwd, 0, pwd.Length);
         }
+    }
+
+    private static async Task<int> RunVerifyAdAuthAsync(AutomationConfigStore configStore)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+
+        if (!vault.TryGetSecret(MachineVaultStore.SlotAdAccount, out var vaultedUser, out var pwdChars) || pwdChars.Length == 0)
+        {
+            Console.Error.WriteLine("FAILED: No AD service account password is saved in vault.dpapi. Set AD password first.");
+            return 1;
+        }
+
+        try
+        {
+            var effectiveAccount = !string.IsNullOrWhiteSpace(config.TargetAccount) &&
+                                   !config.TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase)
+                ? config.TargetAccount.Trim()
+                : vaultedUser.Trim();
+
+            if (string.IsNullOrWhiteSpace(effectiveAccount))
+            {
+                Console.Error.WriteLine("FAILED: Target AD Service Account is empty.");
+                return 1;
+            }
+
+            var ad = new ActiveDirectoryService(config.PreferredDomainController);
+            var health = await ad.GetAccountHealthAsync(effectiveAccount, effectiveAccount, pwdChars);
+            var (valid, validationMsg) = await ad.ValidateCredentialsAsync(effectiveAccount, pwdChars, effectiveAccount, pwdChars);
+
+            if (!valid)
+            {
+                var statusExtra = health.IsLockedOut ? " (Account is LOCKED OUT in AD!)" :
+                    (health.IsFound && !health.IsEnabled) ? " (Account is DISABLED in AD!)" : string.Empty;
+                Console.Error.WriteLine($"FAILED: AD authentication failed for '{effectiveAccount}': {validationMsg}{statusExtra}");
+                return 1;
+            }
+
+            var expirySummary = health.PasswordNeverExpires
+                ? "Password never expires"
+                : health.PasswordExpiresOn is DateTime exp
+                    ? $"expires {exp:yyyy-MM-dd} ({health.DaysUntilPasswordExpires}d left)"
+                    : "Active";
+
+            Console.WriteLine($"VERIFIED: AD login succeeded for '{effectiveAccount}' — {expirySummary} (BadLogonCount={health.BadLogonCount}).");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"FAILED: AD verification error: {ex.Message}");
+            return 1;
+        }
+        finally
+        {
+            Array.Clear(pwdChars, 0, pwdChars.Length);
+        }
+    }
+
+    private static async Task<int> RunVerifySmtpAuthAsync(AutomationConfigStore configStore)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+        var verifier = new SmtpAuthVerifier(vault);
+
+        var (ok, message) = await verifier.VerifyAsync(config);
+        if (ok)
+        {
+            Console.WriteLine($"VERIFIED: {message}");
+            return 0;
+        }
+
+        Console.Error.WriteLine($"FAILED: {message}");
+        return 1;
     }
 
     private static async Task<int> RunTestEmailAsync(AutomationConfigStore configStore)
@@ -585,6 +668,8 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --preflight-check [--demo] Read-only AD, WMI, SQL WMI, Scheduled Task & IIS App Pool check");
         sb.AppendLine("  SvcPilot.Service.exe --health                Check worker heartbeat, vault status, and active jobs");
         sb.AppendLine("  SvcPilot.Service.exe --check-update [--stage|--no-stage] [--source <url|path>] Check & download verified update");
+        sb.AppendLine("  SvcPilot.Service.exe --verify-ad-auth        Read-only live AD login & password expiry verification");
+        sb.AppendLine("  SvcPilot.Service.exe --verify-smtp-auth      Live SMTP TLS + AUTH LOGIN verification (sends no email)");
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
         sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
         sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");
