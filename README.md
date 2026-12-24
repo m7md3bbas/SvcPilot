@@ -82,9 +82,9 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Pro Windows Installer *(Recommended)*
-1. Download **`SvcPilot-Setup-v2.3.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.3.0-win-x64.zip` if you prefer zero-install use).
+1. Download **`SvcPilot-Setup-v2.4.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.4.0-win-x64.zip` if you prefer zero-install use).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Run **`SvcPilot-Setup-v2.3.0-win-x64.exe`** and choose:
+3. Run **`SvcPilot-Setup-v2.4.0-win-x64.exe`** and choose:
    - **Management VM:** installs SvcPilot + starts the self-healing `SvcPilotService` Windows Service, creates your Desktop shortcut, and automatically opens the guided **4-Step VM Automation Setup Wizard** (AD vault, Friday schedule, Outlook test email, and read-only preflight check).
    - **Admin Workstation Only:** installs the 100% offline Desktop app with a Desktop shortcut (no background service).
 4. **Automatic Background Updates:** On Management VMs, `SvcPilotService` automatically checks for new releases, downloads and SHA-256-verifies the installer in the background (no email spam), and displays a 1-click **`Update ready — Restart to Update`** card in the sidebar. For batch fleet rollouts across multiple VMs, you can also push from your laptop using `scripts\Update-SvcPilotRemote.ps1`.
@@ -117,7 +117,7 @@ SvcPilot/
 ├── scripts/                # Self-healing Windows Service installer/uninstaller & SHA-256-verified WinRM remote updater
 ├── docs/                   # VM Automation Service deployment & controlled lab validation guides
 ├── tests/
-│   └── SvcPilot.Tests/     # 184 xUnit tests (recipient CSV parsing, background staged updates, SHA-256 verification, crash recovery, reconciliation, preflight, real Windows WMI integration, VM config/controller, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
+│   └── SvcPilot.Tests/     # 186 xUnit tests (wave auto-classifier, recipient CSV parsing, background staged updates, SHA-256 verification, crash recovery, reconciliation, preflight, real Windows WMI integration, VM config/controller, waves, retry, circuit breakers, automation, locks, DPAPI, SQL safety)
 ├── assets/
 │   ├── icon-512.png        # App icon
 │   ├── social-preview.jpg  # GitHub Social Preview banner (1280x640)
@@ -135,7 +135,8 @@ SvcPilot/
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-- **v2.3 (Current):** Streamlined **VM Automation** UI with live **Verify AD** & **Verify SMTP** (STARTTLS + `AUTH LOGIN` without sending email), vault auto-sync, removable **Recipient Chips + Smart CSV Import & Sample Template**, collapsible Advanced Schedule & Diagnostics, and concise enterprise UI copy.
+- **v2.4 (Current):** 1-click **`Auto-Assign Waves`** (automatic SQL DB → ERP/BI App → Edge tier classification after scan), clean sidebar without permanent `Live Mode` clutter, title-only toggles, compact inline **`✓ Verified` / `✓ Connected`** credential badges, and zero sample placeholder defaults in live inputs.
+- **v2.3:** Streamlined **VM Automation** UI with live **Verify AD** & **Verify SMTP** (STARTTLS + `AUTH LOGIN` without sending email), vault auto-sync, removable **Recipient Chips + Smart CSV Import & Sample Template**, collapsible Advanced Schedule & Diagnostics, and concise enterprise UI copy.
 - **v2.2:** Seamless **Background Staged Updates** — `SvcPilot.Service.exe` downloads & SHA-256-verifies new releases quietly in the background (zero update email spam) and shows a 1-click **`Update ready — Restart to Update`** card in the `SvcPilot.exe` sidebar (plus a live version badge and apply-on-exit when elevated) while keeping `SvcPilot.exe` 100% offline.
 - **v2.1:** Safe enterprise remote updates — SHA-256-verified WinRM silent push script (`scripts/Update-SvcPilotRemote.ps1`) with active-rotation protection + `New-Service` Program Files hardening.
 - **v2.0:** Unified Pro Windows Installer (`SvcPilot-Setup-vX.Y.Z-win-x64.exe` via Inno Setup 6) with Management VM vs. Admin Workstation roles + guided 4-Step **VM Automation Setup Wizard** (`--setup-wizard`).

@@ -2,6 +2,16 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.4.0] - 2026-12-24
+### Added
+- **1-Click `Auto-Assign Waves` (`WaveAutoClassifier`):** Automatically classifies scanned servers into Wave 1 (DB — SQL Server Engine/Agent), Wave 2 (App — Dynamics AX AOS, SSRS, SSIS, SSAS, Management Reporter), and Wave 3 (Edge — IIS, connectors, custom workers), skipping unscanned hosts while preserving manual overrides.
+### Improved
+- **Minimal Enterprise UI Polish:**
+  - Removed the permanent `Live Mode` card from the sidebar (showing a compact `Demo Mode` pill only when evaluation mode is active, with Demo Mode & Stress Lab tucked inside a collapsed **Evaluation Mode** section in Settings).
+  - Replaced redundant toggle descriptions with concise title-only controls across **Settings** and **VM Automation**.
+  - Replaced verbose verification banners in **Stored Credentials** with compact inline status badges (`✓ Verified · Xd left`, `✓ Connected`, `✓ Sent`) showing details on hover and error text only on failure.
+  - Removed sample placeholder data (`CONTOSO` defaults, starter fake servers in `--init-config`, and `(e.g., ...)` hints) from live fields and labels.
+
 ## [2.3.0] - 2026-12-24
 ### Added
 - **Live AD & SMTP Credential Verification (`--verify-ad-auth`, `--verify-smtp-auth`, `SmtpAuthVerifier`):**
