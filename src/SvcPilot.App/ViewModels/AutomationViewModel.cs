@@ -1623,7 +1623,9 @@ public sealed class AutomationViewModel : ViewModelBase
 
         if (!_getIsElevated())
         {
-            return (false, "Skipped machine vault sync (not running as Administrator).");
+            return IsServiceInstalled
+                ? (false, "ACTION REQUIRED: Not running as Administrator — machine vault (vault.dpapi) was NOT updated. Run SvcPilot as Administrator and update 'Set AD Password' in VM Automation.")
+                : (false, string.Empty);
         }
 
         var vaultPath = _loadedConfig.VaultFilePath;

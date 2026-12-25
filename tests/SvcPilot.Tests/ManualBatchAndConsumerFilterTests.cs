@@ -198,4 +198,28 @@ public sealed class ManualBatchAndConsumerFilterTests
         Assert.False(string.IsNullOrWhiteSpace(failReport.Failures[0].SuggestedAction));
         Assert.Contains("[SvcPilot ACTION REQUIRED]", EmailReportFormatter.BuildSubject(failReport));
     }
+
+    [Theory]
+    [InlineData(true, true, true, true)]    // All three confirmed -> safe to include new vaulted password
+    [InlineData(true, true, false, false)]  // Vault NOT updated (e.g. non-admin desktop) -> MUST NOT email stale vaulted password
+    [InlineData(false, true, true, false)]  // IncludeNewPasswordInEmail disabled -> never include
+    [InlineData(true, false, true, false)]  // AD did not rotate -> never include
+    public void ShouldIncludeVaultPasswordInManualReport_BlocksStalePasswordWhenVaultNotSynced(
+        bool includeInEmail,
+        bool adRotated,
+        bool vaultUpdated,
+        bool expectedAllow)
+    {
+        var config = new AutomationConfig
+        {
+            Email = new EmailNotificationConfig { IncludeNewPasswordInEmail = includeInEmail }
+        };
+        var report = new AutomationRunReport
+        {
+            AdPasswordRotated = adRotated,
+            VaultUpdatedAfterRotation = vaultUpdated
+        };
+
+        Assert.Equal(expectedAllow, EmailReportFormatter.ShouldIncludeVaultPasswordInManualReport(config, report));
+    }
 }

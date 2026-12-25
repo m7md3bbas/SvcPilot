@@ -1400,6 +1400,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     }
 
     public string? LastManualVaultSyncNote { get; private set; }
+    public bool LastManualVaultSyncRequiredWarning { get; private set; }
     public string? LastManualEmailReportNote { get; private set; }
 
     public async Task<BatchUpdateReport> RunBatchUpdateAsync(
@@ -1409,6 +1410,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         IsBusy = true;
         IsBatchRunning = !request.DryRun;
         LastManualVaultSyncNote = null;
+        LastManualVaultSyncRequiredWarning = false;
         LastManualEmailReportNote = null;
 
         char[]? passwordCopy = (!request.DryRun && !IsDemoMode && request.PasswordChars.Length > 0)
@@ -1473,7 +1475,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                                     !IsDemoMode &&
                                     passwordCopy is { Length: > 0 } &&
                                     ((report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded) ||
-                                     (!report.AdPasswordChangePerformed && report.AdValidationPerformed && report.SucceededCount > 0));
+                                     (!report.AdPasswordChangePerformed && report.AdValidationPerformed && report.AdValidationPassed && report.SucceededCount > 0));
 
             var vaultSynced = false;
             if (passwordConfirmed && !string.IsNullOrWhiteSpace(effectiveAcct))
@@ -1490,6 +1492,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 if (!string.IsNullOrWhiteSpace(syncMsg))
                 {
                     LastManualVaultSyncNote = syncMsg;
+                    LastManualVaultSyncRequiredWarning = !synced;
                 }
 
                 await InspectAccountHealthAsync(effectiveAcct, forceLive: true);

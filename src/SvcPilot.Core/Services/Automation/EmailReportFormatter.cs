@@ -254,6 +254,16 @@ public static class EmailReportFormatter
     }
 
     /// <summary>
+    /// Guards <c>SvcPilot.Service.exe --send-batch-report</c> against emailing a stale password from
+    /// <c>vault.dpapi</c>: the vaulted secret may only be attached when emailing passwords is enabled,
+    /// AD actually rotated, and the caller confirmed <c>vault.dpapi</c> was updated with the new secret.
+    /// </summary>
+    public static bool ShouldIncludeVaultPasswordInManualReport(AutomationConfig config, AutomationRunReport report) =>
+        config.Email.IncludeNewPasswordInEmail &&
+        report.AdPasswordRotated &&
+        report.VaultUpdatedAfterRotation;
+
+    /// <summary>
     /// Converts a completed manual Desktop <see cref="BatchUpdateReport"/> into a non-sensitive
     /// <see cref="AutomationRunReport"/> (containing zero passwords) so <c>SvcPilot.Service.exe</c>
     /// can email IT recipients and audit the run while keeping <c>SvcPilot.exe</c> 100% offline.

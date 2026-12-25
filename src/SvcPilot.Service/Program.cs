@@ -338,8 +338,7 @@ internal static class Program
         char[] pwdChars = Array.Empty<char>();
         try
         {
-            if (config.Email.IncludeNewPasswordInEmail &&
-                report.AdPasswordRotated &&
+            if (EmailReportFormatter.ShouldIncludeVaultPasswordInManualReport(config, report) &&
                 vault.TryGetSecret(MachineVaultStore.SlotAdAccount, out var vaultedUser, out var candidatePwd) &&
                 candidatePwd.Length > 0)
             {

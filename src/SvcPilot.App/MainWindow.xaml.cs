@@ -546,7 +546,9 @@ public partial class MainWindow : Window
             summary,
             report.WasDryRun ? "Dry-Run Summary" : "Batch Update Summary",
             MessageBoxButton.OK,
-            report.FailedCount > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            report.FailedCount > 0 || _viewModel.LastManualVaultSyncRequiredWarning
+                ? MessageBoxImage.Warning
+                : MessageBoxImage.Information);
     }
 
     private async void OnRotateNowClick(object sender, RoutedEventArgs e)
