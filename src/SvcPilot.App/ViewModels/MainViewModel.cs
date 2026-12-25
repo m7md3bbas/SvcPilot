@@ -204,7 +204,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             getIsElevated: () => IsElevated,
             setGlobalStatus: msg => StatusMessage = msg,
             logActivity: LogActivity,
-            onStagedUpdateChanged: RefreshStagedUpdateStatus);
+            onStagedUpdateChanged: RefreshStagedUpdateStatus,
+            onLiveRotationSucceeded: SyncDesktopCredentialsFromVaultAfterRotationAsync);
 
         // Restore opt-in Windows DPAPI remembered Connect As credentials for the active profile
         LoadRememberedCredentialsForActiveProfile();
@@ -1398,10 +1399,25 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task<BatchUpdateReport> RunBatchUpdateAsync(BatchUpdateRequest request)
+    public string? LastManualVaultSyncNote { get; private set; }
+    public string? LastManualEmailReportNote { get; private set; }
+
+    public async Task<BatchUpdateReport> RunBatchUpdateAsync(
+        BatchUpdateRequest request,
+        bool sendServiceEmailReport = false)
     {
         IsBusy = true;
         IsBatchRunning = !request.DryRun;
+        LastManualVaultSyncNote = null;
+        LastManualEmailReportNote = null;
+
+        char[]? passwordCopy = (!request.DryRun && !IsDemoMode && request.PasswordChars.Length > 0)
+            ? request.PasswordChars.ToArray()
+            : null;
+        var fallbackTargetAcct = !string.IsNullOrWhiteSpace(request.TargetAccountOverride)
+            ? request.TargetAccountOverride.Trim()
+            : request.SelectedServices.FirstOrDefault(s => !s.IsGmsaAccount)?.AccountName ?? TargetAccount;
+
         try
         {
             var lockManager = BatchLockManagerFactory.Create(_settings, IsDemoMode);
@@ -1449,52 +1465,49 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 LogActivity($"Warning: could not export audit CSV: {ex.Message}");
             }
 
-            if (report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded)
+            var effectiveAcct = report.Outcomes.FirstOrDefault(o => !o.Skipped && !string.IsNullOrWhiteSpace(o.AccountUsed))?.AccountUsed
+                ?? fallbackTargetAcct;
+
+            var passwordConfirmed = !report.WasDryRun &&
+                                    !report.LockBlocked &&
+                                    !IsDemoMode &&
+                                    passwordCopy is { Length: > 0 } &&
+                                    ((report.AdPasswordChangePerformed && report.AdPasswordChangeSucceeded) ||
+                                     (!report.AdPasswordChangePerformed && report.AdValidationPerformed && report.SucceededCount > 0));
+
+            var vaultSynced = false;
+            if (passwordConfirmed && !string.IsNullOrWhiteSpace(effectiveAcct))
             {
                 _adHealthCache.Clear();
-                var rotatedAcct = report.Outcomes.FirstOrDefault(o => !o.Skipped)?.AccountUsed;
-                if (!string.IsNullOrWhiteSpace(rotatedAcct))
+
+                // Update in-memory + remembered Connect As DPAPI credentials if they match the rotated/updated account
+                _remoteSession.UpdateMatchingPasswords(effectiveAcct, passwordCopy!);
+                RefreshRememberedCredentialsForAccount(effectiveAcct);
+
+                // Sync encrypted machine vault (vault.dpapi) if this VM manages the same AD account
+                var (synced, syncMsg) = Automation.TrySyncVaultAfterManualBatch(effectiveAcct, passwordCopy!);
+                vaultSynced = synced;
+                if (!string.IsNullOrWhiteSpace(syncMsg))
                 {
-                    // Re-encrypt remembered DPAPI credentials if the rotated account matches profile default or per-server overrides
-                    if (_isRemoteCredentialRemembered &&
-                        _remoteSession.HasCredentials &&
-                        AccountMatcher.Matches(_remoteSession.Username, rotatedAcct))
-                    {
-                        try
-                        {
-                            _credentialStore.Save(_remoteSession.Username, _remoteSession.Password.Span);
-                        }
-                        catch (Exception ex)
-                        {
-                            AppDiagnostics.Warn(nameof(MainViewModel), "Could not refresh saved DPAPI credential after rotation", ex);
-                        }
-                    }
-
-                    foreach (var srvRow in Servers)
-                    {
-                        if (srvRow.IsCustomAuthRemembered &&
-                            srvRow.HasCustomAuth &&
-                            AccountMatcher.Matches(srvRow.CustomAuthUsername, rotatedAcct))
-                        {
-                            try
-                            {
-                                var (ovUser, ovPwd) = _remoteSession.ResolveForServer(srvRow.Hostname);
-                                if (!string.IsNullOrWhiteSpace(ovUser) && !ovPwd.IsEmpty)
-                                {
-                                    _perServerCredentialStore.SaveServer(srvRow.Hostname, ovUser, ovPwd.Span);
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                AppDiagnostics.Warn(nameof(MainViewModel), $"Could not refresh per-server DPAPI login for '{srvRow.Hostname}' after rotation", ex);
-                            }
-                        }
-                    }
-
-                    await InspectAccountHealthAsync(rotatedAcct, forceLive: true);
+                    LastManualVaultSyncNote = syncMsg;
                 }
 
+                await InspectAccountHealthAsync(effectiveAcct, forceLive: true);
                 NotifyRemoteCredentialProperties();
+            }
+
+            if (sendServiceEmailReport && !report.WasDryRun && !report.LockBlocked && !IsDemoMode)
+            {
+                var autoReport = EmailReportFormatter.BuildFromManualBatchReport(
+                    report,
+                    effectiveAcct ?? string.Empty,
+                    Servers.Select(s => s.Model).ToList(),
+                    LastAuditFilePath,
+                    AdHealth,
+                    vaultSynced);
+
+                var (sent, mailMsg) = await Automation.SendManualBatchReportAsync(autoReport);
+                LastManualEmailReportNote = sent ? $"Sent ({mailMsg})" : $"Failed ({mailMsg})";
             }
 
             RecomputeSummaryCounters();
@@ -1512,9 +1525,89 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         finally
         {
+            if (passwordCopy is not null)
+            {
+                Array.Clear(passwordCopy, 0, passwordCopy.Length);
+            }
+
             IsBatchRunning = false;
             IsBusy = false;
         }
+    }
+
+    private void RefreshRememberedCredentialsForAccount(string accountName)
+    {
+        if (_isRemoteCredentialRemembered &&
+            _remoteSession.HasCredentials &&
+            AccountMatcher.Matches(_remoteSession.Username, accountName))
+        {
+            try
+            {
+                _credentialStore.Save(_remoteSession.Username, _remoteSession.Password.Span);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(nameof(MainViewModel), "Could not refresh saved DPAPI credential after rotation", ex);
+            }
+        }
+
+        foreach (var srvRow in Servers)
+        {
+            if (srvRow.IsCustomAuthRemembered &&
+                srvRow.HasCustomAuth &&
+                AccountMatcher.Matches(srvRow.CustomAuthUsername, accountName))
+            {
+                try
+                {
+                    var (ovUser, ovPwd) = _remoteSession.ResolveForServer(srvRow.Hostname);
+                    if (!string.IsNullOrWhiteSpace(ovUser) && !ovPwd.IsEmpty)
+                    {
+                        _perServerCredentialStore.SaveServer(srvRow.Hostname, ovUser, ovPwd.Span);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Warn(nameof(MainViewModel), $"Could not refresh per-server DPAPI login for '{srvRow.Hostname}' after rotation", ex);
+                }
+            }
+        }
+    }
+
+    private async Task SyncDesktopCredentialsFromVaultAfterRotationAsync(string rotatedAccount, string vaultFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(rotatedAccount) || string.IsNullOrWhiteSpace(vaultFilePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var vault = new MachineVaultStore(vaultFilePath, applyStrictAdminAcls: false);
+            if (vault.TryGetSecret(MachineVaultStore.SlotAdAccount, out var vaultedUser, out var pwdChars) &&
+                pwdChars.Length > 0)
+            {
+                try
+                {
+                    if (AccountMatcher.Matches(vaultedUser, rotatedAccount))
+                    {
+                        _remoteSession.UpdateMatchingPasswords(rotatedAccount, pwdChars);
+                        RefreshRememberedCredentialsForAccount(rotatedAccount);
+                        NotifyRemoteCredentialProperties();
+                    }
+                }
+                finally
+                {
+                    Array.Clear(pwdChars, 0, pwdChars.Length);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(MainViewModel), "Could not sync desktop credentials from vault after live rotation", ex);
+        }
+
+        _adHealthCache.Clear();
+        await InspectAccountHealthAsync(rotatedAccount, forceLive: true);
     }
 
     public async Task StartStoppedAutoServicesAsync()

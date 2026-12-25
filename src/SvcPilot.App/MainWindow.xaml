@@ -1173,6 +1173,12 @@
 
                             <!-- Service Action Buttons -->
                             <WrapPanel Margin="0,12,0,0">
+                                <Button Content="Rotate Now..."
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        IsEnabled="{Binding CanRunLiveRotation}"
+                                        Click="OnRotateNowClick"
+                                        ToolTip="Run a full live rotation now: change AD password, update &amp; restart affected services in wave order, update vault, verify after 60s, and email IT recipients"
+                                        Margin="0,0,8,4" />
                                 <Button Content="Start"
                                         Style="{StaticResource SecondaryButtonStyle}"
                                         Command="{Binding StartServiceCommand}"
@@ -1658,7 +1664,7 @@
 
                     <!-- Collapsible Diagnostics & Preflight Tools (Hidden by default; background updates stay enabled silently) -->
                     <Expander Header="Diagnostics &amp; Preflight Tools"
-                              IsExpanded="False"
+                              IsExpanded="{Binding IsDiagnosticsExpanded, Mode=TwoWay}"
                               FontSize="12.5"
                               FontWeight="SemiBold"
                               Foreground="{StaticResource TextMutedBrush}"

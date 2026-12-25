@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using SvcPilot.Core.Models;
 using SvcPilot.Core.Services;
@@ -29,11 +30,13 @@ public sealed class AutomationViewModel : ViewModelBase
     private readonly Action<string> _setGlobalStatus;
     private readonly Action<string> _logActivity;
     private readonly Action? _onStagedUpdateChanged;
+    private readonly Func<string, string, Task>? _onLiveRotationSucceeded;
 
     private AutomationConfig _loadedConfig = new();
     private bool _suppressDirtyTracking;
     private bool _hasUnsavedChanges;
     private bool _isRunningAction;
+    private bool _isDiagnosticsExpanded;
     private VmServiceInstanceOption? _selectedInstance;
 
     // Service & instance metadata
@@ -124,7 +127,8 @@ public sealed class AutomationViewModel : ViewModelBase
         Func<bool> getIsElevated,
         Action<string> setGlobalStatus,
         Action<string> logActivity,
-        Action? onStagedUpdateChanged = null)
+        Action? onStagedUpdateChanged = null,
+        Func<string, string, Task>? onLiveRotationSucceeded = null)
     {
         _getDesktopServers = getDesktopServers;
         _getDesktopTargetAccount = getDesktopTargetAccount;
@@ -132,6 +136,7 @@ public sealed class AutomationViewModel : ViewModelBase
         _setGlobalStatus = setGlobalStatus;
         _logActivity = logActivity;
         _onStagedUpdateChanged = onStagedUpdateChanged;
+        _onLiveRotationSucceeded = onLiveRotationSucceeded;
 
         Instances = new ObservableCollection<VmServiceInstanceOption>();
         Recipients = new ObservableCollection<string>();
@@ -252,6 +257,7 @@ public sealed class AutomationViewModel : ViewModelBase
             {
                 OnPropertyChanged(nameof(HasServiceExe));
                 OnPropertyChanged(nameof(ServiceExeMissing));
+                OnPropertyChanged(nameof(CanRunLiveRotation));
                 RaiseCommandStates();
             }
         }
@@ -352,8 +358,30 @@ public sealed class AutomationViewModel : ViewModelBase
 
     public bool HasConfigWarning => !string.IsNullOrWhiteSpace(_configWarning);
 
+    public int SyncedEnabledServersCount => _syncedEnabledServers;
+
     public string SyncedServersSummary =>
         $"{_syncedEnabledServers} enabled ({_syncedTotalServers} total) server(s) in {_loadedConfig.ServerInventoryPath}";
+
+    public bool CanRunLiveRotation => HasServiceExe && HasAdSecret && !IsRunningAction && !IsNotElevated;
+
+    public bool CanRelayBatchEmailReport =>
+        HasServiceExe &&
+        EmailEnabled &&
+        !string.IsNullOrWhiteSpace(SmtpHost) &&
+        !string.IsNullOrWhiteSpace(FromAddress) &&
+        Recipients.Count > 0;
+
+    public string BatchEmailSummary =>
+        CanRelayBatchEmailReport
+            ? $"{Recipients.Count} recipient(s) via {SmtpHost}"
+            : string.Empty;
+
+    public bool IsDiagnosticsExpanded
+    {
+        get => _isDiagnosticsExpanded;
+        set => SetProperty(ref _isDiagnosticsExpanded, value);
+    }
 
     // Vault badges
     public bool HasAdSecret
@@ -365,6 +393,7 @@ public sealed class AutomationViewModel : ViewModelBase
             {
                 OnPropertyChanged(nameof(AdSecretStatusText));
                 OnPropertyChanged(nameof(AdSecretSeverity));
+                OnPropertyChanged(nameof(CanRunLiveRotation));
             }
         }
     }
@@ -771,6 +800,7 @@ public sealed class AutomationViewModel : ViewModelBase
             if (SetProperty(ref _isRunningAction, value))
             {
                 OnPropertyChanged(nameof(IsNotRunningAction));
+                OnPropertyChanged(nameof(CanRunLiveRotation));
                 RaiseCommandStates();
             }
         }
@@ -1033,8 +1063,8 @@ public sealed class AutomationViewModel : ViewModelBase
                 AdVerifyBadgeText = string.Empty;
                 AdVerifyTooltip = string.Empty;
                 AdVerifyErrorText = string.Empty;
-                if (string.IsNullOrWhiteSpace(TargetAccount) ||
-                    TargetAccount.Equals(@"CONTOSO\svc_bi_prod", StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(username) &&
+                    !TargetAccount.Trim().Equals(username.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     TargetAccount = username.Trim();
                     autoSyncedConfig = true;
@@ -1045,7 +1075,8 @@ public sealed class AutomationViewModel : ViewModelBase
                 SmtpVerifyBadgeText = string.Empty;
                 SmtpVerifyTooltip = string.Empty;
                 SmtpVerifyErrorText = string.Empty;
-                if (string.IsNullOrWhiteSpace(SmtpUsername))
+                if (!string.IsNullOrWhiteSpace(username) &&
+                    !SmtpUsername.Trim().Equals(username.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     SmtpUsername = username.Trim();
                     autoSyncedConfig = true;
@@ -1484,6 +1515,7 @@ public sealed class AutomationViewModel : ViewModelBase
         }
 
         IsRunningAction = true;
+        IsDiagnosticsExpanded = true;
         ActionStatusBadge = $"Running {label}...";
         var sb = new StringBuilder();
         sb.AppendLine($"[{DateTime.Now:HH:mm:ss}] Running {label}...");
@@ -1511,6 +1543,178 @@ public sealed class AutomationViewModel : ViewModelBase
         finally
         {
             IsRunningAction = false;
+        }
+    }
+
+    /// <summary>
+    /// Executes a full live rotation via <c>SvcPilot.Service.exe --force-rotate</c> (AD password change,
+    /// wave rollout, machine vault update, 60s verification, and IT email report) while keeping
+    /// <c>SvcPilot.exe</c> 100% offline.
+    /// </summary>
+    public async Task<(bool Succeeded, string Summary)> RunLiveRotationAsync()
+    {
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            return (false, "Run as Administrator to save configuration changes before rotating.");
+        }
+
+        IsRunningAction = true;
+        IsDiagnosticsExpanded = true;
+        ActionStatusBadge = "Rotating now...";
+        var sb = new StringBuilder();
+        sb.AppendLine($"[{DateTime.Now:HH:mm:ss}] Starting full live rotation (--force-rotate)...");
+        ActionOutputText = sb.ToString();
+
+        try
+        {
+            var args = $"--force-rotate --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, fullOutput) = await VmServiceController.RunServiceCliAsync(
+                _serviceExePath,
+                args,
+                line => AppendOutputThreadSafe(sb, line));
+
+            var summaryLine = fullOutput
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(l => l.Trim())
+                .FirstOrDefault(l => l.StartsWith("Summary", StringComparison.OrdinalIgnoreCase))
+                ?? (exitCode == 0 ? "Rotation completed successfully." : $"Rotation finished with exit code {exitCode}.");
+
+            ActionStatusBadge = exitCode == 0 ? "Rotation: Succeeded" : $"Rotation: Attention (exit {exitCode})";
+            _setGlobalStatus(summaryLine);
+            _logActivity($"VM Automation — {summaryLine}");
+            LoadConfigAndStatus();
+
+            if (_onLiveRotationSucceeded is not null && !string.IsNullOrWhiteSpace(_loadedConfig.TargetAccount))
+            {
+                try
+                {
+                    await _onLiveRotationSucceeded(_loadedConfig.TargetAccount, _loadedConfig.VaultFilePath);
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnostics.Warn(nameof(AutomationViewModel), "Post-rotation desktop credential sync failed", ex);
+                }
+            }
+
+            return (exitCode == 0, summaryLine);
+        }
+        catch (Exception ex)
+        {
+            AppendOutputThreadSafe(sb, $"ERROR: {ex.Message}");
+            ActionStatusBadge = "Rotation: Error";
+            return (false, ex.Message);
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
+    /// <summary>
+    /// Keeps <c>vault.dpapi</c> in sync when an admin updates or rotates the same AD account manually
+    /// from the Desktop Services tab.
+    /// </summary>
+    public (bool Synced, string Message) TrySyncVaultAfterManualBatch(string rotatedAccount, ReadOnlySpan<char> newPasswordChars)
+    {
+        if (string.IsNullOrWhiteSpace(rotatedAccount) || newPasswordChars.IsEmpty)
+        {
+            return (false, string.Empty);
+        }
+
+        if (!_getIsElevated())
+        {
+            return (false, "Skipped machine vault sync (not running as Administrator).");
+        }
+
+        var vaultPath = _loadedConfig.VaultFilePath;
+        if (string.IsNullOrWhiteSpace(vaultPath) || !File.Exists(_configFilePath))
+        {
+            return (false, string.Empty);
+        }
+
+        var matchesConfiguredTarget =
+            (!string.IsNullOrWhiteSpace(_loadedConfig.TargetAccount) &&
+             AccountMatcher.Matches(_loadedConfig.TargetAccount, rotatedAccount)) ||
+            (HasAdSecret && AccountMatcher.Matches(_adSecretUser, rotatedAccount));
+
+        if (!matchesConfiguredTarget)
+        {
+            return (false, string.Empty);
+        }
+
+        try
+        {
+            var vault = new MachineVaultStore(vaultPath);
+            var effectiveUser = !string.IsNullOrWhiteSpace(_loadedConfig.TargetAccount)
+                ? _loadedConfig.TargetAccount.Trim()
+                : rotatedAccount.Trim();
+            vault.SetSecret(MachineVaultStore.SlotAdAccount, effectiveUser, newPasswordChars);
+
+            if (vault.TryGetSecret(MachineVaultStore.SlotConnectAs, out var connectUser, out var connectPwd))
+            {
+                Array.Clear(connectPwd, 0, connectPwd.Length);
+                if (AccountMatcher.Matches(connectUser, rotatedAccount))
+                {
+                    vault.SetSecret(MachineVaultStore.SlotConnectAs, connectUser, newPasswordChars);
+                }
+            }
+
+            LoadConfigAndStatus();
+            _logActivity($"Synced updated password for '{effectiveUser}' into machine vault ({vaultPath}).");
+            return (true, $"Machine vault updated for '{effectiveUser}'.");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(AutomationViewModel), "Could not sync machine vault after manual batch", ex);
+            return (false, $"Could not update machine vault: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Relays a non-sensitive batch report JSON to <c>SvcPilot.Service.exe --send-batch-report</c>
+    /// so IT email alerts work after manual desktop runs while keeping <c>SvcPilot.exe</c> 100% offline.
+    /// </summary>
+    public async Task<(bool Sent, string Message)> SendManualBatchReportAsync(AutomationRunReport report)
+    {
+        if (!CanRelayBatchEmailReport)
+        {
+            return (false, "Service email notifications are not configured.");
+        }
+
+        if (HasUnsavedChanges && _getIsElevated())
+        {
+            SaveConfiguration(showBanner: false);
+        }
+
+        var tempPath = Path.Combine(Path.GetTempPath(), $"svcpilot-batch-report-{Guid.NewGuid():N}.json");
+        try
+        {
+            var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(tempPath, json, Encoding.UTF8);
+
+            var args = $"--send-batch-report \"{tempPath}\" --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+            var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+            var line = ExtractFirstNonEmptyLine(output);
+
+            if (exitCode == 0)
+            {
+                var clean = StripPrefix(line, "SENT:");
+                _logActivity($"Batch email report: {clean}");
+                return (true, clean);
+            }
+
+            var err = StripPrefix(line, "FAILED:");
+            _logActivity($"Batch email report failed: {err}");
+            return (false, err);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(AutomationViewModel), "Could not relay batch email report via SvcPilot.Service.exe", ex);
+            return (false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
         }
     }
 

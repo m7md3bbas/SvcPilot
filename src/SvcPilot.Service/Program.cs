@@ -57,6 +57,11 @@ internal static class Program
             return await RunTestEmailAsync(configStore);
         }
 
+        if (HasFlag(args, "--send-batch-report"))
+        {
+            return await RunSendBatchReportAsync(configStore, GetArgValue(args, "--send-batch-report"));
+        }
+
         if (HasFlag(args, "--verify-ad-auth"))
         {
             return await RunVerifyAdAuthAsync(configStore);
@@ -295,6 +300,88 @@ internal static class Program
 
         Console.Error.WriteLine($"FAILED: {message}");
         return 1;
+    }
+
+    private static async Task<int> RunSendBatchReportAsync(AutomationConfigStore configStore, string? reportPath)
+    {
+        if (string.IsNullOrWhiteSpace(reportPath) || !File.Exists(reportPath))
+        {
+            Console.Error.WriteLine("FAILED: Batch report JSON file was not found.");
+            return 1;
+        }
+
+        AutomationRunReport? report;
+        try
+        {
+            var json = await File.ReadAllTextAsync(reportPath);
+            report = JsonSerializer.Deserialize<AutomationRunReport>(json, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"FAILED: Could not read batch report JSON: {ex.Message}");
+            return 1;
+        }
+
+        if (report is null)
+        {
+            Console.Error.WriteLine("FAILED: Batch report JSON was empty.");
+            return 1;
+        }
+
+        var config = configStore.LoadOrCreateDefault();
+        var vault = new MachineVaultStore(config.VaultFilePath, applyStrictAdminAcls: false);
+        var notifier = new SmtpEmailNotifier(vault);
+
+        char[] pwdChars = Array.Empty<char>();
+        try
+        {
+            if (config.Email.IncludeNewPasswordInEmail &&
+                report.AdPasswordRotated &&
+                vault.TryGetSecret(MachineVaultStore.SlotAdAccount, out var vaultedUser, out var candidatePwd) &&
+                candidatePwd.Length > 0)
+            {
+                if (AccountMatcher.Matches(vaultedUser, report.TargetAccount))
+                {
+                    pwdChars = candidatePwd;
+                }
+                else
+                {
+                    Array.Clear(candidatePwd, 0, candidatePwd.Length);
+                }
+            }
+
+            WindowsEventAudit.WriteCycleReport(report);
+
+            if (!config.Email.Enabled)
+            {
+                Console.WriteLine("SKIPPED: Email notifications are disabled in automation.json.");
+                return 0;
+            }
+
+            var (sent, message) = await notifier.SendReportAsync(
+                config,
+                report,
+                pwdChars.Length > 0 ? pwdChars.AsMemory() : ReadOnlyMemory<char>.Empty);
+
+            if (sent)
+            {
+                Console.WriteLine($"SENT: {message}");
+                return 0;
+            }
+
+            Console.Error.WriteLine($"FAILED: {message}");
+            return 1;
+        }
+        finally
+        {
+            if (pwdChars.Length > 0)
+            {
+                Array.Clear(pwdChars, 0, pwdChars.Length);
+            }
+        }
     }
 
     private static async Task<int> RunTestEmailAsync(AutomationConfigStore configStore)
@@ -677,6 +764,7 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --verify-ad-auth        Read-only live AD login & password expiry verification");
         sb.AppendLine("  SvcPilot.Service.exe --verify-smtp-auth      Live SMTP TLS + AUTH LOGIN verification (sends no email)");
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
+        sb.AppendLine("  SvcPilot.Service.exe --send-batch-report <json> Send IT email report for a completed manual desktop batch");
         sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
         sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");
         sb.AppendLine("  --config <path>                              Custom automation.json path (for multi-AD instances)");

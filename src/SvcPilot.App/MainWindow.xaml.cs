@@ -475,7 +475,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        var dialog = new BatchUpdateDialog(selected, _viewModel.IsDemoMode, defaultDryRun, _viewModel.RemoteSession)
+        var dialog = new BatchUpdateDialog(
+            selected,
+            _viewModel.IsDemoMode,
+            defaultDryRun,
+            _viewModel.RemoteSession,
+            canSendEmailReport: _viewModel.Automation.CanRelayBatchEmailReport,
+            emailReportSummary: _viewModel.Automation.BatchEmailSummary)
         {
             Owner = this
         };
@@ -485,7 +491,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var report = await _viewModel.RunBatchUpdateAsync(dialog.BuiltRequest);
+        var report = await _viewModel.RunBatchUpdateAsync(dialog.BuiltRequest, sendServiceEmailReport: dialog.SendEmailReport);
 
         if (report.LockBlocked)
         {
@@ -525,6 +531,12 @@ public partial class MainWindow : Window
             (report.AdValidationPerformed && string.IsNullOrWhiteSpace(report.AdPasswordChangeMessage)
                 ? $"\nAD Pre-Check: {report.AdValidationMessage}"
                 : string.Empty) +
+            (!string.IsNullOrWhiteSpace(_viewModel.LastManualVaultSyncNote)
+                ? $"\nMachine Vault: {_viewModel.LastManualVaultSyncNote}"
+                : string.Empty) +
+            (!string.IsNullOrWhiteSpace(_viewModel.LastManualEmailReportNote)
+                ? $"\nEmail Report: {_viewModel.LastManualEmailReportNote}"
+                : string.Empty) +
             (!string.IsNullOrWhiteSpace(_viewModel.LastAuditFilePath)
                 ? $"\n\nAudit CSV saved to:\n{_viewModel.LastAuditFilePath}"
                 : string.Empty);
@@ -535,6 +547,67 @@ public partial class MainWindow : Window
             report.WasDryRun ? "Dry-Run Summary" : "Batch Update Summary",
             MessageBoxButton.OK,
             report.FailedCount > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    }
+
+    private async void OnRotateNowClick(object sender, RoutedEventArgs e)
+    {
+        var auto = _viewModel.Automation;
+        if (!auto.CanRunLiveRotation)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(auto.TargetAccount))
+        {
+            MessageBox.Show(
+                this,
+                "Configure a Target AD Service Account before running a live rotation.",
+                "Rotate Now",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (auto.SyncedEnabledServersCount == 0)
+        {
+            MessageBox.Show(
+                this,
+                "No enabled servers are synced to the automation service yet. Click 'Sync Desktop Servers' first.",
+                "Rotate Now",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var emailNote = auto.CanRelayBatchEmailReport
+            ? $"Yes ({auto.BatchEmailSummary})"
+            : "Disabled";
+
+        var confirm = MessageBox.Show(
+            this,
+            $"Run a full LIVE password rotation now?\n\n" +
+            $"Account: {auto.TargetAccount}\n" +
+            $"Managed Servers: {auto.SyncedEnabledServersCount} enabled server(s)\n" +
+            $"Restart Services: {(auto.RestartAffectedServices ? "Yes (wave order + 60s verification)" : "No")}\n" +
+            $"IT Email Report: {emailNote}\n\n" +
+            "SvcPilot will verify all servers are reachable before touching Active Directory, generate a new 20-char strong password, update the machine vault, propagate credentials in wave order, and send the audit report.",
+            "Confirm Live Rotation Now",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        var (succeeded, summary) = await auto.RunLiveRotationAsync();
+        MessageBox.Show(
+            this,
+            summary,
+            succeeded ? "Rotation Complete" : "Rotation Attention Required",
+            MessageBoxButton.OK,
+            succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
     private void OnBrowseServiceExeClick(object sender, RoutedEventArgs e)

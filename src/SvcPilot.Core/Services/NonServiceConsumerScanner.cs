@@ -88,7 +88,7 @@ public sealed class WmiNonServiceConsumerScanner : INonServiceConsumerScanner
 
             using var searcher = new ManagementObjectSearcher(
                 scope,
-                new ObjectQuery("SELECT TaskName, TaskPath, Principal FROM MSFT_ScheduledTask"),
+                new ObjectQuery("SELECT TaskName, TaskPath, State, Principal FROM MSFT_ScheduledTask"),
                 WmiConnectionFactory.CreateQueryOptions());
             using var tasks = searcher.Get();
 
@@ -106,6 +106,13 @@ public sealed class WmiNonServiceConsumerScanner : INonServiceConsumerScanner
                     {
                         var userId = principal["UserId"]?.ToString();
                         if (string.IsNullOrWhiteSpace(userId) || !AccountMatcher.Matches(userId, targetAccount))
+                        {
+                            continue;
+                        }
+
+                        // Skip disabled tasks and interactive-only logon tasks (e.g., OneDrive, User_Feed_Synchronization)
+                        // which do not store a password and cannot trigger AD lockouts after rotation.
+                        if (!ShouldFlagScheduledTask(principal["LogonType"], task["State"]))
                         {
                             continue;
                         }
@@ -137,6 +144,76 @@ public sealed class WmiNonServiceConsumerScanner : INonServiceConsumerScanner
             AppDiagnostics.Warn(nameof(WmiNonServiceConsumerScanner), $"Scheduled Task scan skipped on '{host}'", ex);
             result.Warnings.Add($"Scheduled Task scan skipped on '{host}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Returns true only when an enabled Scheduled Task stores credentials that could trigger AD
+    /// lockouts after password rotation (<c>LogonType</c> 1 = Password or 6 = InteractiveTokenOrPassword).
+    /// Disabled tasks (<c>State</c> 1) and interactive-only tasks (<c>LogonType</c> 3, such as OneDrive
+    /// or User_Feed_Synchronization) are ignored. Unknown/missing logon types fail safe (flagged).
+    /// </summary>
+    public static bool ShouldFlagScheduledTask(object? rawLogonType, object? rawState)
+    {
+        if (IsDisabledTaskState(rawState))
+        {
+            return false;
+        }
+
+        if (rawLogonType is null)
+        {
+            return true;
+        }
+
+        var text = rawLogonType.ToString()?.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (int.TryParse(text, out var numericType))
+        {
+            return numericType switch
+            {
+                1 => true,  // TASK_LOGON_PASSWORD
+                6 => true,  // TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD
+                0 or 2 or 3 or 4 or 5 => false, // None, S4U, InteractiveToken, Group, ServiceAccount
+                _ => true   // Fail safe on unrecognized enum values
+            };
+        }
+
+        if (text.Equals("Password", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("InteractiveTokenOrPassword", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (text.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("S4U", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("InteractiveToken", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("Group", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("ServiceAccount", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsDisabledTaskState(object? rawState)
+    {
+        if (rawState is null)
+        {
+            return false;
+        }
+
+        var text = rawState.ToString()?.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return (int.TryParse(text, out var num) && num == 1) ||
+               text.Equals("Disabled", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void ScanIisAppPools(

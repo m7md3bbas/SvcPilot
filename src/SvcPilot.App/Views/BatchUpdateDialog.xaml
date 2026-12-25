@@ -248,6 +248,12 @@
                 <CheckBox x:Name="CanaryCheck"
                           Content="Canary mode: apply to first server only before rolling out to all"
                           FontSize="12.5" />
+
+                <CheckBox x:Name="SendEmailReportCheck"
+                          Content="Send IT email report via SvcPilot Service"
+                          FontSize="12.5"
+                          Margin="0,7,0,0"
+                          Visibility="Collapsed" />
             </StackPanel>
         </Border>
 

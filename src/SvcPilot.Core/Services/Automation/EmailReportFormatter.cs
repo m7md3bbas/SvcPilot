@@ -36,10 +36,13 @@ public static class EmailReportFormatter
 
         return report.Status switch
         {
-            AutomationRunStatus.Succeeded =>
-                $"[SvcPilot OK] Password rotated & {report.ServicesSucceeded} service(s) verified Running — {acct}",
+            AutomationRunStatus.Succeeded => report.AdPasswordRotated
+                ? (report.PostVerificationPerformed
+                    ? $"[SvcPilot OK] Password rotated & {report.ServicesSucceeded} service(s) verified Running — {acct}"
+                    : $"[SvcPilot OK] Password rotated & {report.ServicesSucceeded} service(s) updated — {acct}")
+                : $"[SvcPilot OK] {report.ServicesSucceeded} service(s) updated — {acct}",
             AutomationRunStatus.PartialFailure =>
-                $"[SvcPilot ACTION REQUIRED] {report.ServicesFailed} service failure(s) after rotation — {acct}",
+                $"[SvcPilot ACTION REQUIRED] {report.ServicesFailed} service failure(s) after {(report.AdPasswordRotated ? "rotation" : "update")} — {acct}",
             AutomationRunStatus.AbortedBeforeAdChange =>
                 $"[SvcPilot ABORTED] Rotation skipped before AD change — {acct}",
             AutomationRunStatus.EmergencyAlertSent =>
@@ -68,7 +71,11 @@ public static class EmailReportFormatter
                 ? ("#FEF2F2", "#FECACA", "#991B1B", "Incomplete Rotation Job — Automatic Reconciliation Still Has Pending Services")
             : report.Status switch
         {
-            AutomationRunStatus.Succeeded => ("#ECFDF5", "#A7F3D0", "#065F46", "Rotation Complete — All Services Verified Running"),
+            AutomationRunStatus.Succeeded => report.AdPasswordRotated
+                ? ("#ECFDF5", "#A7F3D0", "#065F46", report.PostVerificationPerformed
+                    ? "Rotation Complete — All Services Verified Running"
+                    : "Rotation Complete — All Services Updated")
+                : ("#ECFDF5", "#A7F3D0", "#065F46", "Batch Update Complete — All Services Updated"),
             AutomationRunStatus.PartialFailure => ("#FEF2F2", "#FECACA", "#991B1B", "Action Required — One or More Services Failed"),
             AutomationRunStatus.AbortedBeforeAdChange => ("#FFFBEB", "#FDE68A", "#92400E", "Rotation Aborted Safely Before Changing Active Directory"),
             AutomationRunStatus.EmergencyAlertSent => ("#FFFBEB", "#FDE68A", "#92400E", "Urgent — Service Account Password Expiring Soon"),
@@ -94,7 +101,7 @@ public static class EmailReportFormatter
 
         AppendKvRow(sb, "Run Time", $"{report.StartedAt:yyyy-MM-dd HH:mm:ss} → {report.CompletedAt:HH:mm:ss} ({Math.Max(1, (int)(report.CompletedAt - report.StartedAt).TotalSeconds)}s)");
         AppendKvRow(sb, "AD Password Changed", report.AdPasswordRotated
-            ? "Yes (20-char Strong password)"
+            ? (report.PostVerificationPerformed ? "Yes (20-char Strong password)" : "Yes")
             : (report.WasReconciliationResume ? "No (reusing previously rotated password from vault)" : "No (AD untouched)"));
         if (report.NextPasswordExpiresOn is DateTime nextExp)
         {
@@ -244,6 +251,90 @@ public static class EmailReportFormatter
         sb.AppendLine("<p style=\"color:#9CA3AF;font-size:11px;margin-top:16px;\">Sent automatically by SvcPilot Automation Service (passive read-only update check — you will not be alerted again for this version).</p>");
         sb.AppendLine("</body></html>");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Converts a completed manual Desktop <see cref="BatchUpdateReport"/> into a non-sensitive
+    /// <see cref="AutomationRunReport"/> (containing zero passwords) so <c>SvcPilot.Service.exe</c>
+    /// can email IT recipients and audit the run while keeping <c>SvcPilot.exe</c> 100% offline.
+    /// </summary>
+    public static AutomationRunReport BuildFromManualBatchReport(
+        BatchUpdateReport batchReport,
+        string targetAccount,
+        IReadOnlyList<TargetServer> servers,
+        string? auditCsvPath,
+        AccountHealthInfo? updatedAdHealth,
+        bool vaultSynced)
+    {
+        var touchedServers = batchReport.Outcomes
+            .Select(o => o.ServerName)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+
+        var adRotated = batchReport.AdPasswordChangePerformed && batchReport.AdPasswordChangeSucceeded;
+        var abortedBeforeAd = batchReport.LockBlocked ||
+            (batchReport.AdPasswordChangePerformed && !batchReport.AdPasswordChangeSucceeded);
+
+        var status = abortedBeforeAd
+            ? AutomationRunStatus.AbortedBeforeAdChange
+            : (batchReport.FailedCount == 0 && !batchReport.CircuitBreakerTripped
+                ? AutomationRunStatus.Succeeded
+                : AutomationRunStatus.PartialFailure);
+
+        var report = new AutomationRunReport
+        {
+            StartedAt = batchReport.StartedAt,
+            CompletedAt = batchReport.CompletedAt,
+            TargetAccount = targetAccount,
+            Status = status,
+            AdPasswordRotated = adRotated,
+            VaultUpdatedAfterRotation = vaultSynced,
+            TotalServersChecked = touchedServers,
+            TotalServicesTargeted = batchReport.TotalTargeted,
+            ServicesSucceeded = batchReport.SucceededCount,
+            ServicesFailed = batchReport.FailedCount,
+            ServicesSkippedGmsa = batchReport.SkippedCount,
+            WavesExecuted = batchReport.WavesExecuted,
+            TotalRetries = batchReport.TotalRetryCount,
+            CircuitBreakerTripped = batchReport.CircuitBreakerTripped,
+            CircuitBreakerReason = batchReport.CircuitBreakerReason,
+            AuditCsvPath = auditCsvPath,
+            NextPasswordExpiresOn = updatedAdHealth?.IsFound == true ? updatedAdHealth.PasswordExpiresOn : null,
+            DaysUntilPasswordExpires = updatedAdHealth?.IsFound == true ? updatedAdHealth.DaysUntilPasswordExpires : null
+        };
+
+        var labelByHost = servers
+            .GroupBy(s => s.Hostname, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().EffectiveLabel, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var failed in batchReport.Outcomes.Where(o => !o.Success && !o.Skipped))
+        {
+            report.Failures.Add(new ServiceFailureDetail
+            {
+                ServerName = failed.ServerName,
+                ServerLabel = labelByHost.TryGetValue(failed.ServerName, out var lbl) ? lbl : failed.ServerName,
+                Wave = TargetServer.NormalizeWave(failed.ExecutionWave),
+                ServiceName = failed.ServiceName,
+                DisplayName = failed.DisplayName,
+                CurrentState = failed.AfterState,
+                Attempts = Math.Max(1, failed.Attempts),
+                ErrorMessage = failed.Message,
+                SuggestedAction = BuildSuggestedAction(failed.Message)
+            });
+        }
+
+        report.Summary = status switch
+        {
+            AutomationRunStatus.AbortedBeforeAdChange =>
+                $"Manual update aborted before changing AD for '{targetAccount}': {(batchReport.LockBlocked ? batchReport.LockStatusMessage : batchReport.AdPasswordChangeMessage)}",
+            AutomationRunStatus.Succeeded =>
+                $"{(adRotated ? "Manual rotation" : "Manual credential update")} completed for '{targetAccount}' from {Environment.MachineName}. {batchReport.SucceededCount} service(s) across {touchedServers} server(s) updated{(vaultSynced ? " and machine vault synced" : string.Empty)}.",
+            _ =>
+                $"{(adRotated ? "Manual rotation" : "Manual credential update")} for '{targetAccount}' from {Environment.MachineName} finished with {batchReport.FailedCount} failure(s) ({batchReport.SucceededCount}/{batchReport.TotalTargeted} succeeded)."
+        };
+
+        return report;
     }
 
     public static string BuildSuggestedAction(string errorMessage)

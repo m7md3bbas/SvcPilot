@@ -12,6 +12,7 @@ public partial class BatchUpdateDialog : Window
     private readonly bool _isDemoMode;
     private readonly RemoteCredentialSession? _remoteSession;
     private readonly int _serverCount;
+    private readonly bool _canSendEmailReport;
     private bool _isPasswordRevealed;
     private bool _syncingPasswordInput;
 
@@ -21,17 +22,21 @@ public partial class BatchUpdateDialog : Window
     private static readonly SolidColorBrush StrongBrush = CreateFrozenBrush("#15803D");
 
     public BatchUpdateRequest? BuiltRequest { get; private set; }
+    public bool SendEmailReport { get; private set; }
 
     public BatchUpdateDialog(
         IReadOnlyList<ServiceItem> selectedServices,
         bool isDemoMode,
         bool defaultDryRun = false,
-        RemoteCredentialSession? remoteSession = null)
+        RemoteCredentialSession? remoteSession = null,
+        bool canSendEmailReport = false,
+        string? emailReportSummary = null)
     {
         InitializeComponent();
         _selectedServices = selectedServices;
         _isDemoMode = isDemoMode;
         _remoteSession = remoteSession;
+        _canSendEmailReport = canSendEmailReport && !isDemoMode;
 
         _serverCount = selectedServices
             .Select(s => s.ServerName)
@@ -76,6 +81,16 @@ public partial class BatchUpdateDialog : Window
             : remoteSession?.HasCredentials == true
                 ? $"LIVE MODE active: Authenticating remote servers as '{remoteSession.Username}'{overrideSuffix} (Local Machine uses your Windows login)."
                 : $"LIVE MODE active: Changes will be applied using your current Windows credentials{overrideSuffix}.";
+
+        if (_canSendEmailReport)
+        {
+            SendEmailReportCheck.Visibility = Visibility.Visible;
+            SendEmailReportCheck.IsChecked = !defaultDryRun;
+            if (!string.IsNullOrWhiteSpace(emailReportSummary))
+            {
+                SendEmailReportCheck.ToolTip = $"Relays the completion summary and audit CSV to {emailReportSummary} through SvcPilot.Service.exe.";
+            }
+        }
 
         DryRunCheck.IsChecked = defaultDryRun;
         UpdateUiState();
@@ -134,6 +149,15 @@ public partial class BatchUpdateDialog : Window
             ValidateAdCheck.IsEnabled = true;
             CanaryCheck.IsEnabled = true;
             CanaryCheck.ToolTip = null;
+        }
+
+        if (_canSendEmailReport)
+        {
+            SendEmailReportCheck.IsEnabled = !isDryRun;
+            if (isDryRun)
+            {
+                SendEmailReportCheck.IsChecked = false;
+            }
         }
 
         ExecuteButton.Content = isDryRun
@@ -530,6 +554,7 @@ public partial class BatchUpdateDialog : Window
             Resilience = resilience
         };
 
+        SendEmailReport = _canSendEmailReport && !isDryRun && SendEmailReportCheck.IsChecked == true;
         ClearAllPasswordBoxes();
         DialogResult = true;
     }
