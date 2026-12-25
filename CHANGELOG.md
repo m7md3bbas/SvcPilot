@@ -2,6 +2,16 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.5.1] - 2026-12-25
+### Fixed & Hardened
+- **Ambiguous AD Password Change Protection:** When `ChangePassword` fails after a transient DC drop, `ActiveDirectoryService` checks whether the fallback DC already accepted the new password, and `AutomationCycleRunner` verifies the old vs. pending password against AD before ever deleting `ad_account_pending` — preventing password loss on mid-call network drops.
+- **SQL Server WMI Return Code Decoding:** `WmiServiceUpdater` now decodes decimal Win32 HRESULTs from `SqlService.SetServiceAccount` (e.g., `2147942405` / `0x80070005` Access Denied, `2147943469` / `1069` Logon Failure, `2147943726` / `1326` Bad Password, `2147944309` / `1909` Locked Out) and sets an explicit 120s WMI invoke timeout so auth errors immediately trip the Auth Circuit Breaker with zero retries.
+- **Reconciliation & Non-Prod Wave Isolation:** Reconciliation passes now disable the cross-wave breaker so a persistent single-service failure in Wave 1 cannot permanently block Wave 2/3 servers from receiving the already-rotated password; `WaveAutoClassifier` also places non-production (`Test`, `Dev`, `UAT`, `QA`, `Staging`, `Lab`) hosts into Wave 3 to protect Production Wave 1.
+- **LocalSystem Crash Recovery Bind Credentials:** `PendingAdChange` crash recovery now binds to AD with `SlotConnectAs` or candidate account credentials instead of `null`, preventing anonymous/machine-account lookup failures under `NT AUTHORITY\SYSTEM`.
+- **Pending Service Transitions & Multi-Level Dependents:** Service restarts now wait up to 30s for `Start Pending` / `Stop Pending` states to settle before issuing `StopService`, and recursively traverse dependent service trees (stopping deepest grandchildren first, starting parents first, with cycle protection).
+- **Clean Self-Upgrade Shutdown:** Both `StagedUpdateManager` and `installer/SvcPilot.iss` now stop `SvcPilotService` (and extra multi-AD instances) and wait up to 15–20s for full process exit before overwriting binaries.
+- **`pwdLastSet = 0` Critical Detection:** Accounts with *User must change password at next logon* checked are now surfaced as `Critical` in `AccountHealthInfo`, `--preflight-check`, and `RotationScheduleEvaluator`.
+
 ## [2.5.0] - 2026-12-25
 ### Added
 - **1-Click `Rotate Now...` in VM Automation:** Trigger a full live rotation directly from the UI (with confirmation dialog and live streaming output) — verifies all servers are reachable before touching AD, generates a 20-char strong password, propagates updates in wave order, updates `vault.dpapi` and matching desktop Connect As credentials, runs 60-second verification, and emails IT recipients.

@@ -7,9 +7,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>SvcPilot.Service</AssemblyName>
     <RootNamespace>SvcPilot.Service</RootNamespace>
-    <Version>2.5.0</Version>
-    <AssemblyVersion>2.5.0.0</AssemblyVersion>
-    <FileVersion>2.5.0.0</FileVersion>
+    <Version>2.5.1</Version>
+    <AssemblyVersion>2.5.1.0</AssemblyVersion>
+    <FileVersion>2.5.1.0</FileVersion>
     <Company>SvcPilot Contributors</Company>
     <Product>SvcPilot Automation Service</Product>
     <Description>Headless Windows Service for unattended scheduled service-account rotation, cross-server waves, post-rotation verification, and IT email alerting.</Description>
