@@ -82,9 +82,9 @@ See [SECURITY.md](SECURITY.md) for the complete security policy:
 ## Quick Start
 
 ### Option A — Download Pro Windows Installer *(Recommended)*
-1. Download **`SvcPilot-Setup-v2.4.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.4.0-win-x64.zip` if you prefer zero-install use).
+1. Download **`SvcPilot-Setup-v2.5.0-win-x64.exe`** from [**GitHub Releases**](https://github.com/m7md3bbas/SvcPilot/releases/latest) (or grab the portable `SvcPilot-v2.5.0-win-x64.zip` if you prefer zero-install use).
 2. Verify the download hash against `SHA256SUMS.txt`.
-3. Run **`SvcPilot-Setup-v2.4.0-win-x64.exe`** and choose:
+3. Run **`SvcPilot-Setup-v2.5.0-win-x64.exe`** and choose:
    - **Management VM:** installs SvcPilot + starts the self-healing `SvcPilotService` Windows Service, creates your Desktop shortcut, and automatically opens the guided **4-Step VM Automation Setup Wizard** (AD vault, Friday schedule, Outlook test email, and read-only preflight check).
    - **Admin Workstation Only:** installs the 100% offline Desktop app with a Desktop shortcut (no background service).
 4. **Automatic Background Updates:** On Management VMs, `SvcPilotService` automatically checks for new releases, downloads and SHA-256-verifies the installer in the background (no email spam), and displays a 1-click **`Update ready — Restart to Update`** card in the sidebar. For batch fleet rollouts across multiple VMs, you can also push from your laptop using `scripts\Update-SvcPilotRemote.ps1`.

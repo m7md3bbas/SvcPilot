@@ -2,6 +2,20 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.5.0] - 2026-12-25
+### Added
+- **1-Click `Rotate Now...` in VM Automation:** Trigger a full live rotation directly from the UI (with confirmation dialog and live streaming output) — verifies all servers are reachable before touching AD, generates a 20-char strong password, propagates updates in wave order, updates `vault.dpapi` and matching desktop Connect As credentials, runs 60-second verification, and emails IT recipients.
+- **Manual Batch Vault Sync & Offline-Safe IT Email Relay (`--send-batch-report`):**
+  - Manual runs from **Services → Update Credentials...** automatically sync updated passwords into `C:\ProgramData\SvcPilot\vault.dpapi` (when elevated and matching the configured automation account) and refresh remembered **Connect As** DPAPI credentials.
+  - Added an optional **Send IT email report via SvcPilot Service** checkbox in the batch dialog that relays a non-sensitive summary JSON + Audit CSV to `SvcPilot.Service.exe --send-batch-report` while keeping `SvcPilot.exe` 100% offline.
+- **Authenticode Publisher Pinning & Code Signing Pipeline:**
+  - Added offline Authenticode signature verification (`InstallerSignatureVerifier`), publisher thumbprint pinning (`UpdateCheck.TrustedPublisherThumbprints` / `RequireSignedInstaller`, fail-closed on malformed pins), and `SvcPilot.Service.exe --inspect-signature <file>`.
+  - Added `scripts\Sign-SvcPilotFiles.ps1`, `-TrustedPublisherThumbprint` support in `scripts\Update-SvcPilotRemote.ps1`, and optional CI signing in `.github/workflows/release.yml`.
+- **Operations & Recovery Runbook:** Added [docs/ROLLBACK-RUNBOOK.md](docs/ROLLBACK-RUNBOOK.md) and bundled it into the installer and service release packages.
+### Improved
+- **Smarter Scheduled Task Lockout Filter:** Preflight consumer scanning now ignores disabled tasks and interactive-only logon tasks (such as `OneDrive` and `User_Feed_Synchronization`) so `[LockoutRisk]` alerts highlight only tasks that actually store passwords (`LogonType` Password / InteractiveTokenOrPassword).
+- **Automatic Vault-to-Config Sync:** Saving a new AD or SMTP account under **Stored Credentials** now automatically updates **Target AD Service Account** and **SMTP Username** so form fields and `vault.dpapi` stay in sync.
+
 ## [2.4.0] - 2026-12-24
 ### Added
 - **1-Click `Auto-Assign Waves` (`WaveAutoClassifier`):** Automatically classifies scanned servers into Wave 1 (DB — SQL Server Engine/Agent), Wave 2 (App — Dynamics AX AOS, SSRS, SSIS, SSAS, Management Reporter), and Wave 3 (Edge — IIS, connectors, custom workers), skipping unscanned hosts while preserving manual overrides.

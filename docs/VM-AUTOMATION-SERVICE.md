@@ -6,7 +6,7 @@
 > Keeping SMTP email alerting exclusively inside `SvcPilot.Service.exe` keeps the portable `SvcPilot.exe` desktop app **100% offline**.
 
 > **Recommended — 1-Click Pro Installer & Guided Setup Wizard (No JSON or PowerShell Needed!):**
-> Run **`SvcPilot-Setup-v2.4.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
+> Run **`SvcPilot-Setup-v2.5.0-win-x64.exe`** on your Management VM, choose **Management VM (Desktop App + Always-On Automation Service)**, and click **Finish**. It installs both binaries cleanly to `C:\Program Files\SvcPilot\`, creates your Desktop shortcut, locks `C:\ProgramData\SvcPilot` NTFS permissions, starts `SvcPilotService`, and launches the guided **4-Step VM Automation Setup Wizard** automatically!
 
 ---
 
@@ -83,6 +83,7 @@
 | `SvcPilot.Service.exe --verify-ad-auth` | Read-only live AD credential & password expiration verification |
 | `SvcPilot.Service.exe --verify-smtp-auth` | Live SMTP STARTTLS + `AUTH LOGIN` check (sends no email) |
 | `SvcPilot.Service.exe --test-email` | Send a test Outlook/SMTP email immediately |
+| `SvcPilot.Service.exe --send-batch-report <json>` | Send IT email report & Event Log audit for a completed manual desktop batch |
 | `SvcPilot.Service.exe --run-once` | Run one schedule evaluation cycle interactively |
 | `SvcPilot.Service.exe --force-rotate --demo` | Run a safe simulated end-to-end rotation in Demo Mode |
 | `scripts\Update-SvcPilotRemote.ps1` | Push a SHA-256- and publisher-verified silent upgrade remotely over WinRM |
