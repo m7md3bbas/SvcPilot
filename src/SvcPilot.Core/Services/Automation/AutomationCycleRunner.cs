@@ -340,7 +340,74 @@ public sealed class AutomationCycleRunner
 
                 if (batchReport.LockBlocked || !report.AdPasswordRotated)
                 {
-                    // AD was never changed — clean up write-ahead pending slot & job file cleanly
+                    if (!batchReport.LockBlocked && batchReport.AdPasswordChangePerformed)
+                    {
+                        // Ambiguous AD failure guard: ChangePassword was invoked and returned failure (e.g. DC dropped mid-call).
+                        // NEVER delete ad_account_pending unless AD confirms the previous password is still active!
+                        var (oldStillValid, _) = await _adService.ValidateCredentialsAsync(
+                            report.TargetAccount,
+                            currentAdPasswordChars,
+                            dirUser ?? report.TargetAccount,
+                            dirUser is not null ? dirPwd : currentAdPasswordChars,
+                            cancellationToken);
+
+                        if (!oldStillValid)
+                        {
+                            var (pendingCommitted, _) = await _adService.ValidateCredentialsAsync(
+                                report.TargetAccount,
+                                notifyPasswordCopy,
+                                dirUser ?? report.TargetAccount,
+                                dirUser is not null ? dirPwd : notifyPasswordCopy,
+                                cancellationToken);
+
+                            if (pendingCommitted)
+                            {
+                                progress?.Report(
+                                    $"[Crash Safety] AD confirmed the pending password committed despite error ({batchReport.AdPasswordChangeMessage}) — promoting vault secret and propagating to services.");
+                                _vault.SetSecret(MachineVaultStore.SlotAdAccount, report.TargetAccount, notifyPasswordCopy);
+                                _vault.RemoveSecret(MachineVaultStore.SlotAdAccountPending);
+
+                                if (_vault.TryGetSecret(MachineVaultStore.SlotConnectAs, out var caUser, out var caPwd))
+                                {
+                                    Array.Clear(caPwd);
+                                    if (AccountMatcher.Matches(caUser, report.TargetAccount))
+                                    {
+                                        _vault.SetSecret(MachineVaultStore.SlotConnectAs, caUser, notifyPasswordCopy);
+                                    }
+                                }
+
+                                lock (jobSync)
+                                {
+                                    jobRecord.Phase = RotationJobPhase.PropagatingServices;
+                                    jobRecord.AdPasswordChanged = true;
+                                    RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
+                                }
+
+                                state.LastSuccessfulRotationUtc = _nowLocalProvider().ToUniversalTime();
+                                return await ExecuteReconciliationPassAsync(
+                                    config,
+                                    jobRecord,
+                                    activeJobPath,
+                                    historyPath,
+                                    state,
+                                    progress,
+                                    cancellationToken);
+                            }
+
+                            // Neither old nor pending validated (DC unreachable) -> keep ad_account_pending & active-job.json intact!
+                            report.Status = AutomationRunStatus.Error;
+                            report.Summary =
+                                $"AD password change outcome is uncertain ({batchReport.AdPasswordChangeMessage}) and DC could not confirm old vs pending password. " +
+                                $"Preserving pending vault secret and active job '{jobRecord.JobId}' for automatic recovery on the next check.";
+                            report.CompletedAt = _nowLocalProvider();
+                            await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                            state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                            SaveState(config.StateFilePath, state, report);
+                            return report;
+                        }
+                    }
+
+                    // AD confirmed untouched — clean up write-ahead pending slot & job file cleanly
                     TryRemoveSecretSafe(MachineVaultStore.SlotAdAccountPending);
                     RotationJobStore.ClearActiveJob(activeJobPath);
 
@@ -465,13 +532,28 @@ public sealed class AutomationCycleRunner
 
             if (_vault.TryGetSecret(MachineVaultStore.SlotAdAccountPending, out var pendingUser, out var pendingPwd))
             {
+                string? recoveryDirUser = null;
+                char[] recoveryDirPwd = Array.Empty<char>();
+                if (_vault.TryGetSecret(MachineVaultStore.SlotConnectAs, out var connUser, out var connPwd) &&
+                    !string.IsNullOrWhiteSpace(connUser) &&
+                    connPwd.Length > 0 &&
+                    !AccountMatcher.Matches(connUser, job.TargetAccount))
+                {
+                    recoveryDirUser = connUser;
+                    recoveryDirPwd = connPwd;
+                }
+                else if (connPwd is { Length: > 0 })
+                {
+                    Array.Clear(connPwd);
+                }
+
                 try
                 {
                     var (pendingValid, _) = await _adService.ValidateCredentialsAsync(
                         job.TargetAccount,
                         pendingPwd,
-                        null,
-                        default,
+                        recoveryDirUser ?? job.TargetAccount,
+                        recoveryDirUser is not null ? recoveryDirPwd : pendingPwd,
                         cancellationToken);
 
                     if (pendingValid)
@@ -505,8 +587,8 @@ public sealed class AutomationCycleRunner
                                 (oldStillValid, _) = await _adService.ValidateCredentialsAsync(
                                     job.TargetAccount,
                                     oldPwd,
-                                    null,
-                                    default,
+                                    recoveryDirUser ?? job.TargetAccount,
+                                    recoveryDirUser is not null ? recoveryDirPwd : oldPwd,
                                     cancellationToken);
                             }
                             finally
@@ -542,6 +624,10 @@ public sealed class AutomationCycleRunner
                 finally
                 {
                     Array.Clear(pendingPwd);
+                    if (recoveryDirPwd.Length > 0)
+                    {
+                        Array.Clear(recoveryDirPwd);
+                    }
                 }
             }
             else
@@ -743,6 +829,21 @@ public sealed class AutomationCycleRunner
                     maxParallelServers: config.MaxParallelServers,
                     lockManager: lockManager);
 
+                var baseResilience = config.Resilience ?? new BatchResilienceOptions();
+                // During reconciliation AD has ALREADY rotated — disable the cross-wave breaker so a single
+                // persistent Wave 1 failure cannot indefinitely block healthy Wave 2/3 servers from getting the new password.
+                var reconcileResilience = new BatchResilienceOptions
+                {
+                    EnableWaveOrdering = baseResilience.EnableWaveOrdering,
+                    InterWaveStabilizationDelayMs = baseResilience.InterWaveStabilizationDelayMs,
+                    PostAdChangeReplicationDelayMs = 0,
+                    MaxTransientRetries = baseResilience.MaxTransientRetries,
+                    BaseRetryDelayMs = baseResilience.BaseRetryDelayMs,
+                    AuthCircuitBreakerThreshold = baseResilience.AuthCircuitBreakerThreshold,
+                    EnableServerUnreachableBreaker = baseResilience.EnableServerUnreachableBreaker,
+                    EnableWaveDependencyBreaker = false
+                };
+
                 using var req = new BatchUpdateRequest
                 {
                     SelectedServices = servicesToRetry,
@@ -753,7 +854,7 @@ public sealed class AutomationCycleRunner
                     DryRun = false,
                     RestartAffectedServices = config.RestartAffectedServices,
                     CanaryFirstServerOnly = false,
-                    Resilience = config.Resilience ?? new BatchResilienceOptions(),
+                    Resilience = reconcileResilience,
                     InitiatedBy = $"SvcPilot.Service Reconcile ({Environment.MachineName})",
                     OnServerCompleted = (_, serverOutcomes) =>
                     {

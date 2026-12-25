@@ -348,10 +348,17 @@ public static class StagedUpdateManager
                     if ($sig.Status -ne 'Valid' -or $actualThumb -ne $expectedSigner) { exit 4 }
                 }
 
-                # Stop extra multi-AD instances before upgrade and restore them afterwards
-                $extraRunning = @(Get-Service -Name 'SvcPilotService-*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Select-Object -ExpandProperty Name)
-                foreach ($svcName in $extraRunning) {
+                # Stop primary and extra multi-AD service instances cleanly and wait for full shutdown before overwriting binaries
+                $allRunning = @(Get-Service -Name 'SvcPilotService','SvcPilotService-*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Stopped' } | Select-Object -ExpandProperty Name)
+                $extraRunning = @($allRunning | Where-Object { $_ -like 'SvcPilotService-*' })
+                foreach ($svcName in $allRunning) {
                     Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+                }
+                $stopDeadline = (Get-Date).AddSeconds(20)
+                while ((Get-Date) -lt $stopDeadline) {
+                    $stillUp = @(Get-Service -Name 'SvcPilotService','SvcPilotService-*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Stopped' })
+                    if ($stillUp.Count -eq 0 -and -not (Get-Process -Name 'SvcPilot.Service' -ErrorAction SilentlyContinue)) { break }
+                    Start-Sleep -Milliseconds 300
                 }
 
                 $proc = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=`"$logPath`"") -Wait -PassThru -WindowStyle Hidden

@@ -66,7 +66,11 @@ public static class WaveAutoClassifier
                 continue;
             }
 
-            var recommended = ClassifyServerWave(hostServices);
+            // Keep test/dev/QA/UAT/staging/lab hosts out of Production Wave 1 so a non-prod host
+            // can never trip the Wave 1 DB Dependency Circuit Breaker and block production Wave 2.
+            var recommended = IsNonProductionServer(server)
+                ? 3
+                : ClassifyServerWave(hostServices);
             if (server.ExecutionWave != recommended)
             {
                 server.ExecutionWave = recommended;
@@ -88,6 +92,46 @@ public static class WaveAutoClassifier
               (skipped > 0 ? $" · {skipped} unscanned skipped." : ".");
 
         return new WaveAutoAssignResult(updated, w1, w2, w3, skipped, summary);
+    }
+
+    /// <summary>
+    /// Detects non-production hosts from <see cref="TargetServer.EnvironmentTag"/> or standalone
+    /// tokens in hostname / display name (e.g., <c>Test</c>, <c>Dev</c>, <c>UAT</c>, <c>QA</c>, <c>Lab</c>).
+    /// </summary>
+    public static bool IsNonProductionServer(TargetServer server)
+    {
+        var env = server.EnvironmentTag?.Trim() ?? string.Empty;
+        if (ContainsNonProdToken(env))
+        {
+            return true;
+        }
+
+        return ContainsNonProdToken(server.DisplayName) || ContainsNonProdToken(server.Hostname);
+    }
+
+    private static bool ContainsNonProdToken(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var tokens = text.Split([' ', '-', '_', '.', '/', '(', ')', '[', ']'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var token in tokens)
+        {
+            if (token.Equals("test", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("dev", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("qa", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("uat", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("staging", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("lab", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("sandbox", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsDatabaseTierService(ServiceItem svc)

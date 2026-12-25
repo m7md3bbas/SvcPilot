@@ -16,6 +16,80 @@ public enum RestartAction
 public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 {
     public static readonly TimeSpan ServiceOperationTimeout = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan PendingSettleTimeout = TimeSpan.FromSeconds(30);
+
+    public static bool IsPendingState(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state))
+        {
+            return false;
+        }
+
+        return state.Contains("Pending", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Traverses running dependent services recursively (post-order DFS with cycle protection)
+    /// so deepest grandchildren are stopped BEFORE their parent dependents.
+    /// Reverse the resulting list when starting immediate dependents back up.
+    /// </summary>
+    public static List<string> BuildRecursiveDependentStopOrder(
+        string rootServiceName,
+        Func<string, IEnumerable<string>> getDirectRunningDependents)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootServiceName };
+        var stopOrder = new List<string>();
+
+        void Visit(string current)
+        {
+            foreach (var child in getDirectRunningDependents(current))
+            {
+                if (string.IsNullOrWhiteSpace(child) || !visited.Add(child))
+                {
+                    continue;
+                }
+
+                Visit(child);
+                stopOrder.Add(child);
+            }
+        }
+
+        Visit(rootServiceName);
+        return stopOrder;
+    }
+
+    /// <summary>
+    /// Decodes SQL Server WMI <c>SqlService.SetServiceAccount</c> return codes (both plain Win32
+    /// codes and Win32-mapped HRESULTs like <c>2147942405</c> / <c>0x80070005</c>) into human-readable
+    /// descriptions so <see cref="ResilienceClassifier"/> accurately detects auth/lockout errors.
+    /// </summary>
+    public static string DescribeSqlWmiReturnCode(uint code)
+    {
+        // Win32 HRESULTs: 0x8007xxxx -> lower 16 bits hold the Win32 error code
+        var win32 = (code & 0xFFFF0000u) == 0x80070000u ? (code & 0x0000FFFFu) : code;
+
+        var desc = win32 switch
+        {
+            5 => "Access Denied (Win32 5)",
+            87 => "Invalid Parameter (Win32 87)",
+            1051 => "Dependent Services Running (Win32 1051)",
+            1053 => "Service Request Timeout (Win32 1053)",
+            1056 => "Service Already Running (Win32 1056)",
+            1057 => "Invalid Service Account Name (Win32 1057)",
+            1058 => "Service Is Disabled (Win32 1058)",
+            1060 => "Service Does Not Exist (Win32 1060)",
+            1062 => "Service Not Active (Win32 1062)",
+            1069 => "Service Logon Failure (Win32 1069)",
+            1326 => "Logon Failure: unknown user name or bad password (Win32 1326)",
+            1330 => "Logon Failure: password has expired (Win32 1330)",
+            1331 => "Logon Failure: account is disabled (Win32 1331)",
+            1722 => "RPC Server Is Unavailable (Win32 1722)",
+            1909 => "Account Is Currently Locked Out (Win32 1909)",
+            _ => "SQL Server WMI Provider Error"
+        };
+
+        return $"{desc} (code {code} / 0x{code:X8})";
+    }
 
     public static (RestartAction Action, string Reason) EvaluateRestartDecision(
         string? liveState,
@@ -222,14 +296,15 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
                 inParams["ServiceStartName"] = accountName;
                 inParams["ServiceStartPassword"] = passwordText;
 
-                using var outParams = sqlSvc.InvokeMethod("SetServiceAccount", inParams, null);
+                var invokeOptions = new InvokeMethodOptions(null, ServiceOperationTimeout);
+                using var outParams = sqlSvc.InvokeMethod("SetServiceAccount", inParams, invokeOptions);
                 var returnCode = outParams?["ReturnValue"] is not null
                     ? Convert.ToUInt32(outParams["ReturnValue"])
                     : uint.MaxValue;
 
                 return returnCode == 0
                     ? (true, $"Updated via SQL Server WMI ({service.SqlWmiNamespace}).")
-                    : (false, $"SQL Server WMI SetServiceAccount failed with code {returnCode}.");
+                    : (false, $"SQL Server WMI SetServiceAccount failed: {DescribeSqlWmiReturnCode(returnCode)}.");
             }
         }
 
@@ -306,6 +381,16 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             using var sc = CreateController(serverName, serviceName);
             sc.Refresh();
 
+            // Wait for any in-flight StartPending/StopPending transition (e.g. from SQL WMI SetServiceAccount) to settle
+            if (sc.Status is ServiceControllerStatus.StartPending or ServiceControllerStatus.StopPending)
+            {
+                var target = sc.Status == ServiceControllerStatus.StartPending
+                    ? ServiceControllerStatus.Running
+                    : ServiceControllerStatus.Stopped;
+                WaitForLocalServiceState(sc, target, PendingSettleTimeout, cancellationToken);
+                sc.Refresh();
+            }
+
             var liveState = sc.Status.ToString();
             var liveStartMode = SafeReadLocalStartMode(sc, service.StartMode);
             var (action, skipReason) = EvaluateRestartDecision(
@@ -323,17 +408,9 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 
             if (action == RestartAction.StopAndStart)
             {
-                var runningDependents = new List<string>();
-                foreach (var dep in sc.DependentServices)
-                {
-                    using (dep)
-                    {
-                        if (dep.Status == ServiceControllerStatus.Running)
-                        {
-                            runningDependents.Add(dep.ServiceName);
-                        }
-                    }
-                }
+                var runningDependents = BuildRecursiveDependentStopOrder(
+                    serviceName,
+                    parent => GetDirectRunningLocalDependents(serverName, parent));
 
                 foreach (var depName in runningDependents)
                 {
@@ -397,8 +474,9 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             }
 
             var restartedDependents = new List<string>();
-            foreach (var depName in immediateToRestart)
+            for (var i = immediateToRestart.Count - 1; i >= 0; i--)
             {
+                var depName = immediateToRestart[i];
                 cancellationToken.ThrowIfCancellationRequested();
                 using var depSc = CreateController(serverName, depName);
                 depSc.Refresh();
@@ -456,6 +534,15 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             scope.Connect();
 
             var (liveState, liveStartMode) = QueryWmiServiceStateAndStartMode(scope, serviceName, service.State, service.StartMode);
+            if (IsPendingState(liveState))
+            {
+                var settleTarget = liveState.Contains("Start", StringComparison.OrdinalIgnoreCase)
+                    ? "Running"
+                    : "Stopped";
+                WaitForWmiServiceState(scope, serviceName, settleTarget, PendingSettleTimeout, cancellationToken);
+                (liveState, liveStartMode) = QueryWmiServiceStateAndStartMode(scope, serviceName, liveState, liveStartMode);
+            }
+
             var (action, skipReason) = EvaluateRestartDecision(
                 liveState,
                 liveStartMode,
@@ -471,8 +558,10 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
 
             if (action == RestartAction.StopAndStart)
             {
-                // 1. Discover currently running dependent services with a single targeted WQL ASSOCIATORS OF query
-                var runningDependents = FindRunningDependentsViaWmi(scope, serviceName);
+                // 1. Discover running dependent services recursively (grandchildren first)
+                var runningDependents = BuildRecursiveDependentStopOrder(
+                    serviceName,
+                    parent => FindRunningDependentsViaWmi(scope, parent));
 
                 // 2. Stop running dependents first and defer restarting any siblings queued later in this batch
                 foreach (var depName in runningDependents)
@@ -514,10 +603,11 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
                 return (false, st, $"Remote WMI StartService failed: {startErr}");
             }
 
-            // 5. Restart only immediate (non-deferred) previously running dependents
+            // 5. Restart immediate (non-deferred) previously running dependents in reverse order (parents before children)
             var restartedDependents = new List<string>();
-            foreach (var depName in immediateToRestart)
+            for (var i = immediateToRestart.Count - 1; i >= 0; i--)
             {
+                var depName = immediateToRestart[i];
                 cancellationToken.ThrowIfCancellationRequested();
                 var (depStarted, depErr) = StartSingleServiceViaWmi(scope, depName, cancellationToken);
                 if (!depStarted)
@@ -555,6 +645,31 @@ public sealed class WmiServiceUpdater : IServiceCredentialUpdater
             var st = QueryLiveState(serverName, serviceName, "Unknown", remoteAuthAccount, remoteAuthPassword);
             return (false, st, $"Remote restart failed: {ex.Message}");
         }
+    }
+
+    private static List<string> GetDirectRunningLocalDependents(string serverName, string parentServiceName)
+    {
+        var running = new List<string>();
+        try
+        {
+            using var parentSc = CreateController(serverName, parentServiceName);
+            foreach (var dep in parentSc.DependentServices)
+            {
+                using (dep)
+                {
+                    if (dep.Status is ServiceControllerStatus.Running or ServiceControllerStatus.StartPending)
+                    {
+                        running.Add(dep.ServiceName);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(WmiServiceUpdater), $"Could not enumerate local dependents for '{parentServiceName}' on '{serverName}'", ex);
+        }
+
+        return running;
     }
 
     private static List<string> FindRunningDependentsViaWmi(ManagementScope scope, string parentServiceName)

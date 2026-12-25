@@ -34,15 +34,19 @@ public static class RotationScheduleEvaluator
         var nowUtc = nowLocal.Kind == DateTimeKind.Utc ? nowLocal : nowLocal.ToUniversalTime();
         var nowInScheduleTz = ConvertToScheduleTime(nowUtc, nowLocal, config.TimeZoneId);
 
-        // 1. Account locked out or disabled -> immediate alert (throttled to avoid alert spam)
-        if (adHealth.IsLockedOut || !adHealth.IsEnabled)
+        // 1. Account locked out, disabled, or flagged 'must change password at next logon' -> immediate alert
+        if (adHealth.IsLockedOut || !adHealth.IsEnabled || adHealth.PasswordMustChangeAtNextLogon)
         {
             if (IsWithinCooldown(lastRun?.LastAlertSentUtc, nowUtc, CriticalAlertCooldownHours))
             {
                 return new ScheduleDecision(ScheduleAction.None, "Critical account alert already sent recently.");
             }
 
-            var issue = adHealth.IsLockedOut ? "LOCKED OUT" : "DISABLED";
+            var issue = adHealth.IsLockedOut
+                ? "LOCKED OUT"
+                : !adHealth.IsEnabled
+                    ? "DISABLED"
+                    : "flagged 'User must change password at next logon' (pwdLastSet=0)";
             return new ScheduleDecision(
                 ScheduleAction.SendAccountCriticalAlert,
                 $"Account '{adHealth.AccountInput}' is currently {issue} in Active Directory.");

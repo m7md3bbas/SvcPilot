@@ -4,19 +4,19 @@
 ;   2. Admin Workstation Only (100% Offline Desktop UI)
 
 #ifndef AppVersion
-  #define AppVersion "2.5.0"
+  #define AppVersion "2.5.1"
 #endif
 
 #ifndef DesktopSourceDir
-  #define DesktopSourceDir "..\publish\svcpilot-v2.5.0\Desktop"
+  #define DesktopSourceDir "..\publish\svcpilot-v2.5.1\Desktop"
 #endif
 
 #ifndef ServiceSourceDir
-  #define ServiceSourceDir "..\publish\svcpilot-v2.5.0\VM-Service"
+  #define ServiceSourceDir "..\publish\svcpilot-v2.5.1\VM-Service"
 #endif
 
 #ifndef OutputDir
-  #define OutputDir "..\publish\svcpilot-v2.5.0\Installer"
+  #define OutputDir "..\publish\svcpilot-v2.5.1\Installer"
 #endif
 
 [Setup]
@@ -100,14 +100,17 @@ Filename: "{app}\SvcPilot.exe"; Parameters: "--no-elevate"; Components: not serv
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\Uninstall-SvcPilotService.ps1"""; RunOnceId: "RemoveSvcPilotService"; Flags: runhidden waituntilterminated
 
 [Code]
-// Stop any running SvcPilotService before overwriting files during an in-place upgrade
+// Stop any running SvcPilotService and wait up to 15s for full shutdown before overwriting files during an in-place upgrade
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Result := '';
-  if Exec('sc.exe', 'stop SvcPilotService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
-  begin
-    Sleep(1500);
-  end;
+  Exec(
+    'powershell.exe',
+    '-NoProfile -WindowStyle Hidden -Command "$s = Get-Service -Name SvcPilotService -ErrorAction SilentlyContinue; if ($s -and $s.Status -ne ''Stopped'') { Stop-Service -Name SvcPilotService -Force -ErrorAction SilentlyContinue; try { $s.WaitForStatus(''Stopped'', [TimeSpan]::FromSeconds(15)) } catch {} }"',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode);
 end;

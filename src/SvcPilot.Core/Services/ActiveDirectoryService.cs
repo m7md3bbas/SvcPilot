@@ -115,8 +115,9 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
                 info.LastBadPasswordAttempt = user.LastBadPasswordAttempt?.ToLocalTime();
                 info.PasswordLastSet = user.LastPasswordSet?.ToLocalTime();
                 info.PasswordNeverExpires = user.PasswordNeverExpires;
+                info.PasswordMustChangeAtNextLogon = !info.PasswordNeverExpires && IsPwdLastSetZero(user);
 
-                if (!info.PasswordNeverExpires)
+                if (!info.PasswordNeverExpires && !info.PasswordMustChangeAtNextLogon)
                 {
                     info.PasswordExpiresOn = TryReadComputedPasswordExpiry(
                         user,
@@ -133,6 +134,10 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
                 else if (!info.IsEnabled)
                 {
                     info.StatusMessage = "CRITICAL: Account is DISABLED in Active Directory.";
+                }
+                else if (info.PasswordMustChangeAtNextLogon)
+                {
+                    info.StatusMessage = "CRITICAL: 'User must change password at next logon' is set in AD (pwdLastSet=0) — services will fail to log on until cleared.";
                 }
                 else if (info.DaysUntilPasswordExpires is int days && days <= 0)
                 {
@@ -291,7 +296,18 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
                     return (false, $"AD policy prevents '{accountName}' from changing its own password ('User cannot change password' is set). Ask IT to reset it.");
                 }
 
-                user.ChangePassword(new string(currentPassword.Span), new string(newPassword.Span));
+                var currentPwdText = new string(currentPassword.Span);
+                var newPwdText = new string(newPassword.Span);
+
+                // On fallback DC retry after a transient mid-call drop, confirm whether DC #1 already
+                // committed the new password before attempting ChangePassword a second time.
+                if (useFallbackDiscovery &&
+                    context.ValidateCredentials(user.SamAccountName ?? username, newPwdText, ContextOptions.Negotiate))
+                {
+                    return (true, $"Active Directory password change confirmed on fallback domain controller for '{accountName}'.");
+                }
+
+                user.ChangePassword(currentPwdText, newPwdText);
                 return (true, $"Active Directory password changed successfully for '{accountName}'.");
             }, cancellationToken);
         }
@@ -374,6 +390,32 @@ public sealed class ActiveDirectoryService : IActiveDirectoryService
         return string.IsNullOrWhiteSpace(effectiveDomain)
             ? new PrincipalContext(ContextType.Domain)
             : new PrincipalContext(ContextType.Domain, effectiveDomain);
+    }
+
+    private static bool IsPwdLastSetZero(UserPrincipal user)
+    {
+        if (user.LastPasswordSet.HasValue)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (user.GetUnderlyingObject() is DirectoryEntry entry)
+            {
+                var raw = entry.Properties["pwdLastSet"]?.Value;
+                if (raw is not null)
+                {
+                    return ConvertLargeIntegerToInt64(raw) == 0;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Warn(nameof(ActiveDirectoryService), "Could not inspect pwdLastSet attribute", ex);
+        }
+
+        return true;
     }
 
     private static UserPrincipal? FindUserPrincipal(

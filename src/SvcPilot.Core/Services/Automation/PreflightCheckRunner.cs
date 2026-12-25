@@ -146,7 +146,7 @@ public sealed class PreflightCheckRunner
             {
                 report.Items.Add(new PreflightCheckItem("ActiveDirectory", PreflightSeverity.Fail, adHealth.StatusMessage));
             }
-            else if (adHealth.IsLockedOut || !adHealth.IsEnabled)
+            else if (adHealth.IsLockedOut || !adHealth.IsEnabled || adHealth.PasswordMustChangeAtNextLogon)
             {
                 report.Items.Add(new PreflightCheckItem("ActiveDirectory", PreflightSeverity.Fail, adHealth.StatusMessage));
             }

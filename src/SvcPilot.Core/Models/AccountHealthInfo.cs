@@ -23,6 +23,7 @@ public sealed class AccountHealthInfo
     public DateTime? PasswordLastSet { get; set; }
     public DateTime? PasswordExpiresOn { get; set; }
     public bool PasswordNeverExpires { get; set; }
+    public bool PasswordMustChangeAtNextLogon { get; set; }
     public bool IsGmsa { get; set; }
     public bool IsSimulated { get; set; }
     public DateTime CheckedAt { get; set; } = DateTime.Now;
@@ -48,7 +49,7 @@ public sealed class AccountHealthInfo
             return HealthSeverity.Warning;
         }
 
-        if (IsLockedOut || !IsEnabled)
+        if (IsLockedOut || !IsEnabled || PasswordMustChangeAtNextLogon)
         {
             return HealthSeverity.Critical;
         }
