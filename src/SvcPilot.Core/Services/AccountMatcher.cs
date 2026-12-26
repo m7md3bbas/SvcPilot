@@ -132,6 +132,87 @@ public static class AccountMatcher
         return dotIndex > 0 ? domain[..dotIndex] : domain;
     }
 
+    /// <summary>
+    /// Builds a normalized O(1) lookup key so distinct formats of the same AD identity
+    /// (e.g., <c>OILSANDGRAINS\dynamics365</c> and <c>Dynamics365@oilsandgrains.com</c>)
+    /// hash to the exact same canonical bucket.
+    /// </summary>
+    public static string GetCanonicalKey(string? accountName)
+    {
+        if (string.IsNullOrWhiteSpace(accountName))
+        {
+            return string.Empty;
+        }
+
+        var (domain, user) = ParseAccount(accountName);
+        if (string.IsNullOrWhiteSpace(user))
+        {
+            return accountName.Trim().ToLowerInvariant();
+        }
+
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return user.ToLowerInvariant();
+        }
+
+        return $"{GetNetBiosDomainPrefix(domain).ToLowerInvariant()}\\{user.ToLowerInvariant()}";
+    }
+
+    public static bool IsUpnFormat(string? accountName)
+    {
+        if (string.IsNullOrWhiteSpace(accountName))
+        {
+            return false;
+        }
+
+        var trimmed = accountName.Trim();
+        if (trimmed.Contains('\\'))
+        {
+            return false;
+        }
+
+        var atIndex = trimmed.IndexOf('@');
+        return atIndex > 0 && atIndex < trimmed.Length - 1;
+    }
+
+    public static bool IsDownLevelFormat(string? accountName)
+    {
+        if (string.IsNullOrWhiteSpace(accountName))
+        {
+            return false;
+        }
+
+        var trimmed = accountName.Trim();
+        if (trimmed.Contains('@'))
+        {
+            return false;
+        }
+
+        var slashIndex = trimmed.IndexOf('\\');
+        return slashIndex > 0 && slashIndex < trimmed.Length - 1;
+    }
+
+    /// <summary>
+    /// Builds a best-effort down-level <c>DOMAIN\user</c> name from a UPN (<c>user@domain.com</c>)
+    /// using the leftmost DNS label as the NetBIOS domain prefix when LSA/AD lookup is unavailable.
+    /// </summary>
+    public static string? TryBuildFallbackDownLevelAccount(string? accountName)
+    {
+        if (!IsUpnFormat(accountName))
+        {
+            return null;
+        }
+
+        var (fqdn, user) = ParseAccount(accountName);
+        var netBios = GetNetBiosDomainPrefix(fqdn);
+        if (string.IsNullOrWhiteSpace(netBios) || string.IsNullOrWhiteSpace(user))
+        {
+            return null;
+        }
+
+        return $@"{netBios}\{user}";
+    }
+
     public static string GetGmsaMigrationHint(ServiceItem item)
     {
         if (IsGmsaAccount(item.AccountName))

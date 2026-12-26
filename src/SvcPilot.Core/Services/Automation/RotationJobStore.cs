@@ -142,9 +142,24 @@ public static class RotationJobStore
         return job;
     }
 
-    public static void ApplyOutcomes(RotationJobRecord job, IEnumerable<ServiceUpdateOutcome> outcomes)
+    public static Dictionary<string, ServiceJobEntry> BuildServiceIndex(RotationJobRecord job)
     {
-        var byKey = job.Services.ToDictionary(s => s.UniqueKey, StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, ServiceJobEntry>(job.Services.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in job.Services)
+        {
+            map[entry.UniqueKey] = entry;
+        }
+
+        return map;
+    }
+
+    public static void ApplyOutcomes(RotationJobRecord job, IEnumerable<ServiceUpdateOutcome> outcomes) =>
+        ApplyOutcomes(BuildServiceIndex(job), outcomes);
+
+    public static void ApplyOutcomes(
+        Dictionary<string, ServiceJobEntry> byKey,
+        IEnumerable<ServiceUpdateOutcome> outcomes)
+    {
         var now = DateTime.UtcNow;
 
         foreach (var o in outcomes)

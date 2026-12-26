@@ -64,7 +64,10 @@ public static class AppDiagnostics
 
                 if (ex is not null)
                 {
-                    line.Append(" | ").Append(ex.GetType().Name).Append(": ").Append(ex.Message);
+                    var detail = !string.IsNullOrWhiteSpace(ex.Message)
+                        ? ex.Message.Trim()
+                        : $"0x{unchecked((uint)ex.HResult):X8}";
+                    line.Append(" | ").Append(ex.GetType().Name).Append(": ").Append(detail);
                 }
 
                 line.AppendLine();

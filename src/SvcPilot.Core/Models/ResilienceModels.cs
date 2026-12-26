@@ -12,7 +12,8 @@ public enum FailureCategory
     Transient = 1,
     AuthenticationOrLockout = 2,
     ServerUnreachable = 3,
-    SafetyBlocked = 4
+    SafetyBlocked = 4,
+    InvalidConfiguration = 5
 }
 
 /// <summary>

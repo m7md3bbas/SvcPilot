@@ -63,6 +63,81 @@ public interface IRemoteRegistryLeaseStore
         string? remoteAuthAccount,
         ReadOnlyMemory<char> remoteAuthPassword,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads any existing lease and writes <paramref name="candidateJson"/> in a single WMI/RPC
+    /// session when unoccupied or expired, cutting per-server DCOM handshakes in half.
+    /// Defaults to Read + Write for in-memory/mock test stores.
+    /// </summary>
+    async Task<(bool Written, string? BlockingJson)> TryAcquireLeaseSingleSessionAsync(
+        string host,
+        string valueName,
+        DateTime utcNow,
+        string candidateJson,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        var existingJson = await ReadLeaseJsonAsync(host, valueName, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+        var existing = LockKeyHelper.TryDeserializeLease(existingJson);
+        if (existing is not null && !existing.IsExpired(utcNow))
+        {
+            return (false, existingJson);
+        }
+
+        await WriteLeaseJsonAsync(host, valueName, candidateJson, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+        return (true, null);
+    }
+
+    /// <summary>
+    /// Verifies current ownership and writes <paramref name="updatedJson"/> in a single session.
+    /// </summary>
+    async Task<bool> TryRenewLeaseIfOwnedAsync(
+        string host,
+        string valueName,
+        string expectedLockId,
+        string updatedJson,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        var currentJson = await ReadLeaseJsonAsync(host, valueName, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+        var current = LockKeyHelper.TryDeserializeLease(currentJson);
+        if (current is null || !current.LockId.Equals(expectedLockId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        await WriteLeaseJsonAsync(host, valueName, updatedJson, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies current ownership and deletes the lease value in a single session.
+    /// </summary>
+    async Task ReleaseLeaseIfOwnedAsync(
+        string host,
+        string valueName,
+        string expectedLockId,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        var currentJson = await ReadLeaseJsonAsync(host, valueName, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+        var current = LockKeyHelper.TryDeserializeLease(currentJson);
+        if (current is null || !current.LockId.Equals(expectedLockId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        await DeleteLeaseValueAsync(host, valueName, remoteAuthAccount, remoteAuthPassword, cancellationToken)
+            .ConfigureAwait(false);
+    }
 }
 
 /// <summary>

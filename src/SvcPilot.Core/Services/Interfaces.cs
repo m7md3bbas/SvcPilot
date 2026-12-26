@@ -11,6 +11,26 @@ public interface IServiceScanner
         string? remoteAuthAccount = null,
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Fast state-only scan used by post-rotation verification: skips SQL WMI namespace
+    /// discovery and OS-wide dependency enumeration and only queries live state/start-mode
+    /// of the specified services. Defaults to <see cref="ScanServerAsync"/> for mocks/fakes.
+    /// </summary>
+    Task<ServerScanResult> ScanServerStatesOnlyAsync(
+        TargetServer server,
+        string? targetAccount,
+        IReadOnlyCollection<string> targetServiceNames,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default) =>
+        ScanServerAsync(
+            server,
+            targetAccount,
+            scanAllCustomDomainAccounts: false,
+            remoteAuthAccount,
+            remoteAuthPassword,
+            cancellationToken);
 }
 
 public interface IServiceCredentialUpdater
@@ -50,6 +70,24 @@ public interface IServiceCredentialUpdater
 
     Task<(bool Success, string AfterState, string Message)> StartServiceAsync(
         ServiceItem service,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Optional high-throughput updater capability implemented by <see cref="WmiServiceUpdater"/>:
+/// allows <see cref="BatchOrchestrator"/> to reuse connected WMI scopes across all services on
+/// a server and to serialize fast credential writes while restarting independent sibling services
+/// concurrently at the same dependency layer.
+/// </summary>
+public interface IPhaseSplitServiceUpdater : IServiceCredentialUpdater
+{
+    IDisposable BeginServerBatchSession(string serverName);
+
+    Task<(bool Success, string AfterState, string Message)> RestartServiceOnlyAsync(
+        ServiceItem service,
+        ServiceRestartContext? restartContext,
         string? remoteAuthAccount = null,
         ReadOnlyMemory<char> remoteAuthPassword = default,
         CancellationToken cancellationToken = default);

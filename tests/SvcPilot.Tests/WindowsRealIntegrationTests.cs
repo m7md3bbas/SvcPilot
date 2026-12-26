@@ -41,6 +41,29 @@ public sealed class WindowsRealIntegrationTests
     }
 
     [Fact]
+    public async Task RealWindowsWmi_StateOnlyScan_QueriesTargetedServicesFastWithoutSqlOrDependentOverhead()
+    {
+        var scanner = new WmiServiceScanner();
+        var localhost = new TargetServer
+        {
+            Hostname = "localhost",
+            DisplayName = "Local Test Host",
+            ExecutionWave = 1,
+            Enabled = true
+        };
+
+        var result = await scanner.ScanServerStatesOnlyAsync(
+            localhost,
+            targetAccount: null,
+            targetServiceNames: ["RpcSs", "EventLog"]);
+
+        Assert.True(result.Reachable, result.ErrorMessage);
+        Assert.Equal(2, result.Services.Count);
+        Assert.Contains(result.Services, s => s.ServiceName.Equals("RpcSs", StringComparison.OrdinalIgnoreCase) && s.IsRunning);
+        Assert.Contains(result.Services, s => s.ServiceName.Equals("EventLog", StringComparison.OrdinalIgnoreCase) && s.IsRunning);
+    }
+
+    [Fact]
     public async Task RealWindowsWmi_NonServiceConsumerScanner_QueriesLocalTaskSchedulerCleanly()
     {
         var consumerScanner = new WmiNonServiceConsumerScanner();

@@ -54,6 +54,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private string _activeLocksStatusText = "Click 'Check Active Locks' to inspect live team leases.";
     private string _searchText = string.Empty;
     private string _appliedSearchText = string.Empty;
+    private string[] _appliedSearchTerms = Array.Empty<string>();
     private ServerFilterOption? _selectedServerFilter;
     private NavSection _activeNavSection = NavSection.Services;
     private ServiceFilterMode _activeServiceFilter = ServiceFilterMode.All;
@@ -185,6 +186,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             {
                 _searchDebounceTimer.Stop();
                 _appliedSearchText = _searchText;
+                _appliedSearchTerms = ServiceMetrics.ParseSearchTerms(_appliedSearchText);
                 RefreshFilteredView();
             };
 
@@ -864,6 +866,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 else
                 {
                     _appliedSearchText = _searchText;
+                    _appliedSearchTerms = ServiceMetrics.ParseSearchTerms(_appliedSearchText);
                     RefreshFilteredView();
                 }
             }
@@ -2296,10 +2299,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private bool FilterServiceRow(object obj) =>
         obj is ServiceRowViewModel row &&
-        ServiceMetrics.MatchesFilter(
+        ServiceMetrics.MatchesFilterWithTerms(
             row.Model,
             _activeServiceFilter,
-            _appliedSearchText,
+            _appliedSearchTerms.AsSpan(),
             _selectedServerFilter?.Hostname);
 
     private void RefreshFilteredView()
@@ -2316,6 +2319,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _searchDebounceTimer?.Stop();
         _searchText = string.Empty;
         _appliedSearchText = string.Empty;
+        _appliedSearchTerms = Array.Empty<string>();
         OnPropertyChanged(nameof(SearchText));
         OnPropertyChanged(nameof(HasSearchText));
         RefreshFilteredView();

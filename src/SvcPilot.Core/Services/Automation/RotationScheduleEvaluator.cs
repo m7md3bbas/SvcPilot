@@ -71,7 +71,10 @@ public static class RotationScheduleEvaluator
         // 3. Preferred maintenance day window (supports same-day AND cross-midnight windows like Fri 22:00 -> Sat 02:00)
         var startHour = Math.Clamp(config.RotationWindowStartHour, 0, 23);
         var endHour = Math.Clamp(config.RotationWindowEndHour, 0, 24);
-        var preferredThreshold = Math.Clamp(config.RotateOnPreferredDayWhenDaysLeftAtMost, 1, 30);
+        var preferredThreshold = Math.Clamp(
+            config.RotateOnPreferredDayWhenDaysLeftAtMost,
+            AutomationConfig.MinRotateWhenDaysLeft,
+            AutomationConfig.MaxRotateWhenDaysLeft);
 
         if (IsInsidePreferredWindow(nowInScheduleTz, config.PreferredRotationDay, startHour, endHour) &&
             daysLeft <= preferredThreshold)

@@ -631,7 +631,7 @@ public sealed class AutomationViewModel : ViewModelBase
     public int RotateDaysAtMost
     {
         get => _rotateDaysAtMost;
-        set { if (SetProperty(ref _rotateDaysAtMost, Math.Clamp(value, 1, 30))) MarkDirty(); }
+        set { if (SetProperty(ref _rotateDaysAtMost, Math.Clamp(value, AutomationConfig.MinRotateWhenDaysLeft, AutomationConfig.MaxRotateWhenDaysLeft))) MarkDirty(); }
     }
 
     public int EmergencyAlertDays
@@ -941,7 +941,7 @@ public sealed class AutomationViewModel : ViewModelBase
             RotationWindowEndHour = Math.Clamp(cfg.RotationWindowEndHour, 0, 23);
             SelectedTimeZone = TimeZoneOptions.FirstOrDefault(t =>
                 t.Id.Equals(cfg.TimeZoneId ?? string.Empty, StringComparison.OrdinalIgnoreCase)) ?? TimeZoneOptions[0];
-            RotateDaysAtMost = Math.Clamp(cfg.RotateOnPreferredDayWhenDaysLeftAtMost, 1, 30);
+            RotateDaysAtMost = Math.Clamp(cfg.RotateOnPreferredDayWhenDaysLeftAtMost, AutomationConfig.MinRotateWhenDaysLeft, AutomationConfig.MaxRotateWhenDaysLeft);
             EmergencyAlertDays = Math.Clamp(cfg.EmergencyAlertDaysLeftThreshold, 0, 14);
             NotifyOnMissedWindow = cfg.NotifyOnMissedWindow;
             CheckIntervalMinutes = Math.Clamp(cfg.CheckIntervalMinutes, 5, 1440);

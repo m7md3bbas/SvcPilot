@@ -71,10 +71,27 @@ public static class ServiceMetrics
         return new ServiceSummary(total, running, sql, stoppedAuto, primaryAccount);
     }
 
+    public static string[] ParseSearchTerms(string? searchQuery)
+    {
+        if (string.IsNullOrWhiteSpace(searchQuery))
+        {
+            return Array.Empty<string>();
+        }
+
+        return searchQuery.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
     public static bool MatchesFilter(
         ServiceItem item,
         ServiceFilterMode filterMode,
         string? searchQuery,
+        string? serverFilter = null) =>
+        MatchesFilterWithTerms(item, filterMode, ParseSearchTerms(searchQuery), serverFilter);
+
+    public static bool MatchesFilterWithTerms(
+        ServiceItem item,
+        ServiceFilterMode filterMode,
+        ReadOnlySpan<string> searchTerms,
         string? serverFilter = null)
     {
         if (!string.IsNullOrWhiteSpace(serverFilter) &&
@@ -98,19 +115,12 @@ public static class ServiceMetrics
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(searchQuery))
+        if (searchTerms.IsEmpty)
         {
             return true;
         }
 
-        // Support comma-separated multi-keyword filtering (e.g., "AX, Agent" matches either)
-        var terms = searchQuery.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (terms.Length == 0)
-        {
-            return true;
-        }
-
-        foreach (var term in terms)
+        foreach (var term in searchTerms)
         {
             if (MatchesSingleTerm(item, term))
             {

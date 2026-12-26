@@ -17,38 +17,42 @@ public static class AuditLogger
             outputDirectory,
             $"svcpilot_{modeTag}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
 
-        var sb = new StringBuilder();
-        sb.AppendLine("Timestamp,InitiatedBy,Mode,Wave,Server,ServiceName,DisplayName,ServiceKind,AccountUsed,UpdateMethod,BeforeState,AfterState,StateRegression,RestartRequested,Attempts,Success,Message");
+        AtomicFileWriter.WriteStream(
+            filePath,
+            writer =>
+            {
+                writer.WriteLine("Timestamp,InitiatedBy,Mode,Wave,Server,ServiceName,DisplayName,ServiceKind,AccountUsed,UpdateMethod,BeforeState,AfterState,StateRegression,RestartRequested,Attempts,Success,Message");
 
-        foreach (var o in report.Outcomes)
-        {
-            var status = o.Skipped
-                ? "SKIPPED"
-                : o.CircuitBreakerHalted
-                    ? "HALTED"
-                    : (o.Success ? "SUCCESS" : "FAILED");
+                foreach (var o in report.Outcomes)
+                {
+                    var status = o.Skipped
+                        ? "SKIPPED"
+                        : o.CircuitBreakerHalted
+                            ? "HALTED"
+                            : (o.Success ? "SUCCESS" : "FAILED");
 
-            sb.AppendLine(string.Join(",",
-                Csv(o.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")),
-                Csv(report.InitiatedBy),
-                Csv(o.WasDryRun ? "DryRun" : "Live"),
-                Csv($"Wave {o.ExecutionWave}"),
-                Csv(o.ServerName),
-                Csv(o.ServiceName),
-                Csv(o.DisplayName),
-                Csv(o.ServiceKind.ToString()),
-                Csv(o.AccountUsed),
-                Csv(o.UpdateMethod),
-                Csv(o.BeforeState),
-                Csv(o.AfterState),
-                Csv(o.HasStateRegression ? "YES" : "NO"),
-                Csv(o.RestartRequested ? "YES" : "NO"),
-                Csv(o.Attempts.ToString()),
-                Csv(status),
-                Csv(o.Message)));
-        }
+                    WriteCsvField(writer, o.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")); writer.Write(',');
+                    WriteCsvField(writer, report.InitiatedBy); writer.Write(',');
+                    WriteCsvField(writer, o.WasDryRun ? "DryRun" : "Live"); writer.Write(',');
+                    WriteCsvField(writer, $"Wave {o.ExecutionWave}"); writer.Write(',');
+                    WriteCsvField(writer, o.ServerName); writer.Write(',');
+                    WriteCsvField(writer, o.ServiceName); writer.Write(',');
+                    WriteCsvField(writer, o.DisplayName); writer.Write(',');
+                    WriteCsvField(writer, o.ServiceKind.ToString()); writer.Write(',');
+                    WriteCsvField(writer, o.AccountUsed); writer.Write(',');
+                    WriteCsvField(writer, o.UpdateMethod); writer.Write(',');
+                    WriteCsvField(writer, o.BeforeState); writer.Write(',');
+                    WriteCsvField(writer, o.AfterState); writer.Write(',');
+                    WriteCsvField(writer, o.HasStateRegression ? "YES" : "NO"); writer.Write(',');
+                    WriteCsvField(writer, o.RestartRequested ? "YES" : "NO"); writer.Write(',');
+                    WriteCsvField(writer, o.Attempts.ToString()); writer.Write(',');
+                    WriteCsvField(writer, status); writer.Write(',');
+                    WriteCsvField(writer, o.Message);
+                    writer.WriteLine();
+                }
+            },
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
-        AtomicFileWriter.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         return filePath;
     }
 
@@ -59,29 +63,33 @@ public static class AuditLogger
             outputDirectory,
             $"svcpilot_scan_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
 
-        var sb = new StringBuilder();
-        sb.AppendLine("ScannedAt,ServerLabel,Server,ServiceName,DisplayName,ServiceKind,StartMode,State,StoppedAutoAlert,AccountName,GmsaHint,DependentServices,SqlWmiNamespace");
-
         var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        foreach (var s in services)
-        {
-            sb.AppendLine(string.Join(",",
-                Csv(stamp),
-                Csv(s.ServerLabel),
-                Csv(s.ServerName),
-                Csv(s.ServiceName),
-                Csv(s.DisplayName),
-                Csv(s.KindLabel),
-                Csv(s.StartMode),
-                Csv(s.State),
-                Csv(s.IsStoppedAutoAlert ? "ALERT" : "OK"),
-                Csv(s.AccountName),
-                Csv(s.GmsaMigrationHint),
-                Csv(s.DependentSummary),
-                Csv(s.SqlWmiNamespace ?? string.Empty)));
-        }
+        AtomicFileWriter.WriteStream(
+            filePath,
+            writer =>
+            {
+                writer.WriteLine("ScannedAt,ServerLabel,Server,ServiceName,DisplayName,ServiceKind,StartMode,State,StoppedAutoAlert,AccountName,GmsaHint,DependentServices,SqlWmiNamespace");
 
-        AtomicFileWriter.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                foreach (var s in services)
+                {
+                    WriteCsvField(writer, stamp); writer.Write(',');
+                    WriteCsvField(writer, s.ServerLabel); writer.Write(',');
+                    WriteCsvField(writer, s.ServerName); writer.Write(',');
+                    WriteCsvField(writer, s.ServiceName); writer.Write(',');
+                    WriteCsvField(writer, s.DisplayName); writer.Write(',');
+                    WriteCsvField(writer, s.KindLabel); writer.Write(',');
+                    WriteCsvField(writer, s.StartMode); writer.Write(',');
+                    WriteCsvField(writer, s.State); writer.Write(',');
+                    WriteCsvField(writer, s.IsStoppedAutoAlert ? "ALERT" : "OK"); writer.Write(',');
+                    WriteCsvField(writer, s.AccountName); writer.Write(',');
+                    WriteCsvField(writer, s.GmsaMigrationHint); writer.Write(',');
+                    WriteCsvField(writer, s.DependentSummary); writer.Write(',');
+                    WriteCsvField(writer, s.SqlWmiNamespace ?? string.Empty);
+                    writer.WriteLine();
+                }
+            },
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
         return filePath;
     }
 
@@ -127,21 +135,54 @@ public static class AuditLogger
         return deleted;
     }
 
-    private static string Csv(string? value)
+    private static void WriteCsvField(StreamWriter writer, string? value)
     {
-        var safe = value ?? string.Empty;
-
-        // Guard against Excel CSV formula injection
-        if (safe.Length > 0 && (safe[0] is '=' or '+' or '-' or '@'))
+        if (string.IsNullOrEmpty(value))
         {
-            safe = "'" + safe;
+            return;
         }
 
-        if (safe.Contains('"') || safe.Contains(',') || safe.Contains('\n') || safe.Contains('\r'))
+        var needsFormulaGuard = value[0] is '=' or '+' or '-' or '@';
+        var needsQuotes = false;
+        for (var i = 0; i < value.Length; i++)
         {
-            return $"\"{safe.Replace("\"", "\"\"")}\"";
+            if (value[i] is '"' or ',' or '\n' or '\r')
+            {
+                needsQuotes = true;
+                break;
+            }
         }
 
-        return safe;
+        if (!needsQuotes)
+        {
+            if (needsFormulaGuard)
+            {
+                writer.Write('\'');
+            }
+
+            writer.Write(value);
+            return;
+        }
+
+        writer.Write('"');
+        if (needsFormulaGuard)
+        {
+            writer.Write('\'');
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (ch == '"')
+            {
+                writer.Write("\"\"");
+            }
+            else
+            {
+                writer.Write(ch);
+            }
+        }
+
+        writer.Write('"');
     }
 }

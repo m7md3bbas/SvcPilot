@@ -153,6 +153,9 @@ public sealed class AutomationConfig
     public DayOfWeek PreferredRotationDay { get; set; } = DayOfWeek.Friday;
     public int RotationWindowStartHour { get; set; } = 2;
     public int RotationWindowEndHour { get; set; } = 5;
+    public const int MinRotateWhenDaysLeft = 1;
+    public const int MaxRotateWhenDaysLeft = 50;
+
     public int RotateOnPreferredDayWhenDaysLeftAtMost { get; set; } = 7;
     public int EmergencyAlertDaysLeftThreshold { get; set; } = 2;
     public bool NotifyOnMissedWindow { get; set; } = true;

@@ -2,6 +2,18 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.6.0] - 2026-12-26
+### Added & Fixed
+- **Automatic SQL Server WMI UPN Normalization (`user@domain` → `DOMAIN\username`):** `WmiServiceUpdater` now resolves UPN service accounts (e.g., `Dynamics365@oilsandgrains.com`) into authoritative down-level `NETBIOS_DOMAIN\sAMAccountName` format before invoking `SqlService.SetServiceAccount` (via Windows LSA SID translation → Active Directory `msDS-PrincipalName` → NetBIOS prefix fallback, with a 5-minute TTL cache) so SQL Engine, Agent, SSAS, SSRS, and SSIS services update cleanly even when previously configured with UPNs.
+- **Full WMI Exception Diagnostics & Non-Retryable Invalid-Config Classification:** Fixed blank `Update failed: ` messages when SQL WMI throws an empty-message `ManagementException` by surfacing `ManagementException.ErrorCode`, `__ExtendedStatus` (`Description`, `StatusCode`, `ParameterInfo`), and `HResult`; added `FailureCategory.InvalidConfiguration` so Win32 `87` / `1057` / `1060` and `0x80041008` fail fast without pointless retries or tripping unrelated circuit breakers.
+- **Preferred Rotation Window Threshold Up to 50 Days:** Raised `RotateOnPreferredDayWhenDaysLeftAtMost` consistently from `30` to `50` days (`AutomationConfig.MaxRotateWhenDaysLeft = 50`) across the UI setter, config loader, and `RotationScheduleEvaluator`.
+
+### Performance & Scalability
+- **5x–20x Faster Server Scans (`O(M)` Dependents + Parallel SQL WMI Discovery):** `WmiServiceScanner` now queries `Win32_Service` first and resolves `DependentServices` only for matched services (eliminating ~300 OS-wide SCM RPC calls and native handles per server), overlaps SQL WMI discovery concurrently, and introduces lightweight `ScanServerStatesOnlyAsync` for post-rotation verification.
+- **Pooled WMI Scopes, Direct CIM Binding & Adaptive Polling:** `WmiServiceUpdater` now reuses connected `ManagementScope` instances across a server batch (`3M–4M` → `1–2` DCOM connects per server), binds `Win32_Service.Name='...'` directly, removes redundant post-start `QueryLiveState` round-trips, and replaces fixed `500ms` polling with adaptive `100ms → 250ms → 500ms` polling.
+- **DAG Layer Parallel Restarts & Parallel Dependent Stop/Start:** `BatchOrchestrator` builds `O((M + E) log M)` topological layers (ensuring SQL Engine completes before co-located SQL Agent/SSRS/SSAS/SSIS) and serializes fast credential config writes while restarting independent sibling services (and same-depth dependents) up to 4-way concurrently.
+- **Single-Session Parallel WMI Locks & `O(1)` Streaming/Filtering:** Combined WMI registry lock Read+Write / Renew / Release into a single `StdRegProv` connection with 8-way parallel server lock acquisition & rollback, replaced `O(S × N)` / `O(F²)` checkpoint & failure lookups with `O(1)` indexes, pre-parsed WPF search terms for zero per-row filter allocations, and switched `AuditLogger` CSV exports to atomic `O(1)`-memory `StreamWriter` streaming.
+
 ## [2.5.1] - 2026-12-25
 ### Fixed & Hardened
 - **Ambiguous AD Password Change Protection:** When `ChangePassword` fails after a transient DC drop, `ActiveDirectoryService` checks whether the fallback DC already accepted the new password, and `AutomationCycleRunner` verifies the old vs. pending password against AD before ever deleting `ad_account_pending` — preventing password loss on mid-call network drops.

@@ -35,6 +35,7 @@ public sealed class BatchUpdateRequest : IDisposable
 
     public bool ChangeAdPasswordFirst { get; init; }
     public bool ValidateWithAdFirst { get; init; } = true;
+    public bool SkipPreFlightReachabilityCheck { get; init; }
     public bool DryRun { get; init; }
     public bool RestartAffectedServices { get; init; }
     public bool CanaryFirstServerOnly { get; init; }

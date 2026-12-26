@@ -4,19 +4,19 @@
 ;   2. Admin Workstation Only (100% Offline Desktop UI)
 
 #ifndef AppVersion
-  #define AppVersion "2.5.1"
+  #define AppVersion "2.6.0"
 #endif
 
 #ifndef DesktopSourceDir
-  #define DesktopSourceDir "..\publish\svcpilot-v2.5.1\Desktop"
+  #define DesktopSourceDir "..\publish\svcpilot-v2.6.0\Desktop"
 #endif
 
 #ifndef ServiceSourceDir
-  #define ServiceSourceDir "..\publish\svcpilot-v2.5.1\VM-Service"
+  #define ServiceSourceDir "..\publish\svcpilot-v2.6.0\VM-Service"
 #endif
 
 #ifndef OutputDir
-  #define OutputDir "..\publish\svcpilot-v2.5.1\Installer"
+  #define OutputDir "..\publish\svcpilot-v2.6.0\Installer"
 #endif
 
 [Setup]

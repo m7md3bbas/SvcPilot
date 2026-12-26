@@ -35,10 +35,171 @@ public sealed class WmiServiceScanner : IServiceScanner
             cancellationToken);
     }
 
+    public Task<ServerScanResult> ScanServerStatesOnlyAsync(
+        TargetServer server,
+        string? targetAccount,
+        IReadOnlyCollection<string> targetServiceNames,
+        string? remoteAuthAccount = null,
+        ReadOnlyMemory<char> remoteAuthPassword = default,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(
+            () => ScanServerStatesOnlyCore(
+                server,
+                targetAccount,
+                targetServiceNames,
+                remoteAuthAccount,
+                remoteAuthPassword,
+                cancellationToken),
+            cancellationToken);
+    }
+
     private static ServerScanResult ScanServerCore(
         TargetServer server,
         string? targetAccount,
         bool scanAllCustomDomainAccounts,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        var result = new ServerScanResult
+        {
+            Server = server,
+            ScannedAt = DateTime.Now
+        };
+
+        var remotePwdText = remoteAuthPassword.IsEmpty ? null : new string(remoteAuthPassword.Span);
+        Task<Dictionary<string, SqlServiceMetadata>>? sqlDiscoveryTask = null;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var host = server.Hostname.Trim();
+
+            // Overlap SQL WMI namespace discovery with Win32_Service enumeration to cut per-server scan latency.
+            sqlDiscoveryTask = Task.Run(
+                () => DiscoverSqlServices(host, remoteAuthAccount, remotePwdText),
+                cancellationToken);
+
+            var cimScope = WmiConnectionFactory.CreateScope(host, @"root\cimv2", remoteAuthAccount, remotePwdText);
+            cimScope.Connect();
+
+            using var searcher = new ManagementObjectSearcher(
+                cimScope,
+                new ObjectQuery("SELECT Name, DisplayName, StartName, State, StartMode FROM Win32_Service"),
+                WmiConnectionFactory.CreateQueryOptions());
+
+            var matchedRaw = new List<RawServiceRow>();
+            using (var results = searcher.Get())
+            {
+                foreach (ManagementObject mo in results)
+                {
+                    using (mo)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        var startName = mo["StartName"]?.ToString() ?? string.Empty;
+                        if (!ShouldInclude(startName, targetAccount, scanAllCustomDomainAccounts))
+                        {
+                            continue;
+                        }
+
+                        var serviceName = mo["Name"]?.ToString() ?? string.Empty;
+                        var displayName = mo["DisplayName"]?.ToString() ?? serviceName;
+                        var state = mo["State"]?.ToString() ?? "Unknown";
+                        var startMode = NormalizeStartMode(mo["StartMode"]?.ToString());
+
+                        matchedRaw.Add(new RawServiceRow(serviceName, displayName, startName, state, startMode));
+                    }
+                }
+            }
+
+            // O(M) dependency lookup ONLY for matched services (instead of O(T) across all ~300 OS services!)
+            var dependentMap = matchedRaw.Count > 0
+                ? DiscoverDependentServicesForMatched(
+                    host,
+                    cimScope,
+                    matchedRaw.Select(r => r.ServiceName).ToList(),
+                    remoteAuthAccount,
+                    remotePwdText,
+                    cancellationToken)
+                : new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            var sqlServices = sqlDiscoveryTask.GetAwaiter().GetResult();
+            var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
+
+            foreach (var raw in matchedRaw)
+            {
+                var matchedSqlWmi = sqlServices.TryGetValue(raw.ServiceName, out var sqlInfo);
+                var looksLikeSql = !matchedSqlWmi && SqlServiceNameClassifier.LooksLikeSqlService(raw.ServiceName);
+                var isSql = matchedSqlWmi || looksLikeSql;
+
+                var item = new ServiceItem
+                {
+                    ServerName = host,
+                    ServerLabel = serverLabel,
+                    ServerExecutionWave = TargetServer.NormalizeWave(server.ExecutionWave),
+                    ServiceName = raw.ServiceName,
+                    DisplayName = raw.DisplayName,
+                    AccountName = raw.StartName,
+                    State = raw.State,
+                    StartMode = raw.StartMode,
+                    Kind = isSql ? ServiceKind.SqlServerService : ServiceKind.WindowsService,
+                    SqlWmiNamespace = matchedSqlWmi ? sqlInfo!.WmiNamespace : null,
+                    SqlServiceTypeName = matchedSqlWmi
+                        ? sqlInfo!.ServiceTypeName
+                        : (looksLikeSql ? SqlServiceNameClassifier.InferSqlTypeName(raw.ServiceName) : null),
+                    SqlWmiUnavailable = looksLikeSql,
+                    DependentServices = dependentMap.TryGetValue(raw.ServiceName, out var deps)
+                        ? deps
+                        : new List<string>(),
+                    IsGmsaAccount = AccountMatcher.IsGmsaAccount(raw.StartName)
+                };
+
+                item.GmsaMigrationHint = looksLikeSql
+                    ? "SQL WMI unavailable (update blocked for safety)"
+                    : AccountMatcher.GetGmsaMigrationHint(item);
+
+                result.Services.Add(item);
+            }
+
+            result.Services = result.Services
+                .OrderByDescending(s => s.IsStoppedAutoAlert)
+                .ThenByDescending(s => s.Kind == ServiceKind.SqlServerService)
+                .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            result.Reachable = true;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            ObserveTaskQuietly(sqlDiscoveryTask);
+            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Access denied scanning '{server.Hostname}'", ex);
+            result.Reachable = false;
+            result.ErrorMessage = "Access Denied. Use 'Connect As' with a server administrator account or run as Administrator.";
+        }
+        catch (Exception ex)
+        {
+            ObserveTaskQuietly(sqlDiscoveryTask);
+            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Failed scanning '{server.Hostname}'", ex);
+            result.Reachable = false;
+            result.ErrorMessage = FormatFriendlyWmiError(ex);
+        }
+        finally
+        {
+            sw.Stop();
+            result.DurationMs = sw.ElapsedMilliseconds;
+        }
+
+        return result;
+    }
+
+    private static ServerScanResult ScanServerStatesOnlyCore(
+        TargetServer server,
+        string? targetAccount,
+        IReadOnlyCollection<string> targetServiceNames,
         string? remoteAuthAccount,
         ReadOnlyMemory<char> remoteAuthPassword,
         CancellationToken cancellationToken)
@@ -57,20 +218,31 @@ public sealed class WmiServiceScanner : IServiceScanner
             cancellationToken.ThrowIfCancellationRequested();
 
             var host = server.Hostname.Trim();
-            var sqlServices = DiscoverSqlServices(host, remoteAuthAccount, remotePwdText);
-
+            var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
             var cimScope = WmiConnectionFactory.CreateScope(host, @"root\cimv2", remoteAuthAccount, remotePwdText);
             cimScope.Connect();
 
-            var dependentMap = DiscoverDependentServices(host, cimScope, remoteAuthAccount, remotePwdText);
+            var distinctNames = targetServiceNames
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            // Use targeted WQL WHERE filter when checking a small known set of services
+            var wql = distinctNames.Count is > 0 and <= 25
+                ? "SELECT Name, DisplayName, StartName, State, StartMode FROM Win32_Service WHERE " +
+                  string.Join(" OR ", distinctNames.Select(n => $"Name = '{EscapeWql(n)}'"))
+                : "SELECT Name, DisplayName, StartName, State, StartMode FROM Win32_Service";
+
+            var nameFilter = distinctNames.Count > 0
+                ? new HashSet<string>(distinctNames, StringComparer.OrdinalIgnoreCase)
+                : null;
 
             using var searcher = new ManagementObjectSearcher(
                 cimScope,
-                new ObjectQuery("SELECT Name, DisplayName, StartName, State, StartMode FROM Win32_Service"),
+                new ObjectQuery(wql),
                 WmiConnectionFactory.CreateQueryOptions());
-
             using var results = searcher.Get();
-            var serverLabel = server.DisplayName?.Trim() ?? string.Empty;
 
             foreach (ManagementObject mo in results)
             {
@@ -79,21 +251,23 @@ public sealed class WmiServiceScanner : IServiceScanner
                     cancellationToken.ThrowIfCancellationRequested();
 
                     var serviceName = mo["Name"]?.ToString() ?? string.Empty;
-                    var displayName = mo["DisplayName"]?.ToString() ?? serviceName;
                     var startName = mo["StartName"]?.ToString() ?? string.Empty;
-                    var state = mo["State"]?.ToString() ?? "Unknown";
-                    var startMode = NormalizeStartMode(mo["StartMode"]?.ToString());
 
-                    if (!ShouldInclude(startName, targetAccount, scanAllCustomDomainAccounts))
+                    if (nameFilter is not null && !nameFilter.Contains(serviceName))
                     {
                         continue;
                     }
 
-                    var matchedSqlWmi = sqlServices.TryGetValue(serviceName, out var sqlInfo);
-                    var looksLikeSql = !matchedSqlWmi && SqlServiceNameClassifier.LooksLikeSqlService(serviceName);
-                    var isSql = matchedSqlWmi || looksLikeSql;
+                    if (nameFilter is null && !ShouldInclude(startName, targetAccount, scanAllCustomDomainAccounts: false))
+                    {
+                        continue;
+                    }
 
-                    var item = new ServiceItem
+                    var displayName = mo["DisplayName"]?.ToString() ?? serviceName;
+                    var state = mo["State"]?.ToString() ?? "Unknown";
+                    var startMode = NormalizeStartMode(mo["StartMode"]?.ToString());
+
+                    result.Services.Add(new ServiceItem
                     {
                         ServerName = host,
                         ServerLabel = serverLabel,
@@ -103,43 +277,25 @@ public sealed class WmiServiceScanner : IServiceScanner
                         AccountName = startName,
                         State = state,
                         StartMode = startMode,
-                        Kind = isSql ? ServiceKind.SqlServerService : ServiceKind.WindowsService,
-                        SqlWmiNamespace = matchedSqlWmi ? sqlInfo!.WmiNamespace : null,
-                        SqlServiceTypeName = matchedSqlWmi
-                            ? sqlInfo!.ServiceTypeName
-                            : (looksLikeSql ? SqlServiceNameClassifier.InferSqlTypeName(serviceName) : null),
-                        SqlWmiUnavailable = looksLikeSql,
-                        DependentServices = dependentMap.TryGetValue(serviceName, out var deps)
-                            ? deps
-                            : new List<string>(),
+                        Kind = SqlServiceNameClassifier.LooksLikeSqlService(serviceName)
+                            ? ServiceKind.SqlServerService
+                            : ServiceKind.WindowsService,
                         IsGmsaAccount = AccountMatcher.IsGmsaAccount(startName)
-                    };
-
-                    item.GmsaMigrationHint = looksLikeSql
-                        ? "SQL WMI unavailable (update blocked for safety)"
-                        : AccountMatcher.GetGmsaMigrationHint(item);
-
-                    result.Services.Add(item);
+                    });
                 }
             }
-
-            result.Services = result.Services
-                .OrderByDescending(s => s.IsStoppedAutoAlert)
-                .ThenByDescending(s => s.Kind == ServiceKind.SqlServerService)
-                .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
 
             result.Reachable = true;
         }
         catch (UnauthorizedAccessException ex)
         {
-            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Access denied scanning '{server.Hostname}'", ex);
+            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Access denied during state-only scan of '{server.Hostname}'", ex);
             result.Reachable = false;
             result.ErrorMessage = "Access Denied. Use 'Connect As' with a server administrator account or run as Administrator.";
         }
         catch (Exception ex)
         {
-            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Failed scanning '{server.Hostname}'", ex);
+            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Failed state-only scan of '{server.Hostname}'", ex);
             result.Reachable = false;
             result.ErrorMessage = FormatFriendlyWmiError(ex);
         }
@@ -248,13 +404,19 @@ public sealed class WmiServiceScanner : IServiceScanner
         return map;
     }
 
-    private static Dictionary<string, List<string>> DiscoverDependentServices(
+    private static Dictionary<string, List<string>> DiscoverDependentServicesForMatched(
         string host,
         ManagementScope connectedCimScope,
+        List<string> matchedServiceNames,
         string? remoteAuthAccount,
-        string? remoteAuthPassword)
+        string? remoteAuthPassword,
+        CancellationToken cancellationToken)
     {
         var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        if (matchedServiceNames.Count == 0)
+        {
+            return map;
+        }
 
         if (!WmiConnectionFactory.IsLocalHost(host) &&
             !string.IsNullOrWhiteSpace(remoteAuthAccount) &&
@@ -262,25 +424,72 @@ public sealed class WmiServiceScanner : IServiceScanner
         {
             try
             {
-                using var searcher = new ManagementObjectSearcher(
+                if (matchedServiceNames.Count <= 8)
+                {
+                    foreach (var svcName in matchedServiceNames)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var escaped = EscapeWql(svcName);
+                        using var searcher = new ManagementObjectSearcher(
+                            connectedCimScope,
+                            new ObjectQuery($"ASSOCIATORS OF {{Win32_Service.Name='{escaped}'}} WHERE AssocClass=Win32_DependentService Role=Antecedent"),
+                            WmiConnectionFactory.CreateQueryOptions());
+                        using var results = searcher.Get();
+
+                        var deps = new List<string>();
+                        foreach (ManagementObject depSvc in results)
+                        {
+                            using (depSvc)
+                            {
+                                var depName = depSvc["Name"]?.ToString();
+                                if (!string.IsNullOrWhiteSpace(depName) &&
+                                    !deps.Contains(depName, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    deps.Add(depName);
+                                }
+                            }
+                        }
+
+                        if (deps.Count > 0)
+                        {
+                            map[svcName] = deps;
+                        }
+                    }
+
+                    return map;
+                }
+
+                var matchedSet = new HashSet<string>(matchedServiceNames, StringComparer.OrdinalIgnoreCase);
+                using var allSearcher = new ManagementObjectSearcher(
                     connectedCimScope,
                     new ObjectQuery("SELECT Antecedent, Dependent FROM Win32_DependentService"),
                     WmiConnectionFactory.CreateQueryOptions());
-                using var results = searcher.Get();
-                foreach (ManagementObject rel in results)
+                using var allResults = allSearcher.Get();
+                foreach (ManagementObject rel in allResults)
                 {
                     using (rel)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         var parentPath = rel["Antecedent"]?.ToString() ?? string.Empty;
-                        var childPath = rel["Dependent"]?.ToString() ?? string.Empty;
                         var parentMatch = WmiServiceNameRegex.Match(parentPath);
-                        var childMatch = WmiServiceNameRegex.Match(childPath);
-                        if (!parentMatch.Success || !childMatch.Success)
+                        if (!parentMatch.Success)
                         {
                             continue;
                         }
 
                         var parentName = parentMatch.Groups[1].Value;
+                        if (!matchedSet.Contains(parentName))
+                        {
+                            continue;
+                        }
+
+                        var childPath = rel["Dependent"]?.ToString() ?? string.Empty;
+                        var childMatch = WmiServiceNameRegex.Match(childPath);
+                        if (!childMatch.Success)
+                        {
+                            continue;
+                        }
+
                         var childName = childMatch.Groups[1].Value;
                         if (!map.TryGetValue(parentName, out var list))
                         {
@@ -295,6 +504,10 @@ public sealed class WmiServiceScanner : IServiceScanner
                     }
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Failed querying Win32_DependentService on '{host}'", ex);
@@ -303,41 +516,59 @@ public sealed class WmiServiceScanner : IServiceScanner
             return map;
         }
 
-        try
+        var isLocal = WmiConnectionFactory.IsLocalHost(host);
+        foreach (var svcName in matchedServiceNames)
         {
-            var controllers = WmiConnectionFactory.IsLocalHost(host)
-                ? ServiceController.GetServices()
-                : ServiceController.GetServices(host);
-
-            foreach (var sc in controllers)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                using (sc)
-                {
-                    try
-                    {
-                        var deps = sc.DependentServices
-                            .Select(d => d.ServiceName)
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .ToList();
+                using var sc = isLocal
+                    ? new ServiceController(svcName)
+                    : new ServiceController(svcName, host);
 
-                        if (deps.Count > 0)
+                var depControllers = sc.DependentServices;
+                var deps = new List<string>(depControllers.Length);
+                foreach (var dep in depControllers)
+                {
+                    using (dep)
+                    {
+                        if (!string.IsNullOrWhiteSpace(dep.ServiceName) &&
+                            !deps.Contains(dep.ServiceName, StringComparer.OrdinalIgnoreCase))
                         {
-                            map[sc.ServiceName] = deps;
+                            deps.Add(dep.ServiceName);
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Could not inspect dependents of '{sc.ServiceName}' on '{host}'", ex);
-                    }
+                }
+
+                if (deps.Count > 0)
+                {
+                    map[svcName] = deps;
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Could not enumerate SCM services for dependencies on '{host}'", ex);
+            catch (Exception ex)
+            {
+                AppDiagnostics.Warn(nameof(WmiServiceScanner), $"Could not inspect dependents of '{svcName}' on '{host}'", ex);
+            }
         }
 
         return map;
+    }
+
+    private static string EscapeWql(string value) =>
+        value.Replace(@"\", @"\\").Replace("'", @"\'");
+
+    private static void ObserveTaskQuietly(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        _ = task.ContinueWith(
+            t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private static string NormalizeStartMode(string? raw) => raw?.Trim() switch
@@ -404,4 +635,5 @@ public sealed class WmiServiceScanner : IServiceScanner
     }
 
     private sealed record SqlServiceMetadata(string WmiNamespace, string ServiceTypeName);
+    private sealed record RawServiceRow(string ServiceName, string DisplayName, string StartName, string State, string StartMode);
 }

@@ -238,6 +238,7 @@ public sealed class AutomationCycleRunner
 
             // 3. Create durable job record & generate fresh 20-char Strong password with write-ahead vault staging
             var jobRecord = RotationJobStore.CreateFromMatchedServices(report.TargetAccount, matchedServices);
+            var jobEntryIndex = RotationJobStore.BuildServiceIndex(jobRecord);
             report.JobId = jobRecord.JobId;
             var jobSync = new object();
 
@@ -262,6 +263,7 @@ public sealed class AutomationCycleRunner
                     RemoteSession = remoteSession,
                     ChangeAdPasswordFirst = true,
                     ValidateWithAdFirst = true,
+                    SkipPreFlightReachabilityCheck = true, // All enabled servers just passed ScanServersInParallelAsync
                     DryRun = false,
                     RestartAffectedServices = config.RestartAffectedServices,
                     CanaryFirstServerOnly = false,
@@ -309,7 +311,7 @@ public sealed class AutomationCycleRunner
                     {
                         lock (jobSync)
                         {
-                            RotationJobStore.ApplyOutcomes(jobRecord, serverOutcomes);
+                            RotationJobStore.ApplyOutcomes(jobEntryIndex, serverOutcomes);
                             RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
                         }
                     }
@@ -425,7 +427,7 @@ public sealed class AutomationCycleRunner
                 // Ensure all outcomes (including circuit-breaker-halted waves) are synced into jobRecord
                 lock (jobSync)
                 {
-                    RotationJobStore.ApplyOutcomes(jobRecord, batchReport.Outcomes);
+                    RotationJobStore.ApplyOutcomes(jobEntryIndex, batchReport.Outcomes);
                     RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
                 }
 
@@ -818,6 +820,7 @@ public sealed class AutomationCycleRunner
             }
 
             var jobSync = new object();
+            var reconcileJobIndex = RotationJobStore.BuildServiceIndex(job);
             BatchUpdateReport? batchReport = null;
 
             if (servicesToRetry.Count > 0)
@@ -860,7 +863,7 @@ public sealed class AutomationCycleRunner
                     {
                         lock (jobSync)
                         {
-                            RotationJobStore.ApplyOutcomes(job, serverOutcomes);
+                            RotationJobStore.ApplyOutcomes(reconcileJobIndex, serverOutcomes);
                             RotationJobStore.SaveActiveJob(activeJobPath, job);
                         }
                     }
@@ -880,7 +883,7 @@ public sealed class AutomationCycleRunner
 
                 lock (jobSync)
                 {
-                    RotationJobStore.ApplyOutcomes(job, batchReport.Outcomes);
+                    RotationJobStore.ApplyOutcomes(reconcileJobIndex, batchReport.Outcomes);
                     RotationJobStore.SaveActiveJob(activeJobPath, job);
                 }
 
@@ -989,6 +992,7 @@ public sealed class AutomationCycleRunner
         CancellationToken cancellationToken)
     {
         var expectedRunningKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var serviceNamesByHost = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var outcome in batchReport.Outcomes)
         {
             if (outcome.Success && !outcome.Skipped &&
@@ -996,6 +1000,13 @@ public sealed class AutomationCycleRunner
                  outcome.AfterState.Equals("Running", StringComparison.OrdinalIgnoreCase)))
             {
                 expectedRunningKeys.Add(ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName));
+                if (!serviceNamesByHost.TryGetValue(outcome.ServerName, out var names))
+                {
+                    names = new List<string>();
+                    serviceNamesByHost[outcome.ServerName] = names;
+                }
+
+                names.Add(outcome.ServiceName);
             }
         }
 
@@ -1008,14 +1019,16 @@ public sealed class AutomationCycleRunner
 
         report.PostVerificationPerformed = true;
         progress?.Report($"Running post-rotation health verification across {touchedServers.Count} server(s)...");
-        var postScans = await ScanServersInParallelAsync(
+        var postScans = await ScanServerStatesInParallelAsync(
             touchedServers,
             report.TargetAccount,
+            serviceNamesByHost,
             remoteSession,
             scanParallelism,
             cancellationToken);
 
-        var jobByKey = job.Services.ToDictionary(s => s.UniqueKey, StringComparer.OrdinalIgnoreCase);
+        var jobByKey = RotationJobStore.BuildServiceIndex(job);
+        var failureIndex = BuildFailureIndex(report.Failures);
         var postFailures = 0;
 
         foreach (var scan in postScans)
@@ -1024,7 +1037,7 @@ public sealed class AutomationCycleRunner
             {
                 var scanErr = scan.ErrorMessage ?? "Server unreachable during post-rotation check.";
                 postFailures++;
-                AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+                AddOrReplaceFailure(report.Failures, failureIndex, new ServiceFailureDetail
                 {
                     ServerName = scan.Server.Hostname,
                     ServerLabel = scan.Server.DisplayName,
@@ -1089,7 +1102,7 @@ public sealed class AutomationCycleRunner
                         jobEntry.UpdatedUtc = DateTime.UtcNow;
                     }
 
-                    AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+                    AddOrReplaceFailure(report.Failures, failureIndex, new ServiceFailureDetail
                     {
                         ServerName = svc.ServerName,
                         ServerLabel = svc.ServerLabel,
@@ -1165,10 +1178,11 @@ public sealed class AutomationCycleRunner
         List<TargetServer> servers)
     {
         var serverByHost = servers.ToDictionary(s => s.Hostname, StringComparer.OrdinalIgnoreCase);
+        var failureIndex = BuildFailureIndex(report.Failures);
         foreach (var outcome in batchReport.Outcomes.Where(o => !o.Success && !o.Skipped))
         {
             serverByHost.TryGetValue(outcome.ServerName, out var srvMeta);
-            AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+            AddOrReplaceFailure(report.Failures, failureIndex, new ServiceFailureDetail
             {
                 ServerName = outcome.ServerName,
                 ServerLabel = srvMeta?.DisplayName ?? outcome.ServerName,
@@ -1185,12 +1199,13 @@ public sealed class AutomationCycleRunner
 
     private static void PopulateFailuresFromJob(AutomationRunReport report, RotationJobRecord job)
     {
+        var failureIndex = BuildFailureIndex(report.Failures);
         foreach (var entry in job.Services.Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed))
         {
             var err = string.IsNullOrWhiteSpace(entry.LastMessage)
                 ? "Service credential update still pending after previous failure or worker restart."
                 : entry.LastMessage;
-            AddOrReplaceFailure(report.Failures, new ServiceFailureDetail
+            AddOrReplaceFailure(report.Failures, failureIndex, new ServiceFailureDetail
             {
                 ServerName = entry.ServerName,
                 ServerLabel = entry.ServerLabel,
@@ -1203,6 +1218,41 @@ public sealed class AutomationCycleRunner
                 SuggestedAction = EmailReportFormatter.BuildSuggestedAction(err)
             });
         }
+    }
+
+    private async Task<List<ServerScanResult>> ScanServerStatesInParallelAsync(
+        IReadOnlyList<TargetServer> servers,
+        string targetAccount,
+        Dictionary<string, List<string>> serviceNamesByHost,
+        RemoteCredentialSession session,
+        int maxParallelScans,
+        CancellationToken cancellationToken)
+    {
+        using var throttle = new SemaphoreSlim(Math.Clamp(maxParallelScans, 1, 16));
+        var tasks = servers.Select(async srv =>
+        {
+            await throttle.WaitAsync(cancellationToken);
+            try
+            {
+                var (user, pwd) = session.ResolveForServer(srv.Hostname);
+                IReadOnlyCollection<string> targetNames = serviceNamesByHost.TryGetValue(srv.Hostname, out var list)
+                    ? list
+                    : Array.Empty<string>();
+                return await _scanner.ScanServerStatesOnlyAsync(
+                    srv,
+                    targetAccount,
+                    targetNames,
+                    remoteAuthAccount: user,
+                    remoteAuthPassword: pwd,
+                    cancellationToken: cancellationToken);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        return (await Task.WhenAll(tasks)).ToList();
     }
 
     private async Task<List<ServerScanResult>> ScanServersInParallelAsync(
@@ -1292,17 +1342,30 @@ public sealed class AutomationCycleRunner
             : Path.Combine(stateDir, defaultFileName);
     }
 
-    private static void AddOrReplaceFailure(List<ServiceFailureDetail> list, ServiceFailureDetail detail)
+    private static Dictionary<string, int> BuildFailureIndex(List<ServiceFailureDetail> list)
     {
-        var existingIdx = list.FindIndex(f =>
-            f.ServerName.Equals(detail.ServerName, StringComparison.OrdinalIgnoreCase) &&
-            f.ServiceName.Equals(detail.ServiceName, StringComparison.OrdinalIgnoreCase));
-        if (existingIdx >= 0)
+        var index = new Dictionary<string, int>(list.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < list.Count; i++)
+        {
+            index[ServiceItem.BuildUniqueKey(list[i].ServerName, list[i].ServiceName)] = i;
+        }
+
+        return index;
+    }
+
+    private static void AddOrReplaceFailure(
+        List<ServiceFailureDetail> list,
+        Dictionary<string, int> index,
+        ServiceFailureDetail detail)
+    {
+        var key = ServiceItem.BuildUniqueKey(detail.ServerName, detail.ServiceName);
+        if (index.TryGetValue(key, out var existingIdx))
         {
             list[existingIdx] = detail;
         }
         else
         {
+            index[key] = list.Count;
             list.Add(detail);
         }
     }

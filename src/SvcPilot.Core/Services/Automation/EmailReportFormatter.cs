@@ -358,6 +358,8 @@ public static class EmailReportFormatter
                 "Check server power, VPN/firewall (TCP 135 + WMI), and ensure Windows Management Instrumentation is running.",
             FailureCategory.SafetyBlocked =>
                 "Check SQL Server Configuration Manager / SQL WMI provider or service StartMode (Disabled/gMSA).",
+            FailureCategory.InvalidConfiguration =>
+                "Verify the service account format (SQL Server WMI requires DOMAIN\\username rather than user@domain) and confirm the account exists with 'Log on as a service' rights.",
             _ =>
                 "Inspect Windows Event Viewer (System log Events 7000/7024/7031) on the target server and start the service after verifying dependencies (e.g., SQL Server)."
         };

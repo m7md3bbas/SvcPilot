@@ -54,6 +54,25 @@ public static class ResilienceClassifier
         "unauthorized"
     ];
 
+    private static readonly string[] InvalidConfigurationTokens =
+    [
+        "invalid parameter",
+        "invalidparameter",
+        "invalid service account",
+        "service does not exist",
+        "win32 87",
+        "win32 1057",
+        "win32 1060",
+        "0x80070057",
+        "2147942487",
+        "0x80041008",
+        "2147749896",
+        "0x80070421",
+        "2147943457",
+        "0x80070424",
+        "2147943460"
+    ];
+
     /// <summary>
     /// Slow service stop/start waits happen on completely ONLINE servers (e.g., heavy SQL Server
     /// crash recovery or Dynamics AX AOS startup). They must be treated as Transient (retryable)
@@ -110,6 +129,11 @@ public static class ResilienceClassifier
         if (ContainsAny(combined, AuthOrLockoutTokens))
         {
             return FailureCategory.AuthenticationOrLockout;
+        }
+
+        if (ContainsAny(combined, InvalidConfigurationTokens))
+        {
+            return FailureCategory.InvalidConfiguration;
         }
 
         // Check service-transition timeouts BEFORE generic TimeoutException / UnreachableTokens!

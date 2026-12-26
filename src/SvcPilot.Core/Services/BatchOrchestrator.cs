@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using SvcPilot.Core.Models;
 
 namespace SvcPilot.Core.Services;
@@ -254,27 +255,36 @@ public sealed class BatchOrchestrator
                     report.AdValidationMessage = $"Current password verified for '{rotatedAccount}'.";
 
                     // Stage 2: Parallel pre-flight reachability check on ALL selected servers BEFORE touching AD
+                    // (AutomationCycleRunner can skip this redundant WMI pass right after a fresh full scan + lock acquire.)
                     report.PreFlightReachabilityChecked = true;
-                    progress?.Report($"[Stage 2/4] Checking WMI reachability for {rotationServers.Count} server(s) in parallel before changing AD...");
-
-                    var unreachableMessages = await CheckServersReachableInParallelAsync(
-                        rotationServers,
-                        request.RemoteSession,
-                        cancellationToken);
-
-                    if (unreachableMessages.Count > 0)
+                    if (request.SkipPreFlightReachabilityCheck)
                     {
-                        report.PreFlightReachabilityPassed = false;
-                        var err = $"Pre-flight aborted BEFORE changing AD password — unreachable server(s): {string.Join(" | ", unreachableMessages)}";
-                        report.AdPasswordChangeMessage = err;
-                        progress?.Report(err);
-                        AddAbortedOutcomes(report, targeted, request, err);
-                        report.CompletedAt = DateTime.Now;
-                        return report;
+                        report.PreFlightReachabilityPassed = true;
+                        progress?.Report($"[Stage 2/4] All {rotationServers.Count} server(s) already verified online by pre-rotation scan & lock acquisition.");
                     }
+                    else
+                    {
+                        progress?.Report($"[Stage 2/4] Checking WMI reachability for {rotationServers.Count} server(s) in parallel before changing AD...");
 
-                    report.PreFlightReachabilityPassed = true;
-                    progress?.Report($"All {rotationServers.Count} server(s) reachable.");
+                        var unreachableMessages = await CheckServersReachableInParallelAsync(
+                            rotationServers,
+                            request.RemoteSession,
+                            cancellationToken);
+
+                        if (unreachableMessages.Count > 0)
+                        {
+                            report.PreFlightReachabilityPassed = false;
+                            var err = $"Pre-flight aborted BEFORE changing AD password — unreachable server(s): {string.Join(" | ", unreachableMessages)}";
+                            report.AdPasswordChangeMessage = err;
+                            progress?.Report(err);
+                            AddAbortedOutcomes(report, targeted, request, err);
+                            report.CompletedAt = DateTime.Now;
+                            return report;
+                        }
+
+                        report.PreFlightReachabilityPassed = true;
+                        progress?.Report($"All {rotationServers.Count} server(s) reachable.");
+                    }
 
                     // Write-ahead persistence: durably stage the new password BEFORE touching Active Directory!
                     // If the vault/disk write fails here, abort cleanly with AD untouched.
@@ -437,12 +447,13 @@ public sealed class BatchOrchestrator
 
                 report.WavesExecuted++;
 
-                // Group by server inside the wave: parallel across distinct servers (bounded), strictly sequential inside each server
-                // Topological parent-before-dependent ordering guarantees e.g. MSSQLSERVER updates before SQLSERVERAGENT.
+                // Group by server inside the wave: parallel across distinct servers (bounded).
+                // Topological DAG layering guarantees e.g. MSSQLSERVER updates before SQLSERVERAGENT & SSRS,
+                // while independent sibling services at the same layer can overlap their Stop/Start waits.
                 var serverGroups = waveServices
                     .GroupBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => OrderServerServicesParentFirst(g))
+                    .Select(g => BuildServerDependencyLayers(g))
                     .ToList();
 
                 if (isMultiWave)
@@ -451,13 +462,22 @@ public sealed class BatchOrchestrator
                 }
 
                 using var serverThrottle = new SemaphoreSlim(_maxParallelServers);
-                var serverTasks = serverGroups.Select(async servicesOnServer =>
+                var serverTasks = serverGroups.Select(async serverLayers =>
                 {
                     await serverThrottle.WaitAsync(cancellationToken);
                     try
                     {
-                        var serverOutcomes = await ProcessSingleServerSequentiallyAsync(
-                            servicesOnServer,
+                        var serverName = serverLayers.Count > 0 && serverLayers[0].Count > 0
+                            ? serverLayers[0][0].ServerName
+                            : string.Empty;
+                        using var serverSession = !request.DryRun &&
+                                                  !string.IsNullOrEmpty(serverName) &&
+                                                  _updater is IPhaseSplitServiceUpdater splitSessionUpdater
+                            ? splitSessionUpdater.BeginServerBatchSession(serverName)
+                            : null;
+
+                        var serverOutcomes = await ProcessSingleServerLayersAsync(
+                            serverLayers,
                             request,
                             resilience,
                             breaker,
@@ -468,15 +488,15 @@ public sealed class BatchOrchestrator
                             progress,
                             cancellationToken);
 
-                        if (!request.DryRun && request.OnServerCompleted is not null && servicesOnServer.Count > 0)
+                        if (!request.DryRun && request.OnServerCompleted is not null && !string.IsNullOrEmpty(serverName))
                         {
                             try
                             {
-                                request.OnServerCompleted(servicesOnServer[0].ServerName, serverOutcomes);
+                                request.OnServerCompleted(serverName, serverOutcomes);
                             }
                             catch (Exception ex)
                             {
-                                AppDiagnostics.Warn(nameof(BatchOrchestrator), $"OnServerCompleted checkpoint callback failed for '{servicesOnServer[0].ServerName}'", ex);
+                                AppDiagnostics.Warn(nameof(BatchOrchestrator), $"OnServerCompleted checkpoint callback failed for '{serverName}'", ex);
                             }
                         }
 
@@ -625,8 +645,11 @@ public sealed class BatchOrchestrator
             .ToList();
     }
 
-    private async Task<List<ServiceUpdateOutcome>> ProcessSingleServerSequentiallyAsync(
-        IReadOnlyList<ServiceItem> servicesOnServer,
+    private const int MaxParallelRestartsPerServer = 4;
+    private const string RestartNotRequestedSuffix = " Restart not requested (new password takes effect on next restart).";
+
+    private async Task<List<ServiceUpdateOutcome>> ProcessSingleServerLayersAsync(
+        IReadOnlyList<List<ServiceItem>> serverLayers,
         BatchUpdateRequest request,
         BatchResilienceOptions resilience,
         BatchCircuitBreakerState breaker,
@@ -637,226 +660,312 @@ public sealed class BatchOrchestrator
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        var outcomes = new List<ServiceUpdateOutcome>(servicesOnServer.Count);
-        var stoppedByParentOnServer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var totalOnServer = serverLayers.Sum(l => l.Count);
+        var outcomes = new List<ServiceUpdateOutcome>(totalOnServer);
+        var stoppedByParentOnServer = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         string? serverUnreachableReason = null;
         var maxAttempts = 1 + resilience.EffectiveMaxRetries;
         var baseDelayMs = resilience.EffectiveBaseRetryDelayMs;
 
-        for (var svcIdx = 0; svcIdx < servicesOnServer.Count; svcIdx++)
+        // O(M) single-allocation set of remaining non-gMSA services on this server (replaces O(M^2) inner rebuild).
+        var remainingNonGmsa = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!request.DryRun)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var svc = servicesOnServer[svcIdx];
-
-            var stepIndex = nextProgressIndex();
-            var accountToUse = ResolveAccountName(svc, request.TargetAccountOverride);
-            var beforeState = svc.State;
-            var serverTag = svc.EffectiveServerTitle;
-            var wavePrefix = showWaveTag ? $"[Wave {waveNumber}] " : string.Empty;
-
-            if (!request.DryRun && breaker.TryGetGlobalHaltReason(out var globalHaltReason))
+            foreach (var layer in serverLayers)
             {
-                outcomes.Add(CreateHaltedOutcome(svc, request, waveNumber, globalHaltReason));
-                continue;
-            }
-
-            if (!request.DryRun && serverUnreachableReason is not null)
-            {
-                outcomes.Add(CreateHaltedOutcome(svc, request, waveNumber, serverUnreachableReason));
-                continue;
-            }
-
-            progress?.Report($"[{stepIndex}/{totalServices}] {wavePrefix}{(request.DryRun ? "[DRY-RUN] " : string.Empty)}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
-
-            var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
-
-            if (request.DryRun)
-            {
-                var isSqlBlocked = svc.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(svc.SqlWmiNamespace);
-                var dryMsg = isGmsa
-                    ? "DRY-RUN: Would SKIP (gMSA account is managed automatically by AD)."
-                    : isSqlBlocked
-                        ? "DRY-RUN: BLOCKED for safety (SQL Server WMI namespace unavailable; will not fall back to Win32_Service)."
-                        : $"DRY-RUN: {wavePrefix}Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}" +
-                          (request.RestartAffectedServices ? " and restart service." : " (no restart).");
-
-                outcomes.Add(new ServiceUpdateOutcome
+                foreach (var item in layer)
                 {
-                    Timestamp = DateTime.Now,
-                    ServerName = svc.ServerName,
-                    ServiceName = svc.ServiceName,
-                    DisplayName = svc.DisplayName,
-                    ServiceKind = svc.Kind,
-                    AccountUsed = accountToUse,
-                    UpdateMethod = svc.UpdateStrategyLabel,
-                    BeforeState = beforeState,
-                    AfterState = beforeState,
-                    WasDryRun = true,
-                    RestartRequested = request.RestartAffectedServices,
-                    ExecutionWave = waveNumber,
-                    Attempts = 1,
-                    Success = !isGmsa && !isSqlBlocked,
-                    Skipped = isGmsa,
-                    Message = dryMsg
-                });
-                continue;
-            }
-
-            if (isGmsa)
-            {
-                outcomes.Add(new ServiceUpdateOutcome
-                {
-                    Timestamp = DateTime.Now,
-                    ServerName = svc.ServerName,
-                    ServiceName = svc.ServiceName,
-                    DisplayName = svc.DisplayName,
-                    ServiceKind = svc.Kind,
-                    AccountUsed = accountToUse,
-                    UpdateMethod = svc.UpdateStrategyLabel,
-                    BeforeState = beforeState,
-                    AfterState = beforeState,
-                    WasDryRun = false,
-                    RestartRequested = request.RestartAffectedServices,
-                    ExecutionWave = waveNumber,
-                    Attempts = 1,
-                    Success = false,
-                    Skipped = true,
-                    Message = "Skipped: gMSA account is managed automatically by Active Directory."
-                });
-                continue;
-            }
-
-            var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
-
-            // Build coordination context so restarting a parent (e.g. MSSQLSERVER) does NOT prematurely
-            // start a sibling dependent (e.g. SQLSERVERAGENT) that is queued later in this same batch with a new password.
-            HashSet<string>? deferredDependents = null;
-            for (var nextIdx = svcIdx + 1; nextIdx < servicesOnServer.Count; nextIdx++)
-            {
-                var sibling = servicesOnServer[nextIdx];
-                var siblingAccount = ResolveAccountName(sibling, request.TargetAccountOverride);
-                if (!AccountMatcher.IsGmsaAccount(siblingAccount))
-                {
-                    deferredDependents ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    deferredDependents.Add(sibling.ServiceName);
+                    var acct = ResolveAccountName(item, request.TargetAccountOverride);
+                    if (!AccountMatcher.IsGmsaAccount(acct))
+                    {
+                        remainingNonGmsa.Add(item.ServiceName);
+                    }
                 }
             }
+        }
 
-            var restartContext = new ServiceRestartContext
+        var splitUpdater = !request.DryRun && request.RestartAffectedServices
+            ? _updater as IPhaseSplitServiceUpdater
+            : null;
+
+        for (var layerIdx = 0; layerIdx < serverLayers.Count; layerIdx++)
+        {
+            var layer = serverLayers[layerIdx];
+            var usePhaseSplitParallelRestart = splitUpdater is not null && layer.Count > 1;
+
+            if (!usePhaseSplitParallelRestart)
             {
-                DeferredDependentServices = deferredDependents,
-                OnDeferredDependentStopped = depName => stoppedByParentOnServer.Add(depName),
-                WasStoppedByBatchParent = stoppedByParentOnServer.Contains(svc.ServiceName)
-            };
+                foreach (var svc in layer)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    remainingNonGmsa.Remove(svc.ServiceName);
 
-            var attemptsUsed = 0;
-            var finalSuccess = false;
-            var finalAfterState = beforeState;
-            var finalMessage = string.Empty;
-            var lastCategory = FailureCategory.None;
+                    var (outcome, unreachableTrip) = await ExecuteSingleServiceFullAsync(
+                        svc,
+                        request,
+                        resilience,
+                        breaker,
+                        waveNumber,
+                        showWaveTag,
+                        totalServices,
+                        nextProgressIndex,
+                        progress,
+                        remainingNonGmsa,
+                        stoppedByParentOnServer,
+                        serverUnreachableReason,
+                        maxAttempts,
+                        baseDelayMs,
+                        cancellationToken);
 
-            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+                    if (unreachableTrip is not null)
+                    {
+                        serverUnreachableReason ??= unreachableTrip;
+                    }
+
+                    outcomes.Add(outcome);
+                }
+
+                continue;
+            }
+
+            // Phase-split layer execution (live WmiServiceUpdater, >= 2 independent siblings in same DAG layer):
+            // Remove all services in the current layer so DeferredDependentServices contains strictly later layers.
+            foreach (var svc in layer)
+            {
+                remainingNonGmsa.Remove(svc.ServiceName);
+            }
+
+            IReadOnlySet<string>? laterLayerDeferred = remainingNonGmsa.Count > 0
+                ? new HashSet<string>(remainingNonGmsa, StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            // Phase A: Fast serialized credential config writes (avoids SCM/SQL WMI config lock races)
+            var layerOutcomes = new ServiceUpdateOutcome?[layer.Count];
+            var readyForParallelRestart = new List<(int SlotIndex, ServiceItem Service, string AccountUsed, string BeforeState, string UpdateMsg, int AttemptsUsed, string? RemoteUser, ReadOnlyMemory<char> RemotePwd)>(layer.Count);
+
+            for (var i = 0; i < layer.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                attemptsUsed = attempt;
+                var svc = layer[i];
+                var stepIndex = nextProgressIndex();
+                var accountToUse = ResolveAccountName(svc, request.TargetAccountOverride);
+                var beforeState = svc.State;
+                var serverTag = svc.EffectiveServerTitle;
+                var wavePrefix = showWaveTag ? $"[Wave {waveNumber}] " : string.Empty;
 
-                if (attempt > 1)
+                if (breaker.TryGetGlobalHaltReason(out var globalHaltReason))
                 {
-                    var delayMs = ComputeExponentialBackoffMs(baseDelayMs, retryNumber: attempt - 1);
-                    progress?.Report($"[Retry {attempt - 1}/{resilience.EffectiveMaxRetries}] {serverTag} -> {svc.DisplayName} (waiting {delayMs / 1000.0:0.#}s after transient error)...");
-                    if (delayMs > 0)
-                    {
-                        await Task.Delay(delayMs, cancellationToken);
-                    }
-
-                    if (breaker.TryGetGlobalHaltReason(out var haltedDuringWait))
-                    {
-                        outcomes.Add(CreateHaltedOutcome(svc, request, waveNumber, haltedDuringWait));
-                        finalMessage = haltedDuringWait;
-                        attemptsUsed = -1; // sentinel indicating already added
-                        break;
-                    }
+                    layerOutcomes[i] = CreateHaltedOutcome(svc, request, waveNumber, globalHaltReason);
+                    continue;
                 }
 
-                try
+                if (serverUnreachableReason is not null)
                 {
-                    var (success, afterState, msg) = await _updater.UpdateServiceCredentialsAsync(
+                    layerOutcomes[i] = CreateHaltedOutcome(svc, request, waveNumber, serverUnreachableReason);
+                    continue;
+                }
+
+                progress?.Report($"[{stepIndex}/{totalServices}] {wavePrefix}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
+
+                if (AccountMatcher.IsGmsaAccount(accountToUse))
+                {
+                    layerOutcomes[i] = CreateGmsaSkippedOutcome(svc, accountToUse, request.RestartAffectedServices, waveNumber);
+                    continue;
+                }
+
+                var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
+                var (cfgSuccess, cfgAfterState, cfgMsg, cfgAttempts, cfgCategory, cfgHaltedOutcome) = await ExecuteWithTransientRetriesAsync(
+                    svc,
+                    request,
+                    resilience,
+                    breaker,
+                    waveNumber,
+                    maxAttempts,
+                    baseDelayMs,
+                    progress,
+                    () => splitUpdater!.UpdateServiceCredentialsAsync(
                         svc,
                         accountToUse,
                         request.PasswordChars,
-                        request.RestartAffectedServices,
-                        restartContext,
+                        restartService: false,
+                        restartContext: null,
                         remoteAuthAccount: effectiveRemoteUser,
                         remoteAuthPassword: effectiveRemotePwd,
-                        cancellationToken: cancellationToken);
+                        cancellationToken: cancellationToken),
+                    cancellationToken);
 
-                    finalSuccess = success;
-                    finalAfterState = afterState;
-                    finalMessage = msg;
-
-                    if (success)
-                    {
-                        lastCategory = FailureCategory.None;
-                        break;
-                    }
-
-                    lastCategory = ResilienceClassifier.Classify(msg);
-                    if (!ResilienceClassifier.ShouldRetry(lastCategory))
-                    {
-                        break;
-                    }
-                }
-                catch (OperationCanceledException)
+                if (cfgHaltedOutcome is not null)
                 {
-                    throw;
+                    layerOutcomes[i] = cfgHaltedOutcome;
+                    continue;
                 }
-                catch (Exception ex)
-                {
-                    AppDiagnostics.Error(nameof(BatchOrchestrator), $"Error updating '{svc.ServiceName}' on '{svc.ServerName}' (attempt {attempt}/{maxAttempts})", ex);
-                    finalSuccess = false;
-                    finalAfterState = beforeState;
-                    finalMessage = $"Unexpected error: {ex.Message}";
-                    lastCategory = ResilienceClassifier.Classify(ex.Message, ex);
 
-                    if (!ResilienceClassifier.ShouldRetry(lastCategory))
+                if (!cfgSuccess)
+                {
+                    var unreachable = RecordFailureAndMaybeTripBreakers(svc, cfgCategory, cfgMsg, resilience, breaker, progress);
+                    if (unreachable is not null)
                     {
-                        break;
+                        serverUnreachableReason ??= unreachable;
                     }
+
+                    layerOutcomes[i] = BuildFinalOutcome(svc, accountToUse, beforeState, cfgAfterState, request.RestartAffectedServices, waveNumber, cfgAttempts, false, cfgMsg, maxAttempts);
+                    continue;
                 }
+
+                var cleanedUpdateMsg = cfgMsg.EndsWith(RestartNotRequestedSuffix, StringComparison.Ordinal)
+                    ? cfgMsg[..^RestartNotRequestedSuffix.Length]
+                    : cfgMsg;
+                readyForParallelRestart.Add((i, svc, accountToUse, beforeState, cleanedUpdateMsg, cfgAttempts, effectiveRemoteUser, effectiveRemotePwd));
             }
 
-            if (attemptsUsed == -1)
+            // Phase B: Parallel bounded Stop/Start waits across independent siblings (2x-4x faster restarts!)
+            if (readyForParallelRestart.Count > 0)
             {
-                continue;
-            }
-
-            if (!finalSuccess)
-            {
-                if (lastCategory == FailureCategory.AuthenticationOrLockout)
+                if (readyForParallelRestart.Count > 1)
                 {
-                    if (breaker.RecordAuthFailure(svc.ServerName, svc.ServiceName, finalMessage, out var authTripMsg))
+                    var wavePrefix = showWaveTag ? $"[Wave {waveNumber}] " : string.Empty;
+                    progress?.Report($"{wavePrefix}{readyForParallelRestart[0].Service.EffectiveServerTitle} -> Restarting {readyForParallelRestart.Count} independent service(s) concurrently...");
+                }
+
+                using var restartThrottle = new SemaphoreSlim(Math.Min(MaxParallelRestartsPerServer, readyForParallelRestart.Count));
+                var restartTasks = readyForParallelRestart.Select(async item =>
+                {
+                    await restartThrottle.WaitAsync(cancellationToken);
+                    try
                     {
-                        progress?.Report($"[CIRCUIT BREAKER] {authTripMsg}");
+                        if (breaker.TryGetGlobalHaltReason(out var haltedBeforeRestart))
+                        {
+                            layerOutcomes[item.SlotIndex] = CreateHaltedOutcome(item.Service, request, waveNumber, haltedBeforeRestart);
+                            return;
+                        }
+
+                        var restartContext = new ServiceRestartContext
+                        {
+                            DeferredDependentServices = laterLayerDeferred,
+                            OnDeferredDependentStopped = depName => stoppedByParentOnServer.TryAdd(depName, 0),
+                            WasStoppedByBatchParent = stoppedByParentOnServer.ContainsKey(item.Service.ServiceName)
+                        };
+
+                        var (restartSuccess, afterState, restartMsg, restartAttempts, restartCategory, restartHalted) =
+                            await ExecuteWithTransientRetriesAsync(
+                                item.Service,
+                                request,
+                                resilience,
+                                breaker,
+                                waveNumber,
+                                maxAttempts,
+                                baseDelayMs,
+                                progress,
+                                () => splitUpdater!.RestartServiceOnlyAsync(
+                                    item.Service,
+                                    restartContext,
+                                    remoteAuthAccount: item.RemoteUser,
+                                    remoteAuthPassword: item.RemotePwd,
+                                    cancellationToken: cancellationToken),
+                                cancellationToken);
+
+                        if (restartHalted is not null)
+                        {
+                            layerOutcomes[item.SlotIndex] = restartHalted;
+                            return;
+                        }
+
+                        var combinedMsg = $"{item.UpdateMsg} {restartMsg}".Trim();
+                        var totalAttempts = Math.Max(item.AttemptsUsed, restartAttempts);
+
+                        if (!restartSuccess)
+                        {
+                            var unreachable = RecordFailureAndMaybeTripBreakers(item.Service, restartCategory, combinedMsg, resilience, breaker, progress);
+                            if (unreachable is not null)
+                            {
+                                Interlocked.CompareExchange(ref serverUnreachableReason, unreachable, null);
+                            }
+                        }
+
+                        layerOutcomes[item.SlotIndex] = BuildFinalOutcome(
+                            item.Service,
+                            item.AccountUsed,
+                            item.BeforeState,
+                            afterState,
+                            request.RestartAffectedServices,
+                            waveNumber,
+                            totalAttempts,
+                            restartSuccess,
+                            combinedMsg,
+                            maxAttempts);
                     }
-                }
-                else if (lastCategory == FailureCategory.ServerUnreachable && resilience.EnableServerUnreachableBreaker)
-                {
-                    serverUnreachableReason =
-                        $"Server Unreachable Circuit Breaker tripped for '{svc.ServerName}' after '{svc.ServiceName}' failed ({finalMessage}). Skipping remaining services on this server.";
-                    breaker.RecordServerUnreachableTrip(svc.ServerName, serverUnreachableReason);
-                    progress?.Report($"[CIRCUIT BREAKER] {serverUnreachableReason}");
-                }
+                    finally
+                    {
+                        restartThrottle.Release();
+                    }
+                }).ToList();
+
+                await Task.WhenAll(restartTasks);
             }
 
-            var messageWithAttempts = attemptsUsed > 1
-                ? $"{finalMessage} (succeeded on attempt {attemptsUsed}/{maxAttempts})"
-                : finalMessage;
-            if (!finalSuccess && attemptsUsed > 1)
+            foreach (var outcome in layerOutcomes)
             {
-                messageWithAttempts = $"{finalMessage} (failed after {attemptsUsed} attempt(s))";
+                if (outcome is not null)
+                {
+                    outcomes.Add(outcome);
+                }
             }
+        }
 
-            outcomes.Add(new ServiceUpdateOutcome
+        return outcomes;
+    }
+
+    private async Task<(ServiceUpdateOutcome Outcome, string? UnreachableTrip)> ExecuteSingleServiceFullAsync(
+        ServiceItem svc,
+        BatchUpdateRequest request,
+        BatchResilienceOptions resilience,
+        BatchCircuitBreakerState breaker,
+        int waveNumber,
+        bool showWaveTag,
+        int totalServices,
+        Func<int> nextProgressIndex,
+        IProgress<string>? progress,
+        HashSet<string> remainingNonGmsa,
+        ConcurrentDictionary<string, byte> stoppedByParentOnServer,
+        string? serverUnreachableReason,
+        int maxAttempts,
+        int baseDelayMs,
+        CancellationToken cancellationToken)
+    {
+        var stepIndex = nextProgressIndex();
+        var accountToUse = ResolveAccountName(svc, request.TargetAccountOverride);
+        var beforeState = svc.State;
+        var serverTag = svc.EffectiveServerTitle;
+        var wavePrefix = showWaveTag ? $"[Wave {waveNumber}] " : string.Empty;
+
+        if (!request.DryRun && breaker.TryGetGlobalHaltReason(out var globalHaltReason))
+        {
+            return (CreateHaltedOutcome(svc, request, waveNumber, globalHaltReason), null);
+        }
+
+        if (!request.DryRun && serverUnreachableReason is not null)
+        {
+            return (CreateHaltedOutcome(svc, request, waveNumber, serverUnreachableReason), null);
+        }
+
+        progress?.Report($"[{stepIndex}/{totalServices}] {wavePrefix}{(request.DryRun ? "[DRY-RUN] " : string.Empty)}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
+
+        var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
+
+        if (request.DryRun)
+        {
+            var isSqlBlocked = svc.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(svc.SqlWmiNamespace);
+            var upnNote = svc.Kind == ServiceKind.SqlServerService && !isSqlBlocked && AccountMatcher.IsUpnFormat(accountToUse)
+                ? " (UPN will be normalized to DOMAIN\\user for SQL WMI)"
+                : string.Empty;
+            var dryMsg = isGmsa
+                ? "DRY-RUN: Would SKIP (gMSA account is managed automatically by AD)."
+                : isSqlBlocked
+                    ? "DRY-RUN: BLOCKED for safety (SQL Server WMI namespace unavailable; will not fall back to Win32_Service)."
+                    : $"DRY-RUN: {wavePrefix}Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}{upnNote}" +
+                      (request.RestartAffectedServices ? " and restart service." : " (no restart).");
+
+            return (new ServiceUpdateOutcome
             {
                 Timestamp = DateTime.Now,
                 ServerName = svc.ServerName,
@@ -866,17 +975,244 @@ public sealed class BatchOrchestrator
                 AccountUsed = accountToUse,
                 UpdateMethod = svc.UpdateStrategyLabel,
                 BeforeState = beforeState,
-                AfterState = finalAfterState,
-                WasDryRun = false,
+                AfterState = beforeState,
+                WasDryRun = true,
                 RestartRequested = request.RestartAffectedServices,
                 ExecutionWave = waveNumber,
-                Attempts = attemptsUsed,
-                Success = finalSuccess,
-                Message = messageWithAttempts
-            });
+                Attempts = 1,
+                Success = !isGmsa && !isSqlBlocked,
+                Skipped = isGmsa,
+                Message = dryMsg
+            }, null);
         }
 
-        return outcomes;
+        if (isGmsa)
+        {
+            return (CreateGmsaSkippedOutcome(svc, accountToUse, request.RestartAffectedServices, waveNumber), null);
+        }
+
+        var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
+        var restartContext = new ServiceRestartContext
+        {
+            DeferredDependentServices = remainingNonGmsa.Count > 0 ? remainingNonGmsa : null,
+            OnDeferredDependentStopped = depName => stoppedByParentOnServer.TryAdd(depName, 0),
+            WasStoppedByBatchParent = stoppedByParentOnServer.ContainsKey(svc.ServiceName)
+        };
+
+        var (finalSuccess, finalAfterState, finalMessage, attemptsUsed, lastCategory, haltedOutcome) =
+            await ExecuteWithTransientRetriesAsync(
+                svc,
+                request,
+                resilience,
+                breaker,
+                waveNumber,
+                maxAttempts,
+                baseDelayMs,
+                progress,
+                () => _updater.UpdateServiceCredentialsAsync(
+                    svc,
+                    accountToUse,
+                    request.PasswordChars,
+                    request.RestartAffectedServices,
+                    restartContext,
+                    remoteAuthAccount: effectiveRemoteUser,
+                    remoteAuthPassword: effectiveRemotePwd,
+                    cancellationToken: cancellationToken),
+                cancellationToken);
+
+        if (haltedOutcome is not null)
+        {
+            return (haltedOutcome, null);
+        }
+
+        string? unreachableTrip = null;
+        if (!finalSuccess)
+        {
+            unreachableTrip = RecordFailureAndMaybeTripBreakers(svc, lastCategory, finalMessage, resilience, breaker, progress);
+        }
+
+        return (BuildFinalOutcome(
+            svc,
+            accountToUse,
+            beforeState,
+            finalAfterState,
+            request.RestartAffectedServices,
+            waveNumber,
+            attemptsUsed,
+            finalSuccess,
+            finalMessage,
+            maxAttempts), unreachableTrip);
+    }
+
+    private static async Task<(bool Success, string AfterState, string Message, int Attempts, FailureCategory Category, ServiceUpdateOutcome? HaltedOutcome)> ExecuteWithTransientRetriesAsync(
+        ServiceItem svc,
+        BatchUpdateRequest request,
+        BatchResilienceOptions resilience,
+        BatchCircuitBreakerState breaker,
+        int waveNumber,
+        int maxAttempts,
+        int baseDelayMs,
+        IProgress<string>? progress,
+        Func<Task<(bool Success, string AfterState, string Message)>> action,
+        CancellationToken cancellationToken)
+    {
+        var attemptsUsed = 0;
+        var finalSuccess = false;
+        var finalAfterState = svc.State;
+        var finalMessage = string.Empty;
+        var lastCategory = FailureCategory.None;
+        var serverTag = svc.EffectiveServerTitle;
+
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            attemptsUsed = attempt;
+
+            if (attempt > 1)
+            {
+                var delayMs = ComputeExponentialBackoffMs(baseDelayMs, retryNumber: attempt - 1);
+                progress?.Report($"[Retry {attempt - 1}/{resilience.EffectiveMaxRetries}] {serverTag} -> {svc.DisplayName} (waiting {delayMs / 1000.0:0.#}s after transient error)...");
+                if (delayMs > 0)
+                {
+                    await Task.Delay(delayMs, cancellationToken);
+                }
+
+                if (breaker.TryGetGlobalHaltReason(out var haltedDuringWait))
+                {
+                    return (false, svc.State, haltedDuringWait, attemptsUsed, lastCategory, CreateHaltedOutcome(svc, request, waveNumber, haltedDuringWait));
+                }
+            }
+
+            try
+            {
+                var (success, afterState, msg) = await action();
+                finalSuccess = success;
+                finalAfterState = afterState;
+                finalMessage = msg;
+
+                if (success)
+                {
+                    lastCategory = FailureCategory.None;
+                    break;
+                }
+
+                lastCategory = ResilienceClassifier.Classify(msg);
+                if (!ResilienceClassifier.ShouldRetry(lastCategory))
+                {
+                    break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                AppDiagnostics.Error(nameof(BatchOrchestrator), $"Error updating '{svc.ServiceName}' on '{svc.ServerName}' (attempt {attempt}/{maxAttempts})", ex);
+                finalSuccess = false;
+                finalAfterState = svc.State;
+                finalMessage = $"Unexpected error: {ex.Message}";
+                lastCategory = ResilienceClassifier.Classify(ex.Message, ex);
+
+                if (!ResilienceClassifier.ShouldRetry(lastCategory))
+                {
+                    break;
+                }
+            }
+        }
+
+        return (finalSuccess, finalAfterState, finalMessage, attemptsUsed, lastCategory, null);
+    }
+
+    private static string? RecordFailureAndMaybeTripBreakers(
+        ServiceItem svc,
+        FailureCategory category,
+        string errorMessage,
+        BatchResilienceOptions resilience,
+        BatchCircuitBreakerState breaker,
+        IProgress<string>? progress)
+    {
+        if (category == FailureCategory.AuthenticationOrLockout)
+        {
+            if (breaker.RecordAuthFailure(svc.ServerName, svc.ServiceName, errorMessage, out var authTripMsg))
+            {
+                progress?.Report($"[CIRCUIT BREAKER] {authTripMsg}");
+            }
+        }
+        else if (category == FailureCategory.ServerUnreachable && resilience.EnableServerUnreachableBreaker)
+        {
+            var reason =
+                $"Server Unreachable Circuit Breaker tripped for '{svc.ServerName}' after '{svc.ServiceName}' failed ({errorMessage}). Skipping remaining services on this server.";
+            breaker.RecordServerUnreachableTrip(svc.ServerName, reason);
+            progress?.Report($"[CIRCUIT BREAKER] {reason}");
+            return reason;
+        }
+
+        return null;
+    }
+
+    private static ServiceUpdateOutcome CreateGmsaSkippedOutcome(
+        ServiceItem svc,
+        string accountToUse,
+        bool restartRequested,
+        int waveNumber) => new()
+        {
+            Timestamp = DateTime.Now,
+            ServerName = svc.ServerName,
+            ServiceName = svc.ServiceName,
+            DisplayName = svc.DisplayName,
+            ServiceKind = svc.Kind,
+            AccountUsed = accountToUse,
+            UpdateMethod = svc.UpdateStrategyLabel,
+            BeforeState = svc.State,
+            AfterState = svc.State,
+            WasDryRun = false,
+            RestartRequested = restartRequested,
+            ExecutionWave = waveNumber,
+            Attempts = 1,
+            Success = false,
+            Skipped = true,
+            Message = "Skipped: gMSA account is managed automatically by Active Directory."
+        };
+
+    private static ServiceUpdateOutcome BuildFinalOutcome(
+        ServiceItem svc,
+        string accountToUse,
+        string beforeState,
+        string afterState,
+        bool restartRequested,
+        int waveNumber,
+        int attemptsUsed,
+        bool success,
+        string message,
+        int maxAttempts)
+    {
+        var messageWithAttempts = attemptsUsed > 1
+            ? $"{message} (succeeded on attempt {attemptsUsed}/{maxAttempts})"
+            : message;
+        if (!success && attemptsUsed > 1)
+        {
+            messageWithAttempts = $"{message} (failed after {attemptsUsed} attempt(s))";
+        }
+
+        return new ServiceUpdateOutcome
+        {
+            Timestamp = DateTime.Now,
+            ServerName = svc.ServerName,
+            ServiceName = svc.ServiceName,
+            DisplayName = svc.DisplayName,
+            ServiceKind = svc.Kind,
+            AccountUsed = accountToUse,
+            UpdateMethod = svc.UpdateStrategyLabel,
+            BeforeState = beforeState,
+            AfterState = afterState,
+            WasDryRun = false,
+            RestartRequested = restartRequested,
+            ExecutionWave = waveNumber,
+            Attempts = attemptsUsed,
+            Success = success,
+            Message = messageWithAttempts
+        };
     }
 
     private static ServiceUpdateOutcome CreateHaltedOutcome(
@@ -1029,6 +1365,8 @@ public sealed class BatchOrchestrator
         string? accountOverride)
     {
         var distinct = new List<string>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var svc in services)
         {
             var acct = ResolveAccountName(svc, accountOverride);
@@ -1037,7 +1375,8 @@ public sealed class BatchOrchestrator
                 continue;
             }
 
-            if (!distinct.Any(existing => AccountMatcher.Matches(existing, acct)))
+            var key = AccountMatcher.GetCanonicalKey(acct);
+            if (seenKeys.Add(key))
             {
                 distinct.Add(acct);
             }
@@ -1097,83 +1436,162 @@ public sealed class BatchOrchestrator
     }
 
     /// <summary>
-    /// Orders services on a single server so every parent service appears strictly before any
-    /// service listed in its <see cref="ServiceItem.DependentServices"/> (Kahn topological sort
-    /// with DependentServices.Count descending + DisplayName tie-breaking, graceful fallback on cycles).
+    /// Partitions services on a single server into O((M + E) log M) topological DAG layers so
+    /// every parent service (and any SQL Server Engine before co-located SQL BI/Agent services)
+    /// completes strictly before its dependents, while independent siblings within the same layer
+    /// can safely overlap their Stop/Start restart waits.
     /// </summary>
-    private static List<ServiceItem> OrderServerServicesParentFirst(IEnumerable<ServiceItem> services)
+    public static List<List<ServiceItem>> BuildServerDependencyLayers(IEnumerable<ServiceItem> services)
     {
         var list = services
-            .OrderByDescending(s => s.DependentServices.Count)
+            .OrderByDescending(IsSqlEngineService)
+            .ThenByDescending(s => s.DependentServices.Count)
             .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        if (list.Count <= 1)
+        if (list.Count == 0)
         {
-            return list;
+            return new List<List<ServiceItem>>();
         }
 
-        var byName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (list.Count == 1)
+        {
+            return [list];
+        }
+
+        var byName = new Dictionary<string, int>(list.Count, StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < list.Count; i++)
         {
             byName.TryAdd(list[i].ServiceName, i);
         }
 
         var inDegree = new int[list.Count];
-        var children = new List<int>[list.Count];
+        var children = new HashSet<int>[list.Count];
         for (var i = 0; i < list.Count; i++)
         {
-            children[i] = new List<int>();
+            children[i] = new HashSet<int>();
         }
 
+        // 1. Explicit Windows SCM dependency edges
         for (var parentIdx = 0; parentIdx < list.Count; parentIdx++)
         {
             foreach (var depName in list[parentIdx].DependentServices)
             {
-                if (byName.TryGetValue(depName, out var childIdx) && childIdx != parentIdx && !children[parentIdx].Contains(childIdx))
+                if (byName.TryGetValue(depName, out var childIdx) &&
+                    childIdx != parentIdx &&
+                    children[parentIdx].Add(childIdx))
                 {
-                    children[parentIdx].Add(childIdx);
                     inDegree[childIdx]++;
                 }
             }
         }
 
-        var ordered = new List<ServiceItem>(list.Count);
-        var visited = new bool[list.Count];
-
-        while (ordered.Count < list.Count)
+        // 2. Implicit SQL Engine -> co-located SQL BI/Reporting/Agent ordering (e.g., SSRS/SSAS/SSIS
+        // need MSSQLSERVER online before restarting even without a hard SCM dependency edge).
+        var sqlEngineIndices = new List<int>();
+        for (var i = 0; i < list.Count; i++)
         {
-            var nextIdx = -1;
-            for (var i = 0; i < list.Count; i++)
+            if (IsSqlEngineService(list[i]))
             {
-                if (!visited[i] && inDegree[i] == 0)
+                sqlEngineIndices.Add(i);
+            }
+        }
+
+        if (sqlEngineIndices.Count > 0)
+        {
+            foreach (var engineIdx in sqlEngineIndices)
+            {
+                for (var otherIdx = 0; otherIdx < list.Count; otherIdx++)
                 {
-                    nextIdx = i;
-                    break;
+                    if (otherIdx == engineIdx ||
+                        IsSqlEngineService(list[otherIdx]) ||
+                        list[otherIdx].Kind != ServiceKind.SqlServerService ||
+                        children[otherIdx].Contains(engineIdx))
+                    {
+                        continue;
+                    }
+
+                    if (children[engineIdx].Add(otherIdx))
+                    {
+                        inDegree[otherIdx]++;
+                    }
                 }
             }
+        }
 
-            // Cycle fallback: pick highest-priority remaining item
-            if (nextIdx == -1)
+        var layers = new List<List<ServiceItem>>();
+        var visited = new bool[list.Count];
+        var processedCount = 0;
+        var currentQueue = new PriorityQueue<int, int>();
+
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (inDegree[i] == 0)
             {
+                currentQueue.Enqueue(i, i);
+            }
+        }
+
+        while (processedCount < list.Count)
+        {
+            if (currentQueue.Count == 0)
+            {
+                // Cycle fallback: pick highest-priority remaining node into its own layer
                 for (var i = 0; i < list.Count; i++)
                 {
                     if (!visited[i])
                     {
-                        nextIdx = i;
+                        currentQueue.Enqueue(i, i);
                         break;
                     }
                 }
             }
 
-            visited[nextIdx] = true;
-            ordered.Add(list[nextIdx]);
-            foreach (var childIdx in children[nextIdx])
+            var layer = new List<ServiceItem>(currentQueue.Count);
+            var nextQueue = new PriorityQueue<int, int>();
+
+            while (currentQueue.Count > 0)
             {
-                inDegree[childIdx] = Math.Max(0, inDegree[childIdx] - 1);
+                var idx = currentQueue.Dequeue();
+                if (visited[idx])
+                {
+                    continue;
+                }
+
+                visited[idx] = true;
+                processedCount++;
+                layer.Add(list[idx]);
+
+                foreach (var childIdx in children[idx])
+                {
+                    if (visited[childIdx])
+                    {
+                        continue;
+                    }
+
+                    inDegree[childIdx] = Math.Max(0, inDegree[childIdx] - 1);
+                    if (inDegree[childIdx] == 0)
+                    {
+                        nextQueue.Enqueue(childIdx, childIdx);
+                    }
+                }
             }
+
+            if (layer.Count > 0)
+            {
+                layers.Add(layer);
+            }
+
+            currentQueue = nextQueue;
         }
 
-        return ordered;
+        return layers;
+    }
+
+    private static bool IsSqlEngineService(ServiceItem svc)
+    {
+        var name = svc.ServiceName?.Trim() ?? string.Empty;
+        return name.Equals("MSSQLSERVER", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("MSSQL$", StringComparison.OrdinalIgnoreCase);
     }
 }

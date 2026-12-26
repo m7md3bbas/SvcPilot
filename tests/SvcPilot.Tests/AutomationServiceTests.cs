@@ -43,6 +43,43 @@ public sealed class AutomationServiceTests
     }
 
     [Fact]
+    public void RotationScheduleEvaluator_SupportsThresholdUpTo50DaysAndClampsAbove50()
+    {
+        var friday3Am = new DateTime(2026, 12, 25, 3, 15, 0, DateTimeKind.Local);
+        var config = new AutomationConfig
+        {
+            Enabled = true,
+            PreferredRotationDay = DayOfWeek.Friday,
+            RotationWindowStartHour = 2,
+            RotationWindowEndHour = 5,
+            RotateOnPreferredDayWhenDaysLeftAtMost = 50
+        };
+
+        var health45Days = new AccountHealthInfo
+        {
+            AccountInput = @"CONTOSO\svc_bi_prod",
+            IsFound = true,
+            IsEnabled = true,
+            PasswordExpiresOn = DateTime.Now.AddDays(45.5)
+        };
+        var decision45 = RotationScheduleEvaluator.Evaluate(config, health45Days, lastRun: null, friday3Am);
+        Assert.Equal(ScheduleAction.RunScheduledRotation, decision45.Action);
+
+        // Values above MaxRotateWhenDaysLeft (50) clamp to 50
+        config.RotateOnPreferredDayWhenDaysLeftAtMost = 90;
+        var health55Days = new AccountHealthInfo
+        {
+            AccountInput = @"CONTOSO\svc_bi_prod",
+            IsFound = true,
+            IsEnabled = true,
+            PasswordExpiresOn = DateTime.Now.AddDays(55.5)
+        };
+        var decision55 = RotationScheduleEvaluator.Evaluate(config, health55Days, lastRun: null, friday3Am);
+        Assert.Equal(ScheduleAction.None, decision55.Action);
+        Assert.Contains("<= 50 days", decision55.Reason);
+    }
+
+    [Fact]
     public void RotationScheduleEvaluator_SendsEmergencyAlertOnNonFridayWhenExpiringWithin2Days_AndCriticalOnLockout()
     {
         var config = new AutomationConfig

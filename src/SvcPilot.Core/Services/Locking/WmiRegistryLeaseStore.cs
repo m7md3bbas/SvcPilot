@@ -194,6 +194,157 @@ public sealed class WmiRegistryLeaseStore : IRemoteRegistryLeaseStore
         }, cancellationToken);
     }
 
+    public Task<(bool Written, string? BlockingJson)> TryAcquireLeaseSingleSessionAsync(
+        string host,
+        string valueName,
+        DateTime utcNow,
+        string candidateJson,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run<(bool Written, string? BlockingJson)>(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var reg = ConnectStdRegProv(host, remoteAuthAccount, remoteAuthPassword);
+
+            var existingJson = ReadStringValueOnConnection(reg, host, valueName);
+            var existing = LockKeyHelper.TryDeserializeLease(existingJson);
+            if (existing is not null && !existing.IsExpired(utcNow))
+            {
+                return (false, existingJson);
+            }
+
+            WriteStringValueOnConnection(reg, host, valueName, candidateJson);
+            return (true, null);
+        }, cancellationToken);
+    }
+
+    public Task<bool> TryRenewLeaseIfOwnedAsync(
+        string host,
+        string valueName,
+        string expectedLockId,
+        string updatedJson,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var reg = ConnectStdRegProv(host, remoteAuthAccount, remoteAuthPassword);
+
+            var currentJson = ReadStringValueOnConnection(reg, host, valueName);
+            var current = LockKeyHelper.TryDeserializeLease(currentJson);
+            if (current is null || !current.LockId.Equals(expectedLockId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            WriteStringValueOnConnection(reg, host, valueName, updatedJson);
+            return true;
+        }, cancellationToken);
+    }
+
+    public Task ReleaseLeaseIfOwnedAsync(
+        string host,
+        string valueName,
+        string expectedLockId,
+        string? remoteAuthAccount,
+        ReadOnlyMemory<char> remoteAuthPassword,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var reg = ConnectStdRegProv(host, remoteAuthAccount, remoteAuthPassword);
+
+            var currentJson = ReadStringValueOnConnection(reg, host, valueName);
+            var current = LockKeyHelper.TryDeserializeLease(currentJson);
+            if (current is null || !current.LockId.Equals(expectedLockId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            DeleteValueOnConnection(reg, host, valueName);
+        }, cancellationToken);
+    }
+
+    private static string? ReadStringValueOnConnection(ManagementClass reg, string host, string valueName)
+    {
+        using var inParams = reg.GetMethodParameters("GetStringValue");
+        inParams["hDefKey"] = HkeyLocalMachine;
+        inParams["sSubKeyName"] = LocksRegistrySubKey;
+        inParams["sValueName"] = valueName;
+
+        using var outParams = reg.InvokeMethod("GetStringValue", inParams, null);
+        var code = Convert.ToUInt32(outParams?["ReturnValue"] ?? 1u);
+        if (code == 5)
+        {
+            throw CreateAccessDenied(host);
+        }
+
+        return code == 0 ? outParams?["sValue"] as string : null;
+    }
+
+    private static void WriteStringValueOnConnection(ManagementClass reg, string host, string valueName, string json)
+    {
+        using (var createIn = reg.GetMethodParameters("CreateKey"))
+        {
+            createIn["hDefKey"] = HkeyLocalMachine;
+            createIn["sSubKeyName"] = LocksRegistrySubKey;
+            using var createOut = reg.InvokeMethod("CreateKey", createIn, null);
+            var createCode = Convert.ToUInt32(createOut?["ReturnValue"] ?? 1u);
+            if (createCode == 5)
+            {
+                throw CreateAccessDenied(host);
+            }
+
+            if (createCode != 0)
+            {
+                throw new InvalidOperationException($"Failed creating lock registry key on '{host}' (Win32 code {createCode}).");
+            }
+        }
+
+        using var setIn = reg.GetMethodParameters("SetStringValue");
+        setIn["hDefKey"] = HkeyLocalMachine;
+        setIn["sSubKeyName"] = LocksRegistrySubKey;
+        setIn["sValueName"] = valueName;
+        setIn["sValue"] = json;
+
+        using var setOut = reg.InvokeMethod("SetStringValue", setIn, null);
+        var setCode = Convert.ToUInt32(setOut?["ReturnValue"] ?? 1u);
+        if (setCode == 5)
+        {
+            throw CreateAccessDenied(host);
+        }
+
+        if (setCode != 0)
+        {
+            throw new InvalidOperationException($"Failed writing lock value '{valueName}' on '{host}' (Win32 code {setCode}).");
+        }
+    }
+
+    private static void DeleteValueOnConnection(ManagementClass reg, string host, string valueName)
+    {
+        using var delIn = reg.GetMethodParameters("DeleteValue");
+        delIn["hDefKey"] = HkeyLocalMachine;
+        delIn["sSubKeyName"] = LocksRegistrySubKey;
+        delIn["sValueName"] = valueName;
+
+        using var delOut = reg.InvokeMethod("DeleteValue", delIn, null);
+        var code = Convert.ToUInt32(delOut?["ReturnValue"] ?? 1u);
+        if (code == 5)
+        {
+            throw CreateAccessDenied(host);
+        }
+
+        if (code != 0 && code != 2)
+        {
+            throw new InvalidOperationException($"Failed deleting lock value '{valueName}' on '{host}' (Win32 code {code}).");
+        }
+    }
+
     private static ManagementClass ConnectStdRegProv(
         string host,
         string? remoteAuthAccount,

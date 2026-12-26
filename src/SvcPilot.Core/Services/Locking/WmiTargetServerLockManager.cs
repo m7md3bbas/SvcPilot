@@ -62,14 +62,15 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
 
         try
         {
-            var targets = new List<(string Host, string ValueName, string ResourceType, string ResourceKey)>();
+            var accountTargets = new List<(string Host, string ValueName, string ResourceType, string ResourceKey)>();
+            var serverTargets = new List<(string Host, string ValueName, string ResourceType, string ResourceKey)>();
 
-            // Acquire AD Account lock(s) first on Coordinator Server (if configured)
+            // Acquire AD Account lock(s) first on Coordinator Server (if configured) so contention never touches target servers.
             if (!string.IsNullOrWhiteSpace(_coordinatorServer))
             {
                 foreach (var account in targetAccounts)
                 {
-                    targets.Add((
+                    accountTargets.Add((
                         _coordinatorServer,
                         LockKeyHelper.BuildWmiAccountValueName(account),
                         "Account",
@@ -77,10 +78,10 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
                 }
             }
 
-            // Acquire Per-Server lock on each target server in deterministic sorted order (deadlock-free)
+            // Acquire Per-Server locks in deterministic sorted order (bounded parallel across distinct servers).
             foreach (var server in targetServers)
             {
-                targets.Add((
+                serverTargets.Add((
                     server,
                     LockKeyHelper.WmiServerLockValueName,
                     "Server",
@@ -89,8 +90,8 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
 
             progress?.Report($"Acquiring team WMI lease lock(s) for {targetServers.Count} server(s)...");
 
-            // Phase 1: Check and write leases in deterministic sorted order (deadlock-free, fail-fast on contention)
-            foreach (var target in targets)
+            // Phase 1A: Account locks on coordinator first (fail-fast before touching any target server)
+            foreach (var target in accountTargets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var (user, pwd) = ResolveCredentials(scope, target.Host);
@@ -115,11 +116,97 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
                         : Array.Empty<LockLease>();
 
                     return LockAcquireResult.Blocked(
-                        errorMessage ?? "Batch blocked: could not acquire team WMI lock.",
+                        errorMessage ?? "Batch blocked: could not acquire team WMI account lock.",
                         blockers);
                 }
 
                 acquiredLeases.Add(candidateLease!);
+            }
+
+            // Phase 1B: Bounded-parallel per-server lock acquisition (8-way; rolls back cleanly on any contention)
+            if (serverTargets.Count > 0)
+            {
+                var sync = new object();
+                using var acquireCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var throttle = new SemaphoreSlim(Math.Min(8, serverTargets.Count));
+                LockLease? firstBlocker = null;
+                string? firstError = null;
+                var failed = false;
+
+                var serverTasks = serverTargets.Select(async target =>
+                {
+                    var entered = false;
+                    try
+                    {
+                        await throttle.WaitAsync(acquireCts.Token).ConfigureAwait(false);
+                        entered = true;
+
+                        if (Volatile.Read(ref failed))
+                        {
+                            return;
+                        }
+
+                        var (user, pwd) = ResolveCredentials(scope, target.Host);
+                        var (ok, candidateLease, blockingLease, errorMessage) = await TryWriteSingleLeaseAsync(
+                            target.Host,
+                            target.ValueName,
+                            target.ResourceType,
+                            target.ResourceKey,
+                            scope.InitiatedBy,
+                            user,
+                            pwd,
+                            acquireCts.Token).ConfigureAwait(false);
+
+                        if (ok)
+                        {
+                            lock (sync)
+                            {
+                                acquiredLeases.Add(candidateLease!);
+                            }
+                        }
+                        else
+                        {
+                            lock (sync)
+                            {
+                                if (!failed)
+                                {
+                                    failed = true;
+                                    firstBlocker = blockingLease;
+                                    firstError = errorMessage;
+                                }
+                            }
+
+                            await acquireCts.CancelAsync().ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && Volatile.Read(ref failed))
+                    {
+                        // Cancelled because another server hit lock contention
+                    }
+                    finally
+                    {
+                        if (entered)
+                        {
+                            throttle.Release();
+                        }
+                    }
+                }).ToList();
+
+                await Task.WhenAll(serverTasks).ConfigureAwait(false);
+
+                if (failed)
+                {
+                    await RollbackAcquiredAsync(acquiredLeases, scope, CancellationToken.None).ConfigureAwait(false);
+                    await localHandle!.DisposeAsync().ConfigureAwait(false);
+
+                    var blockers = firstBlocker is not null
+                        ? new[] { firstBlocker }
+                        : Array.Empty<LockLease>();
+
+                    return LockAcquireResult.Blocked(
+                        firstError ?? "Batch blocked: could not acquire team WMI lock.",
+                        blockers);
+                }
             }
 
             // Phase 2: One shared fencing delay + bounded parallel read-back verification across all acquired locks
@@ -306,15 +393,6 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         CancellationToken cancellationToken)
     {
         var now = _utcNow();
-        var existingJson = await _store.ReadLeaseJsonAsync(host, valueName, remoteUser, remotePwd, cancellationToken)
-            .ConfigureAwait(false);
-
-        var existing = LockKeyHelper.TryDeserializeLease(existingJson);
-        if (existing is not null && !existing.IsExpired(now))
-        {
-            return (false, null, existing, $"Batch blocked: {existing.FormatHolderSummary(now)}.");
-        }
-
         var candidate = new LockLease
         {
             LockId = Guid.NewGuid().ToString("N"),
@@ -328,13 +406,23 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             ExpiresUtc = now.Add(_leaseTtl)
         };
 
-        await _store.WriteLeaseJsonAsync(
+        var (written, blockingJson) = await _store.TryAcquireLeaseSingleSessionAsync(
             host,
             valueName,
+            now,
             LockKeyHelper.SerializeLease(candidate),
             remoteUser,
             remotePwd,
             cancellationToken).ConfigureAwait(false);
+
+        if (!written)
+        {
+            var existing = LockKeyHelper.TryDeserializeLease(blockingJson);
+            var msg = existing is not null
+                ? $"Batch blocked: {existing.FormatHolderSummary(now)}."
+                : $"Batch blocked: lease is held on '{host}'.";
+            return (false, null, existing, msg);
+        }
 
         return (true, candidate, null, null);
     }
@@ -394,19 +482,6 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         CancellationToken cancellationToken)
     {
         var (user, pwd) = ResolveCredentials(scope, lease.HostLocation);
-        var currentJson = await _store.ReadLeaseJsonAsync(
-            lease.HostLocation,
-            lease.StorageKey,
-            user,
-            pwd,
-            cancellationToken).ConfigureAwait(false);
-
-        var current = LockKeyHelper.TryDeserializeLease(currentJson);
-        if (current is null || !current.LockId.Equals(lease.LockId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         var updated = new LockLease
         {
             LockId = lease.LockId,
@@ -420,15 +495,14 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
             ExpiresUtc = newExpiryUtc
         };
 
-        await _store.WriteLeaseJsonAsync(
+        return await _store.TryRenewLeaseIfOwnedAsync(
             lease.HostLocation,
             lease.StorageKey,
+            lease.LockId,
             LockKeyHelper.SerializeLease(updated),
             user,
             pwd,
             cancellationToken).ConfigureAwait(false);
-
-        return true;
     }
 
     private async Task ReleaseSingleLeaseIfOwnedAsync(
@@ -437,23 +511,10 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         CancellationToken cancellationToken)
     {
         var (user, pwd) = ResolveCredentials(scope, lease.HostLocation);
-        var currentJson = await _store.ReadLeaseJsonAsync(
+        await _store.ReleaseLeaseIfOwnedAsync(
             lease.HostLocation,
             lease.StorageKey,
-            user,
-            pwd,
-            cancellationToken).ConfigureAwait(false);
-
-        var current = LockKeyHelper.TryDeserializeLease(currentJson);
-        if (current is null || !current.LockId.Equals(lease.LockId, StringComparison.Ordinal))
-        {
-            // Lock already expired and was claimed by another admin — NEVER delete someone else's lock!
-            return;
-        }
-
-        await _store.DeleteLeaseValueAsync(
-            lease.HostLocation,
-            lease.StorageKey,
+            lease.LockId,
             user,
             pwd,
             cancellationToken).ConfigureAwait(false);
@@ -464,21 +525,33 @@ public sealed class WmiTargetServerLockManager : IBatchLockManager
         BatchLockScope scope,
         CancellationToken cancellationToken)
     {
-        for (var i = acquiredLeases.Count - 1; i >= 0; i--)
+        if (acquiredLeases.Count == 0)
         {
+            return;
+        }
+
+        using var throttle = new SemaphoreSlim(Math.Min(8, acquiredLeases.Count));
+        var tasks = acquiredLeases.AsEnumerable().Reverse().Select(async lease =>
+        {
+            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await ReleaseSingleLeaseIfOwnedAsync(acquiredLeases[i], scope, cancellationToken)
-                    .ConfigureAwait(false);
+                await ReleaseSingleLeaseIfOwnedAsync(lease, scope, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 AppDiagnostics.Warn(
                     nameof(WmiTargetServerLockManager),
-                    $"Rollback failed releasing lock '{acquiredLeases[i].ResourceKey}' on '{acquiredLeases[i].HostLocation}'",
+                    $"Rollback failed releasing lock '{lease.ResourceKey}' on '{lease.HostLocation}'",
                     ex);
             }
-        }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     private static (string? User, ReadOnlyMemory<char> Password) ResolveCredentials(BatchLockScope scope, string host)
