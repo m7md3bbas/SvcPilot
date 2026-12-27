@@ -31,6 +31,7 @@ public sealed class VmServiceStatusSnapshot
     public string LastCycleSummary { get; init; } = string.Empty;
     public bool HasIncompleteJob { get; init; }
     public string IncompleteJobSummary { get; init; } = string.Empty;
+    public IReadOnlyList<ServiceJobEntry> ActiveJobFailedServices { get; init; } = Array.Empty<ServiceJobEntry>();
     public bool HasAdSecret { get; init; }
     public string AdSecretUsername { get; init; } = string.Empty;
     public bool HasSmtpSecret { get; init; }
@@ -234,8 +235,13 @@ public static class VmServiceController
         var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
         var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
         var hasIncomplete = activeJob is not null && activeJob.Phase != RotationJobPhase.Completed;
+        var failedEntries = hasIncomplete
+            ? activeJob!.Services
+                .Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed)
+                .ToList()
+            : new List<ServiceJobEntry>();
         var incompleteSummary = hasIncomplete
-            ? $"Incomplete job {activeJob!.JobId} ({activeJob.Phase}): {activeJob.PendingOrFailedCount}/{activeJob.Services.Count} service(s) pending (reconcile attempts: {activeJob.ReconciliationAttempts})."
+            ? $"Incomplete job {activeJob!.JobId} ({activeJob.Phase}): {failedEntries.Count}/{activeJob.Services.Count} service(s) pending (reconcile attempts: {activeJob.ReconciliationAttempts})."
             : string.Empty;
 
         // Read vault slot metadata (NEVER keeps decrypted password in memory)
@@ -260,6 +266,7 @@ public static class VmServiceController
             LastCycleSummary = lastCycleSummary,
             HasIncompleteJob = hasIncomplete,
             IncompleteJobSummary = incompleteSummary,
+            ActiveJobFailedServices = failedEntries,
             HasAdSecret = hasAd,
             AdSecretUsername = adUser,
             HasSmtpSecret = hasSmtp,

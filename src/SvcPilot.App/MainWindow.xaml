@@ -166,6 +166,20 @@
                                       Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </Viewbox>
                             <TextBlock Text="VM Automation" VerticalAlignment="Center" />
+                            <Ellipse Width="7"
+                                     Height="7"
+                                     Fill="#DC2626"
+                                     Margin="8,0,0,0"
+                                     VerticalAlignment="Center"
+                                     Visibility="{Binding Automation.ShowSidebarRedDot, Converter={StaticResource BoolToVisibility}}"
+                                     ToolTip="Action required: an incomplete rotation job is pending in VM Automation" />
+                            <Ellipse Width="7"
+                                     Height="7"
+                                     Fill="#0067C0"
+                                     Margin="8,0,0,0"
+                                     VerticalAlignment="Center"
+                                     Visibility="{Binding Automation.ShowSidebarBlueDot, Converter={StaticResource BoolToVisibility}}"
+                                     ToolTip="New in v2.7: Per-Service Health &amp; Rotation Policy and Anti-Spam Alerts" />
                         </StackPanel>
                     </Button>
 
@@ -1066,6 +1080,42 @@
                                    TextWrapping="Wrap" />
                     </Border>
 
+                    <!-- One-Time Upgrade / Discovery Tip Banner -->
+                    <Border Background="#EFF6FF"
+                            BorderBrush="#BFDBFE"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,10"
+                            Margin="0,0,0,12"
+                            Visibility="{Binding ShowServicePolicyTipBanner, Converter={StaticResource BoolToVisibility}}">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                <Button Content="Review Services"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Command="{Binding ReviewServicePoliciesCommand}"
+                                        Height="30"
+                                        Padding="12,0"
+                                        Margin="0,0,6,0" />
+                                <Button Content="Got it"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Command="{Binding DismissServicePolicyNoticeCommand}"
+                                        Height="30"
+                                        Padding="10,0" />
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="New: Per-Service Health Policy &amp; Anti-Spam Alerts"
+                                           FontSize="12.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#1E40AF" />
+                                <TextBlock Text="Choose which services Must Run, update Password Only (for stopped/optional services), or are Excluded — so intentionally stopped services never spam alerts."
+                                           FontSize="11.5"
+                                           Foreground="#1E3A8A"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
                     <!-- CARD 1: Windows Service Status & Instance Controls -->
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                         <StackPanel>
@@ -1121,19 +1171,49 @@
                                        Margin="0,3,0,0"
                                        Visibility="{Binding HasLastCycleSummary, Converter={StaticResource BoolToVisibility}}" />
 
-                            <!-- Incomplete Job Alert Strip -->
+                            <!-- Incomplete Job Alert Strip with 1-Click Recovery & Dismiss Actions -->
                             <Border Background="#FEF2F2"
                                     BorderBrush="#FECACA"
                                     BorderThickness="1"
                                     CornerRadius="6"
-                                    Padding="10,7"
+                                    Padding="10,8"
                                     Margin="0,10,0,0"
                                     Visibility="{Binding HasIncompleteJob, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="{Binding IncompleteJobSummary}"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="#991B1B"
-                                           TextWrapping="Wrap" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding IncompleteJobSummary}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="#991B1B"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding IncompleteJobFailedServicesText}"
+                                               FontSize="11.5"
+                                               Foreground="#7F1D1D"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0"
+                                               Visibility="{Binding HasIncompleteJobFailedServices, Converter={StaticResource BoolToVisibility}}" />
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button Content="Retry Remaining Now"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Command="{Binding RetryIncompleteJobCommand}"
+                                                ToolTip="Re-run ONLY the pending/failed services using the existing vaulted password (never rotates AD again)"
+                                                Margin="0,0,8,4" />
+                                        <Button Content="Set Password Only &amp; Dismiss"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Command="{Binding SetFailedPasswordOnlyAndDismissJobCommand}"
+                                                ToolTip="Recommended for intentionally stopped services: updates password silently in future rotations without restarting or alerting, and clears this stuck job"
+                                                Margin="0,0,8,4" />
+                                        <Button Content="Exclude Failed &amp; Dismiss"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Command="{Binding ExcludeFailedAndDismissJobCommand}"
+                                                ToolTip="Skip the failed service(s) completely in future automation, log an audit entry, and clear this stuck job"
+                                                Margin="0,0,8,4" />
+                                        <Button Content="Dismiss Job"
+                                                Style="{StaticResource GhostButtonStyle}"
+                                                Command="{Binding DismissIncompleteJobCommand}"
+                                                ToolTip="Record an audit entry in job-history.jsonl and clear this incomplete job after manual resolution"
+                                                Margin="0,0,0,4" />
+                                    </WrapPanel>
+                                </StackPanel>
                             </Border>
 
                             <!-- Service Executable Path Row (auto-hidden when SvcPilot.Service.exe is found automatically!) -->
@@ -1305,6 +1385,8 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="12" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="12" />
+                                            <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
 
                                         <StackPanel Grid.Column="0">
@@ -1325,6 +1407,14 @@
                                         </StackPanel>
 
                                         <StackPanel Grid.Column="6">
+                                            <TextBlock Text="Max Escalation Emails" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <ComboBox ItemsSource="{Binding EscalationEmailCapOptions}"
+                                                      SelectedItem="{Binding MaxEscalationEmails, Mode=TwoWay}"
+                                                      Height="34" Padding="8,4" VerticalContentAlignment="Center"
+                                                      ToolTip="Maximum incomplete-job escalation emails sent before pausing reminders (1 = final notice only, 2 = final notice + 1 reminder after 24h)" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="8">
                                             <TextBlock Text="Audit Retention (d)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                             <TextBox Text="{Binding AuditRetentionDays, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Padding="10,4" Height="34" />
                                         </StackPanel>
@@ -1359,6 +1449,367 @@
                                                    FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </DockPanel>
+                            </Border>
+
+                            <!-- Collapsible Per-Service Health & Rotation Policy (Split: Filter & Select + Active Rules) -->
+                            <Border BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,12,0,0">
+                                <Expander Header="{Binding PolicySummaryHeader}"
+                                          IsExpanded="{Binding IsServicePolicyExpanded, Mode=TwoWay}"
+                                          FontSize="12.5"
+                                          FontWeight="SemiBold"
+                                          Foreground="{StaticResource TextSecondaryBrush}">
+                                    <StackPanel Margin="0,10,0,2">
+                                        <!-- Inline Lockout / Dependency Conflict Warning -->
+                                        <Border Background="#FFFBEB"
+                                                BorderBrush="#FDE68A"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="9,6"
+                                                Margin="0,0,0,10"
+                                                Visibility="{Binding HasPolicyConflictSummary, Converter={StaticResource BoolToVisibility}}">
+                                            <TextBlock Text="{Binding PolicyConflictSummary}"
+                                                       FontSize="11.5"
+                                                       FontWeight="Normal"
+                                                       Foreground="#92400E"
+                                                       TextWrapping="Wrap" />
+                                        </Border>
+
+                                        <!-- PART 1: Filter & Select Services -->
+                                        <Border Background="#FFFFFF"
+                                                BorderBrush="{StaticResource BorderBrushLight}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="12,10"
+                                                Margin="0,0,0,10">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,8">
+                                                    <Button DockPanel.Dock="Right"
+                                                            Content="Refresh from Desktop Scan"
+                                                            Style="{StaticResource SecondaryButtonStyle}"
+                                                            Command="{Binding LoadServicesForPolicyCommand}"
+                                                            Height="30"
+                                                            Padding="10,0"
+                                                            ToolTip="Reload matching services from your latest Desktop Services scan" />
+                                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock Text="1. Filter &amp; Select Services"
+                                                                   FontSize="12.5"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="Filter by server IP/name or service name, check the services you want, then choose Must Run, Password Only, or Excluded."
+                                                                   FontSize="11.5"
+                                                                   FontWeight="Normal"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   TextWrapping="Wrap"
+                                                                   Margin="0,1,0,0" />
+                                                    </StackPanel>
+                                                </DockPanel>
+
+                                                <!-- Filter Bar (Server Dropdown + Search by IP / Name) -->
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="220" />
+                                                        <ColumnDefinition Width="10" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <StackPanel Grid.Column="0">
+                                                        <TextBlock Text="Filter by Server"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   Margin="0,0,0,3" />
+                                                        <ComboBox ItemsSource="{Binding PolicyServerFilterOptions}"
+                                                                  SelectedItem="{Binding SelectedPolicyServerFilter, Mode=TwoWay}"
+                                                                  Height="32"
+                                                                  FontSize="12"
+                                                                  Padding="8,4"
+                                                                  VerticalContentAlignment="Center" />
+                                                    </StackPanel>
+
+                                                    <StackPanel Grid.Column="2">
+                                                        <TextBlock Text="Search by IP, Server Name, or Service Name"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   Margin="0,0,0,3" />
+                                                        <TextBox Text="{Binding PolicySearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                                 Style="{StaticResource ModernTextBoxStyle}"
+                                                                 Height="32"
+                                                                 FontSize="12"
+                                                                 ToolTip="Type an IP (e.g., 192.168.1.125), server label, or service name (e.g., OLAP, AOS, SQL)" />
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <!-- Selection Controls Strip -->
+                                                <DockPanel Margin="0,0,0,6">
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Button Content="Select All Visible"
+                                                                Style="{StaticResource GhostButtonStyle}"
+                                                                Command="{Binding SelectAllVisiblePolicyServicesCommand}"
+                                                                FontSize="11.5"
+                                                                Padding="8,2"
+                                                                Margin="0,0,4,0" />
+                                                        <Button Content="Clear"
+                                                                Style="{StaticResource GhostButtonStyle}"
+                                                                Command="{Binding ClearPolicyServiceSelectionCommand}"
+                                                                FontSize="11.5"
+                                                                Padding="8,2" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding FilteredPolicyCountLabel}"
+                                                               FontSize="11.5"
+                                                               FontWeight="Normal"
+                                                               Foreground="{StaticResource TextMutedBrush}"
+                                                               VerticalAlignment="Center" />
+                                                </DockPanel>
+
+                                                <!-- Scrollable Checkable Service List -->
+                                                <Border Background="#F9FAFB"
+                                                        BorderBrush="{StaticResource BorderBrushLight}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="6"
+                                                        Padding="6,4">
+                                                    <Grid>
+                                                        <TextBlock Text="No scanned services match your filter. Scan servers in the Services tab first, or use '+ Add Custom Rule Manually' below."
+                                                                   FontSize="11.5"
+                                                                   FontWeight="Normal"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   TextWrapping="Wrap"
+                                                                   Padding="4,8"
+                                                                   Visibility="{Binding HasNoFilteredPolicyServiceRows, Converter={StaticResource BoolToVisibility}}" />
+                                                        <ScrollViewer MaxHeight="220"
+                                                                      VerticalScrollBarVisibility="Auto"
+                                                                      Visibility="{Binding HasFilteredPolicyServiceRows, Converter={StaticResource BoolToVisibility}}">
+                                                            <ItemsControl ItemsSource="{Binding FilteredPolicyServiceRows}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="4,6">
+                                                                            <Grid>
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                    <ColumnDefinition Width="155" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
+
+                                                                                <CheckBox Grid.Column="0"
+                                                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                                          VerticalAlignment="Center"
+                                                                                          Margin="0,0,10,0" />
+
+                                                                                <TextBlock Grid.Column="1"
+                                                                                           Text="{Binding ServerDisplay}"
+                                                                                           FontSize="12"
+                                                                                           FontWeight="SemiBold"
+                                                                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                           VerticalAlignment="Center"
+                                                                                           TextTrimming="CharacterEllipsis"
+                                                                                           ToolTip="{Binding ServerDisplay}"
+                                                                                           Margin="0,0,10,0" />
+
+                                                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                                                    <TextBlock Text="{Binding ServiceName}"
+                                                                                               FontSize="12"
+                                                                                               FontWeight="Medium"
+                                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                               TextTrimming="CharacterEllipsis" />
+                                                                                    <TextBlock Text="{Binding ServiceMeta}"
+                                                                                               FontSize="11"
+                                                                                               FontWeight="Normal"
+                                                                                               Foreground="{StaticResource TextMutedBrush}" />
+                                                                                </StackPanel>
+
+                                                                                <Border Grid.Column="3"
+                                                                                        CornerRadius="5"
+                                                                                        Padding="8,3"
+                                                                                        BorderThickness="1"
+                                                                                        VerticalAlignment="Center"
+                                                                                        Background="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToBg}}"
+                                                                                        BorderBrush="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToBorder}}">
+                                                                                    <TextBlock Text="{Binding PolicyBadgeText}"
+                                                                                               FontSize="11"
+                                                                                               FontWeight="SemiBold"
+                                                                                               Foreground="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToFg}}" />
+                                                                                </Border>
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </ScrollViewer>
+                                                    </Grid>
+                                                </Border>
+
+                                                <!-- Bulk Apply Bar -->
+                                                <DockPanel Margin="0,10,0,0">
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <ComboBox ItemsSource="{Binding ManualPolicyOptions}"
+                                                                  SelectedValuePath="Policy"
+                                                                  SelectedValue="{Binding BulkPolicySelection, Mode=TwoWay}"
+                                                                  Width="145"
+                                                                  Height="32"
+                                                                  FontSize="12"
+                                                                  VerticalContentAlignment="Center"
+                                                                  Margin="0,0,8,0"
+                                                                  ToolTip="Must Run = rotate, restart &amp; verify Running | Password Only = update password silently without starting or alerting | Excluded = skip completely" />
+                                                        <Button Content="{Binding ApplyPolicyButtonLabel}"
+                                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                                Command="{Binding ApplyPolicyToSelectedCommand}"
+                                                                Height="32"
+                                                                Padding="12,0"
+                                                                Margin="0,0,6,0" />
+                                                        <Button Content="Reset Selected"
+                                                                Style="{StaticResource GhostButtonStyle}"
+                                                                Command="{Binding ResetSelectedPoliciesCommand}"
+                                                                Height="32"
+                                                                Padding="8,0"
+                                                                ToolTip="Reset selected services back to Smart Default" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding SelectedPolicyServicesLabel}"
+                                                               FontSize="11.5"
+                                                               FontWeight="Medium"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                                               VerticalAlignment="Center"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,0,12,0" />
+                                                </DockPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- PART 2: Active Custom Policy Rules -->
+                                        <Border Background="#FFFFFF"
+                                                BorderBrush="{StaticResource BorderBrushLight}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="12,10">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,8">
+                                                    <Button DockPanel.Dock="Right"
+                                                            Content="+ Add Rule Manually"
+                                                            Style="{StaticResource GhostButtonStyle}"
+                                                            Command="{Binding ToggleManualRuleEditorCommand}"
+                                                            FontSize="11.5"
+                                                            Padding="8,2"
+                                                            ToolTip="Add a custom server or wildcard (*) rule by typing its service name" />
+                                                    <TextBlock Text="{Binding ActivePolicyRulesHeader}"
+                                                               FontSize="12.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                </DockPanel>
+
+                                                <!-- Collapsible Manual Rule Form (properly labeled!) -->
+                                                <Border Background="#F8FAFC"
+                                                        BorderBrush="{StaticResource BorderBrushLight}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="6"
+                                                        Padding="10,8"
+                                                        Margin="0,0,0,8"
+                                                        Visibility="{Binding IsManualRuleEditorOpen, Converter={StaticResource BoolToVisibility}}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="155" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="140" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0">
+                                                            <TextBlock Text="Server IP / Name (or *)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,3" />
+                                                            <TextBox Text="{Binding NewPolicyServerInput, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Style="{StaticResource ModernTextBoxStyle}" Height="30" FontSize="12" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2">
+                                                            <TextBlock Text="Service Name" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,3" />
+                                                            <TextBox Text="{Binding NewPolicyServiceInput, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Style="{StaticResource ModernTextBoxStyle}" Height="30" FontSize="12" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="4">
+                                                            <TextBlock Text="Policy" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,3" />
+                                                            <ComboBox ItemsSource="{Binding ManualPolicyOptions}"
+                                                                      SelectedValuePath="Policy"
+                                                                      SelectedValue="{Binding NewPolicySelection, Mode=TwoWay}"
+                                                                      Height="30" FontSize="12" VerticalContentAlignment="Center" />
+                                                        </StackPanel>
+                                                        <Button Grid.Column="6"
+                                                                Content="Add"
+                                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                                Command="{Binding AddManualPolicyRuleCommand}"
+                                                                Height="30"
+                                                                Padding="12,0"
+                                                                VerticalAlignment="Bottom" />
+                                                    </Grid>
+                                                </Border>
+
+                                                <TextBlock Text="No custom rules yet — all services currently use Smart Defaults (Automatic/Running → Must Run · Stopped Manual/Disabled → Password Only)."
+                                                           FontSize="11.5"
+                                                           FontWeight="Normal"
+                                                           Foreground="{StaticResource TextMutedBrush}"
+                                                           TextWrapping="Wrap"
+                                                           Visibility="{Binding HasNoActivePolicyRuleRows, Converter={StaticResource BoolToVisibility}}" />
+
+                                                <ItemsControl ItemsSource="{Binding ActivePolicyRuleRows}"
+                                                              Visibility="{Binding HasActivePolicyRuleRows, Converter={StaticResource BoolToVisibility}}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Border BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="4,5">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="165" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Grid.Column="0"
+                                                                               Text="{Binding ServerDisplay}"
+                                                                               FontSize="12"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               Margin="0,0,10,0" />
+                                                                    <TextBlock Grid.Column="1"
+                                                                               Text="{Binding ServiceName}"
+                                                                               FontSize="12"
+                                                                               FontWeight="Medium"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               Margin="0,0,10,0" />
+                                                                    <Border Grid.Column="2"
+                                                                            CornerRadius="5"
+                                                                            Padding="8,3"
+                                                                            BorderThickness="1"
+                                                                            VerticalAlignment="Center"
+                                                                            Margin="0,0,6,0"
+                                                                            Background="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToBg}}"
+                                                                            BorderBrush="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToBorder}}">
+                                                                        <TextBlock Text="{Binding PolicyBadgeText}"
+                                                                                   FontSize="11"
+                                                                                   FontWeight="SemiBold"
+                                                                                   Foreground="{Binding PolicyBadgeSeverity, Converter={StaticResource SeverityToFg}}" />
+                                                                    </Border>
+                                                                    <Button Grid.Column="3"
+                                                                            Content="✕"
+                                                                            Command="{Binding DataContext.RemovePolicyRuleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                            CommandParameter="{Binding}"
+                                                                            Background="Transparent"
+                                                                            BorderThickness="0"
+                                                                            Foreground="{StaticResource TextMutedBrush}"
+                                                                            FontSize="11"
+                                                                            Padding="6,2"
+                                                                            Cursor="Hand"
+                                                                            ToolTip="Remove rule (revert to Smart Default)" />
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Expander>
                             </Border>
                         </StackPanel>
                     </Border>

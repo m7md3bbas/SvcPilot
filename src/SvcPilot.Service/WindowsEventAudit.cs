@@ -20,6 +20,7 @@ internal static class WindowsEventAudit
     public const int EventServiceLifecycle = 1000;
     public const int EventRotationSucceeded = 1010;
     public const int EventReconciliationSucceeded = 1011;
+    public const int EventJobDismissed = 1012;
     public const int EventUpdateAvailable = 1020;
     public const int EventUpdateStaged = 1021;
     public const int EventPartialFailure = 2001;
@@ -90,6 +91,12 @@ internal static class WindowsEventAudit
             EventVaultPasswordRevealed,
             EventLogEntryType.Warning,
             $"[SECURITY AUDIT] Vaulted AD password for '{account}' was revealed via --reveal-ad-password by '{invokedBy}' on '{Environment.MachineName}' (Vault: {vaultPath}).");
+
+    public static void WriteJobDismissed(string jobId, string account, string dismissedBy, string reason, int excludedCount) =>
+        Write(
+            EventJobDismissed,
+            EventLogEntryType.Warning,
+            $"[AUDIT] Incomplete rotation job '{jobId}' for '{account}' was dismissed by '{dismissedBy}' on '{Environment.MachineName}' (ExcludedFailed={excludedCount}). Reason: {reason}");
 
     public static void WritePasswordEmailedAudit(string account, int recipientCount, string smtpHost) =>
         Write(

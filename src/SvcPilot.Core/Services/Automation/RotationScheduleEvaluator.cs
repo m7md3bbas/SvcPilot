@@ -9,8 +9,9 @@ namespace SvcPilot.Core.Services;
 /// </summary>
 public static class RotationScheduleEvaluator
 {
-    private const int EmergencyAlertCooldownHours = 12;
-    private const int CriticalAlertCooldownHours = 6;
+    private const int EmergencyAlertCooldownHours = AlertThrottleService.DefaultUrgentCooldownHours;
+    private const int CriticalAlertCooldownHours = AlertThrottleService.DefaultCriticalCooldownHours;
+    private const int MissedWindowCooldownHours = AlertThrottleService.DefaultMissedWindowCooldownHours;
     private const int MissedWindowGraceHours = 6;
 
     public static ScheduleDecision Evaluate(
@@ -35,18 +36,27 @@ public static class RotationScheduleEvaluator
         var nowInScheduleTz = ConvertToScheduleTime(nowUtc, nowLocal, config.TimeZoneId);
 
         // 1. Account locked out, disabled, or flagged 'must change password at next logon' -> immediate alert
+        // Uses independent Critical category so prior Aborted/Urgent alerts NEVER silence a real lockout!
         if (adHealth.IsLockedOut || !adHealth.IsEnabled || adHealth.PasswordMustChangeAtNextLogon)
         {
-            if (IsWithinCooldown(lastRun?.LastAlertSentUtc, nowUtc, CriticalAlertCooldownHours))
-            {
-                return new ScheduleDecision(ScheduleAction.None, "Critical account alert already sent recently.");
-            }
-
             var issue = adHealth.IsLockedOut
                 ? "LOCKED OUT"
                 : !adHealth.IsEnabled
                     ? "DISABLED"
                     : "flagged 'User must change password at next logon' (pwdLastSet=0)";
+            var critFingerprint = AlertThrottleService.BuildFingerprint("critical", adHealth.AccountInput, issue);
+
+            if (!AlertThrottleService.ShouldSendAlert(
+                    lastRun,
+                    AlertThrottleService.CategoryCritical,
+                    critFingerprint,
+                    nowUtc,
+                    CriticalAlertCooldownHours,
+                    fallbackToLegacyTimestamp: false))
+            {
+                return new ScheduleDecision(ScheduleAction.None, $"Critical account alert already sent within the last {CriticalAlertCooldownHours} hours.");
+            }
+
             return new ScheduleDecision(
                 ScheduleAction.SendAccountCriticalAlert,
                 $"Account '{adHealth.AccountInput}' is currently {issue} in Active Directory.");
@@ -88,9 +98,20 @@ public static class RotationScheduleEvaluator
         var emergencyThreshold = Math.Clamp(config.EmergencyAlertDaysLeftThreshold, 0, 14);
         if (daysLeft <= emergencyThreshold)
         {
-            if (IsWithinCooldown(lastRun?.LastAlertSentUtc, nowUtc, EmergencyAlertCooldownHours))
+            var urgentFingerprint = AlertThrottleService.BuildFingerprint(
+                "urgent",
+                adHealth.AccountInput,
+                adHealth.PasswordExpiresOn?.ToString("yyyy-MM-dd") ?? daysLeft.ToString());
+
+            if (!AlertThrottleService.ShouldSendAlert(
+                    lastRun,
+                    AlertThrottleService.CategoryUrgent,
+                    urgentFingerprint,
+                    nowUtc,
+                    EmergencyAlertCooldownHours,
+                    fallbackToLegacyTimestamp: true))
             {
-                return new ScheduleDecision(ScheduleAction.None, "Emergency expiry alert already sent within the last 12 hours.");
+                return new ScheduleDecision(ScheduleAction.None, $"Emergency expiry alert already sent within the last {EmergencyAlertCooldownHours} hours.");
             }
 
             return new ScheduleDecision(
@@ -99,10 +120,20 @@ public static class RotationScheduleEvaluator
         }
 
         // 5. Missed-window notification: right after the preferred window closes while account was eligible to rotate
+        var missedFingerprint = AlertThrottleService.BuildFingerprint(
+            "missed",
+            adHealth.AccountInput,
+            nowInScheduleTz.ToString("yyyy-MM-dd"));
         if (config.NotifyOnMissedWindow &&
             daysLeft <= preferredThreshold &&
             IsWithinMissedWindowGracePeriod(nowInScheduleTz, config.PreferredRotationDay, startHour, endHour) &&
-            !IsWithinCooldown(lastRun?.LastAlertSentUtc, nowUtc, EmergencyAlertCooldownHours))
+            AlertThrottleService.ShouldSendAlert(
+                lastRun,
+                AlertThrottleService.CategoryMissedWindow,
+                missedFingerprint,
+                nowUtc,
+                MissedWindowCooldownHours,
+                fallbackToLegacyTimestamp: true))
         {
             return new ScheduleDecision(
                 ScheduleAction.SendMissedWindowAlert,

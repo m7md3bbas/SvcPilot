@@ -815,6 +815,16 @@ public sealed class BatchOrchestrator
                 var cleanedUpdateMsg = cfgMsg.EndsWith(RestartNotRequestedSuffix, StringComparison.Ordinal)
                     ? cfgMsg[..^RestartNotRequestedSuffix.Length]
                     : cfgMsg;
+
+                var shouldRestartThis = ShouldRestartService(request, svc) ||
+                                        stoppedByParentOnServer.ContainsKey(svc.ServiceName);
+                if (!shouldRestartThis)
+                {
+                    var noRestartMsg = $"{cleanedUpdateMsg} Password-only policy — restart skipped.".Trim();
+                    layerOutcomes[i] = BuildFinalOutcome(svc, accountToUse, beforeState, cfgAfterState, false, waveNumber, cfgAttempts, true, noRestartMsg, maxAttempts);
+                    continue;
+                }
+
                 readyForParallelRestart.Add((i, svc, accountToUse, beforeState, cleanedUpdateMsg, cfgAttempts, effectiveRemoteUser, effectiveRemotePwd));
             }
 
@@ -951,6 +961,8 @@ public sealed class BatchOrchestrator
         progress?.Report($"[{stepIndex}/{totalServices}] {wavePrefix}{(request.DryRun ? "[DRY-RUN] " : string.Empty)}{serverTag} -> {svc.DisplayName} ({svc.UpdateStrategyLabel})");
 
         var isGmsa = AccountMatcher.IsGmsaAccount(accountToUse);
+        var shouldRestart = ShouldRestartService(request, svc) ||
+                            stoppedByParentOnServer.ContainsKey(svc.ServiceName);
 
         if (request.DryRun)
         {
@@ -963,7 +975,7 @@ public sealed class BatchOrchestrator
                 : isSqlBlocked
                     ? "DRY-RUN: BLOCKED for safety (SQL Server WMI namespace unavailable; will not fall back to Win32_Service)."
                     : $"DRY-RUN: {wavePrefix}Would update '{svc.ServiceName}' on '{svc.ServerName}' via {svc.UpdateStrategyLabel}{upnNote}" +
-                      (request.RestartAffectedServices ? " and restart service." : " (no restart).");
+                      (shouldRestart ? " and restart service." : " (no restart).");
 
             return (new ServiceUpdateOutcome
             {
@@ -977,7 +989,7 @@ public sealed class BatchOrchestrator
                 BeforeState = beforeState,
                 AfterState = beforeState,
                 WasDryRun = true,
-                RestartRequested = request.RestartAffectedServices,
+                RestartRequested = shouldRestart,
                 ExecutionWave = waveNumber,
                 Attempts = 1,
                 Success = !isGmsa && !isSqlBlocked,
@@ -988,7 +1000,7 @@ public sealed class BatchOrchestrator
 
         if (isGmsa)
         {
-            return (CreateGmsaSkippedOutcome(svc, accountToUse, request.RestartAffectedServices, waveNumber), null);
+            return (CreateGmsaSkippedOutcome(svc, accountToUse, shouldRestart, waveNumber), null);
         }
 
         var (effectiveRemoteUser, effectiveRemotePwd) = ResolveRemoteAuth(request, svc.ServerName, accountToUse);
@@ -1013,7 +1025,7 @@ public sealed class BatchOrchestrator
                     svc,
                     accountToUse,
                     request.PasswordChars,
-                    request.RestartAffectedServices,
+                    shouldRestart,
                     restartContext,
                     remoteAuthAccount: effectiveRemoteUser,
                     remoteAuthPassword: effectiveRemotePwd,
@@ -1036,13 +1048,17 @@ public sealed class BatchOrchestrator
             accountToUse,
             beforeState,
             finalAfterState,
-            request.RestartAffectedServices,
+            shouldRestart,
             waveNumber,
             attemptsUsed,
             finalSuccess,
             finalMessage,
             maxAttempts), unreachableTrip);
     }
+
+    private static bool ShouldRestartService(BatchUpdateRequest request, ServiceItem svc) =>
+        request.RestartAffectedServices &&
+        (request.NoRestartServiceKeys is null || !request.NoRestartServiceKeys.Contains(svc.UniqueKey));
 
     private static async Task<(bool Success, string AfterState, string Message, int Attempts, FailureCategory Category, ServiceUpdateOutcome? HaltedOutcome)> ExecuteWithTransientRetriesAsync(
         ServiceItem svc,

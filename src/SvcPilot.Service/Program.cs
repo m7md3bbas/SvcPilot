@@ -97,6 +97,19 @@ internal static class Program
             return RunInspectSignature(GetArgValue(args, "--inspect-signature"), configStore);
         }
 
+        if (HasFlag(args, "--dismiss-active-job"))
+        {
+            var excludeFailed = HasFlag(args, "--exclude-failed");
+            var passwordOnlyFailed = HasFlag(args, "--password-only-failed");
+            var reason = GetArgValue(args, "--reason");
+            return RunDismissActiveJob(configStore, excludeFailed, passwordOnlyFailed, reason);
+        }
+
+        if (HasFlag(args, "--reconcile-only"))
+        {
+            return await RunReconcileOnlyAsync(configStore);
+        }
+
         if (HasFlag(args, "--run-once") || HasFlag(args, "--force-rotate"))
         {
             var forceRotate = HasFlag(args, "--force-rotate");
@@ -615,6 +628,83 @@ internal static class Program
         return 0;
     }
 
+    private static int RunDismissActiveJob(AutomationConfigStore configStore, bool excludeFailed, bool passwordOnlyFailed, string? reason)
+    {
+        if (!IsAdministrator())
+        {
+            Console.Error.WriteLine("ERROR: Run this command as Administrator to dismiss an active job.");
+            return 1;
+        }
+
+        var config = configStore.LoadOrCreateDefault();
+        var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
+        var historyPath = AutomationCycleRunner.ResolveCompanionPath(config.JobHistoryFilePath, "job-history.jsonl", config.StateFilePath);
+        var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+
+        if (activeJob is null)
+        {
+            Console.WriteLine("No active incomplete job found.");
+            return 0;
+        }
+
+        var updatedPolicyCount = 0;
+        var appliedPolicy = excludeFailed
+            ? ServiceAutomationPolicy.Excluded
+            : passwordOnlyFailed
+                ? ServiceAutomationPolicy.PasswordOnly
+                : ServiceAutomationPolicy.Auto;
+
+        if (appliedPolicy != ServiceAutomationPolicy.Auto)
+        {
+            config.ServicePolicies ??= new List<ServicePolicyRule>();
+            foreach (var failed in activeJob.Services.Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed))
+            {
+                ServicePolicyResolver.UpsertRule(
+                    config.ServicePolicies,
+                    failed.ServerName,
+                    failed.ServiceName,
+                    appliedPolicy,
+                    note: $"Set to {appliedPolicy} while dismissing job {activeJob.JobId} on {DateTime.Now:yyyy-MM-dd}");
+                updatedPolicyCount++;
+            }
+
+            if (updatedPolicyCount > 0)
+            {
+                configStore.Save(config);
+            }
+        }
+
+        var caller = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        var effectiveReason = !string.IsNullOrWhiteSpace(reason)
+            ? reason.Trim()
+            : appliedPolicy != ServiceAutomationPolicy.Auto
+                ? $"Marked {updatedPolicyCount} failed service(s) as {appliedPolicy} and dismissed manually."
+                : "Marked resolved / dismissed manually.";
+
+        RotationJobStore.DismissActiveJob(activeJobPath, historyPath, caller, effectiveReason);
+        WindowsEventAudit.WriteJobDismissed(activeJob.JobId, activeJob.TargetAccount, caller, effectiveReason, updatedPolicyCount);
+
+        var detail = appliedPolicy != ServiceAutomationPolicy.Auto
+            ? $"{updatedPolicyCount} failed service(s) set to {appliedPolicy}"
+            : "no policy changes";
+        Console.WriteLine($"DISMISSED: Job '{activeJob.JobId}' cleared ({detail}).");
+        return 0;
+    }
+
+    private static async Task<int> RunReconcileOnlyAsync(AutomationConfigStore configStore)
+    {
+        var config = configStore.LoadOrCreateDefault();
+        var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(config.ActiveJobFilePath, "active-job.json", config.StateFilePath);
+        var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+        if (activeJob is null || activeJob.Phase == RotationJobPhase.Completed)
+        {
+            Console.WriteLine("No active incomplete job found — nothing to reconcile (AD untouched).");
+            return 0;
+        }
+
+        return await RunOnceInteractiveAsync(configStore, forceRotate: true, demoFlag: false);
+    }
+
     private static async Task<int> RunOnceInteractiveAsync(AutomationConfigStore configStore, bool forceRotate, bool demoFlag)
     {
         var config = configStore.LoadOrCreateDefault();
@@ -765,6 +855,8 @@ internal static class Program
         sb.AppendLine("  SvcPilot.Service.exe --test-email            Send a test email using configured SMTP settings");
         sb.AppendLine("  SvcPilot.Service.exe --send-batch-report <json> Send IT email report for a completed manual desktop batch");
         sb.AppendLine("  SvcPilot.Service.exe --run-once [--demo]     Evaluate schedule (or reconcile active job) once and exit");
+        sb.AppendLine("  SvcPilot.Service.exe --reconcile-only        Retry ONLY remaining failed services in active-job.json (never rotates AD)");
+        sb.AppendLine("  SvcPilot.Service.exe --dismiss-active-job [--password-only-failed|--exclude-failed] Audit & clear stuck active-job.json (Admin)");
         sb.AppendLine("  SvcPilot.Service.exe --force-rotate [--demo] Execute full rotation (or force reconcile) immediately");
         sb.AppendLine("  --config <path>                              Custom automation.json path (for multi-AD instances)");
         sb.AppendLine("  --service-name <name>                        Custom Windows Service / Event Log source name");

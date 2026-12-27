@@ -38,6 +38,14 @@ public sealed class BatchUpdateRequest : IDisposable
     public bool SkipPreFlightReachabilityCheck { get; init; }
     public bool DryRun { get; init; }
     public bool RestartAffectedServices { get; init; }
+
+    /// <summary>
+    /// Optional case-insensitive set of <see cref="ServiceItem.UniqueKey"/> entries
+    /// (<c>Server|ServiceName</c>) that must update credentials WITHOUT restarting,
+    /// even when <see cref="RestartAffectedServices"/> is true (used for <c>PasswordOnly</c> policy).
+    /// </summary>
+    public IReadOnlySet<string>? NoRestartServiceKeys { get; init; }
+
     public bool CanaryFirstServerOnly { get; init; }
     public BatchResilienceOptions Resilience { get; init; } = new();
 

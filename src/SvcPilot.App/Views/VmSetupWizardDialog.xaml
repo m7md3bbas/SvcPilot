@@ -299,7 +299,7 @@
                         </DockPanel>
                     </Border>
 
-                    <DockPanel Margin="0,0,0,10">
+                    <DockPanel Margin="0,0,0,6">
                         <Button x:Name="WizardPreflightButton"
                                 DockPanel.Dock="Left"
                                 Content="Run Read-Only Preflight Check"
@@ -312,6 +312,12 @@
                                    VerticalAlignment="Center"
                                    Margin="12,0,0,0" />
                     </DockPanel>
+
+                    <TextBlock Text="Tip: Preflight flags any stopped Automatic services. You can mark critical services as Must Run and optional/stopped ones as Password Only or Excluded under VM Automation → Service Health &amp; Rotation Policy."
+                               FontSize="11.5"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,10" />
 
                     <Border x:Name="WizardOutputBorder"
                             Background="#0F172A"

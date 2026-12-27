@@ -110,8 +110,20 @@ public static class EmailReportFormatter
 
         if (report.TotalServicesTargeted > 0)
         {
+            var policyNotes = new List<string>();
+            if (report.ServicesPasswordOnly > 0)
+            {
+                policyNotes.Add($"{report.ServicesPasswordOnly} password-only");
+            }
+
+            if (report.ServicesExcludedByPolicy > 0)
+            {
+                policyNotes.Add($"{report.ServicesExcludedByPolicy} excluded by policy");
+            }
+
+            var policySuffix = policyNotes.Count > 0 ? $" ({string.Join(", ", policyNotes)})" : string.Empty;
             AppendKvRow(sb, "Services Summary",
-                $"{report.ServicesSucceeded} succeeded, {report.ServicesFailed} failed, {report.ServicesSkippedGmsa} skipped (gMSA) across {report.TotalServersChecked} server(s) ({report.WavesExecuted} wave(s))");
+                $"{report.ServicesSucceeded} succeeded, {report.ServicesFailed} failed, {report.ServicesSkippedGmsa} skipped (gMSA) across {report.TotalServersChecked} server(s) ({report.WavesExecuted} wave(s)){policySuffix}");
         }
 
         if (report.PostVerificationPerformed)
@@ -138,6 +150,25 @@ public static class EmailReportFormatter
             sb.AppendLine("<div style=\"font-weight:700;margin-bottom:4px;\">New Service Account Password (Confidential — IT Team Only)</div>");
             sb.AppendLine($"<div style=\"font-family:Consolas,monospace;font-size:15px;background:#FFFFFF;border:1px solid #E2E8F0;padding:8px 10px;border-radius:4px;\">{Enc(pwdText)}</div>");
             sb.AppendLine("</div>");
+        }
+
+        if (report.EscalationFinalNotice)
+        {
+            sb.AppendLine("<div style=\"background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:10px 14px;margin-bottom:16px;color:#92400E;font-size:13px;\">");
+            sb.AppendLine("<strong>Alert cap reached — no further repeated emails will be sent for this job.</strong> ");
+            sb.AppendLine("Open <em>SvcPilot → VM Automation</em> to click <strong>Retry Remaining Now</strong>, <strong>Exclude Failed &amp; Dismiss</strong>, or <strong>Dismiss Job</strong>.");
+            sb.AppendLine("</div>");
+        }
+
+        if (report.PolicyWarnings.Count > 0)
+        {
+            sb.AppendLine("<div style=\"background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:10px 14px;margin-bottom:16px;color:#92400E;font-size:12.5px;\">");
+            sb.AppendLine("<div style=\"font-weight:700;margin-bottom:4px;\">Service Policy Warnings</div><ul style=\"margin:0;padding-left:18px;\">");
+            foreach (var warning in report.PolicyWarnings)
+            {
+                sb.AppendLine($"<li>{Enc(warning)}</li>");
+            }
+            sb.AppendLine("</ul></div>");
         }
 
         if (report.Failures.Count > 0)
@@ -172,6 +203,7 @@ public static class EmailReportFormatter
             }
 
             sb.AppendLine("</table>");
+            sb.AppendLine("<p style=\"color:#4B5563;font-size:12px;margin:8px 0 0 0;\"><strong>Tip:</strong> If any service above is intentionally stopped or non-critical, set it to <em>Password Only</em> (updates password without restarting/alerting) or <em>Excluded</em> under <em>SvcPilot → VM Automation → Service Health &amp; Rotation Policy</em>.</p>");
         }
 
         if (!string.IsNullOrWhiteSpace(report.AuditCsvPath))

@@ -2,6 +2,19 @@
 
 All notable changes to **SvcPilot** are documented in this file.
 
+## [2.7.0] - 2026-12-27
+### Added
+- **Per-Service Health & Rotation Policy (`Must Run` / `Password Only` / `Excluded` + Smart Defaults):**
+  - Added `ServicePolicyResolver` with smart defaults (`Automatic` and `Running` services default to `MustRun`; stopped `Manual`/`Disabled` services default to `PasswordOnly`), host alias/FQDN & wildcard (`*`) matching, and lockout/dependency conflict detection.
+  - `PasswordOnly` services rotate credentials safely without restarting, without failing post-rotation health verification, and without trapping reconciliation loops on non-critical failures.
+  - Added a split **Service Health & Rotation Policy** UI in **VM Automation** (Server dropdown + live IP/Server/Service search + multi-select checkboxes + bulk apply + separate **Active Policy Rules** panel), a one-time dismissible upgrade banner + smart **Blue (New) / Red (Incomplete Job)** sidebar indicator dot, and proactive `[PolicyTip]` preflight warnings for stopped `Automatic` services.
+- **Unified Anti-Spam Alert Engine & Stale-Job Deadlock Prevention (`AlertThrottleService`):**
+  - Replaced single global alert cooldowns with independent per-category + fingerprint throttling (`Aborted` deduplicated per 12h; `Critical` lockout alerts always break through immediately and cap at 1 reminder/24h; `Urgent` expiry capped at 1 reminder/24h).
+  - Stopped infinite 6-hour `[SvcPilot INCOMPLETE JOB]` email loops: intermediate reconciliation retries stay silent, escalated jobs cap at `MaxEscalationEmails` (default `2`, configurable `1–5`), and stale escalated jobs never silence AD lockout/expiry alerts or deadlock the next scheduled rotation window.
+  - Reconciliation now auto-resolves failed services that were removed, reassigned off `TargetAccount`, or marked `Excluded`, and fixes escalated email summaries previously showing `across 0 server(s) (0 wave(s))`.
+- **1-Click Incomplete Job Recovery & Audited Dismissal (`--reconcile-only`, `--dismiss-active-job`):**
+  - Added **`Retry Remaining Now`**, **`Set Password Only & Dismiss`**, **`Exclude Failed & Dismiss`**, and **`Dismiss Job`** buttons in the VM Automation incomplete-job banner (recording Event ID `1012` + `job-history.jsonl` audit entries).
+
 ## [2.6.0] - 2026-12-26
 ### Added & Fixed
 - **Automatic SQL Server WMI UPN Normalization (`user@domain` → `DOMAIN\username`):** `WmiServiceUpdater` now resolves UPN service accounts (e.g., `Dynamics365@oilsandgrains.com`) into authoritative down-level `NETBIOS_DOMAIN\sAMAccountName` format before invoking `SqlService.SetServiceAccount` (via Windows LSA SID translation → Active Directory `msDS-PrincipalName` → NetBIOS prefix fallback, with a 5-minute TTL cache) so SQL Engine, Agent, SSAS, SSRS, and SSIS services update cleanly even when previously configured with UPNs.

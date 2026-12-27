@@ -25,6 +25,60 @@ public enum ServiceJobEntryStatus
     Failed = 3
 }
 
+/// <summary>
+/// Per-service automation policy controlling credential updates, restarts, health verification,
+/// and alert escalation during unattended rotations.
+/// </summary>
+public enum ServiceAutomationPolicy
+{
+    /// <summary>
+    /// Smart default: Automatic services (Running or Stopped) and any currently Running service
+    /// default to <see cref="MustRun"/>; Manual/Disabled Stopped services default to <see cref="PasswordOnly"/>.
+    /// </summary>
+    Auto = 0,
+
+    /// <summary>
+    /// Critical service: update password, restart, verify Running after stabilization,
+    /// reconcile automatically on failure, and alert IT.
+    /// </summary>
+    MustRun = 1,
+
+    /// <summary>
+    /// Update credentials silently so the service never triggers an AD lockout if started later,
+    /// but never restart/force-start it, never fail post-rotation verification if stopped,
+    /// and never trap reconciliation loops.
+    /// </summary>
+    PasswordOnly = 2,
+
+    /// <summary>
+    /// Completely skipped by unattended automation (no credential update, no restart, no alert).
+    /// Preflight still flags Excluded Automatic services as a lockout risk.
+    /// </summary>
+    Excluded = 3
+}
+
+/// <summary>
+/// Explicit per-service policy override stored in <c>automation.json</c>.
+/// Set <see cref="ServerPattern"/> to <c>"*"</c> for a fleet-wide rule matching any server.
+/// </summary>
+public sealed class ServicePolicyRule
+{
+    public string ServerPattern { get; set; } = "*";
+    public string ServiceName { get; set; } = string.Empty;
+    public ServiceAutomationPolicy Policy { get; set; } = ServiceAutomationPolicy.Auto;
+    public string? Note { get; set; }
+}
+
+/// <summary>
+/// Per-category alert deduplication &amp; rate-limit state persisted in <c>last-run.json</c>.
+/// </summary>
+public sealed class AlertThrottleEntry
+{
+    public string Fingerprint { get; set; } = string.Empty;
+    public DateTime LastSentUtc { get; set; }
+    public int SendCount { get; set; }
+}
+
 public sealed record ScheduleDecision(ScheduleAction Action, string Reason);
 
 public enum AutomationRunStatus
@@ -162,13 +216,17 @@ public sealed class AutomationConfig
     public int CheckIntervalMinutes { get; set; } = 30;
     public int MinimumHoursBetweenRotations { get; set; } = 24;
 
-    // Execution, Post-Rotation Health Verification, Reconciliation & Retention
+    // Execution, Post-Rotation Health Verification, Reconciliation, Anti-Spam & Retention
     public int MaxParallelServers { get; set; } = 4;
     public int MaxReconciliationAttempts { get; set; } = 6;
+    public int MaxEscalationEmails { get; set; } = 2;
+    public int EscalationReminderCooldownHours { get; set; } = 24;
+    public int StaleEscalatedJobBypassHours { get; set; } = 24;
     public int AuditRetentionDays { get; set; } = 90;
     public bool RestartAffectedServices { get; set; } = true;
     public int PostRotationVerificationDelaySeconds { get; set; } = 60;
     public bool RetryStoppedAutoServicesAfterVerification { get; set; } = true;
+    public List<ServicePolicyRule> ServicePolicies { get; set; } = new();
     public TeamLockMode TeamLockMode { get; set; } = TeamLockMode.TargetServerWmi;
     public string TeamLockCoordinatorServer { get; set; } = string.Empty;
     public string TeamLockSharedFolder { get; set; } = string.Empty;
@@ -183,6 +241,7 @@ public sealed class AutomationRunState
     public DateTime? LastCheckUtc { get; set; }
     public DateTime? LastSuccessfulRotationUtc { get; set; }
     public DateTime? LastAlertSentUtc { get; set; }
+    public Dictionary<string, AlertThrottleEntry> AlertStates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string LastStatus { get; set; } = "Never run";
     public string LastSummary { get; set; } = string.Empty;
     public string? LastAuditCsvPath { get; set; }
@@ -214,6 +273,7 @@ public sealed class ServiceJobEntry
     public string AccountName { get; set; } = string.Empty;
     public string OriginalState { get; set; } = "Unknown";
     public string StartMode { get; set; } = "Unknown";
+    public ServiceAutomationPolicy EffectivePolicy { get; set; } = ServiceAutomationPolicy.MustRun;
     public List<string> DependentServices { get; set; } = new();
     public ServiceJobEntryStatus Status { get; set; } = ServiceJobEntryStatus.Pending;
     public int Attempts { get; set; }
@@ -256,6 +316,9 @@ public sealed class RotationJobRecord
     public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedUtc { get; set; }
     public int ReconciliationAttempts { get; set; }
+    public DateTime? EscalatedUtc { get; set; }
+    public int EscalationEmailsSent { get; set; }
+    public DateTime? LastEscalationEmailUtc { get; set; }
     public string? AuditCsvPath { get; set; }
     public List<ServiceJobEntry> Services { get; set; } = new();
 
@@ -303,7 +366,12 @@ public sealed class AutomationRunReport
     public int TotalServicesTargeted { get; set; }
     public int ServicesSucceeded { get; set; }
     public int ServicesSkippedGmsa { get; set; }
+    public int ServicesExcludedByPolicy { get; set; }
+    public int ServicesPasswordOnly { get; set; }
     public int ServicesFailed { get; set; }
+    public bool EscalationFinalNotice { get; set; }
+    public bool AlertSuppressedByThrottle { get; set; }
+    public List<string> PolicyWarnings { get; set; } = new();
     public int ServicesRecoveredOnPostCheck { get; set; }
     public int WavesExecuted { get; set; }
     public int TotalRetries { get; set; }

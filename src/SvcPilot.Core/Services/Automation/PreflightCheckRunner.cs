@@ -216,7 +216,11 @@ public sealed class PreflightCheckRunner
                 var results = await Task.WhenAll(scanTasks);
                 var reachableCount = 0;
                 var matchedCount = 0;
+                var mustRunCount = 0;
+                var passwordOnlyCount = 0;
+                var excludedCount = 0;
                 var sqlBlockedCount = 0;
+                var allMatchedServices = new List<ServiceItem>();
 
                 foreach (var (svcScan, consumers) in results)
                 {
@@ -229,12 +233,47 @@ public sealed class PreflightCheckRunner
 
                     reachableCount++;
                     matchedCount += svcScan.Services.Count;
+                    allMatchedServices.AddRange(svcScan.Services);
 
-                    foreach (var sqlBlocked in svcScan.Services.Where(s => s.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(s.SqlWmiNamespace)))
+                    foreach (var svc in svcScan.Services)
                     {
-                        sqlBlockedCount++;
-                        report.Items.Add(new PreflightCheckItem("SqlWmi", PreflightSeverity.Fail,
-                            $"SQL service '{sqlBlocked.ServiceName}' on '{sqlBlocked.ServerName}' has NO SQL WMI namespace — updates will be blocked for safety until SQL WMI is repaired."));
+                        var policy = ServicePolicyResolver.ResolveEffectivePolicy(svc, config.ServicePolicies);
+                        switch (policy)
+                        {
+                            case ServiceAutomationPolicy.MustRun:
+                                mustRunCount++;
+                                break;
+                            case ServiceAutomationPolicy.PasswordOnly:
+                                passwordOnlyCount++;
+                                break;
+                            case ServiceAutomationPolicy.Excluded:
+                                excludedCount++;
+                                break;
+                        }
+
+                        if (policy == ServiceAutomationPolicy.MustRun &&
+                            svc.IsStoppedAutoAlert &&
+                            ServicePolicyResolver.FindConfiguredOverride(svc.ServerName, svc.ServerLabel, svc.ServiceName, config.ServicePolicies) is null)
+                        {
+                            report.Items.Add(new PreflightCheckItem("PolicyTip", PreflightSeverity.Warning,
+                                $"Automatic service '{svc.ServiceName}' on '{svc.ServerName}' is currently {svc.State} and defaults to MustRun. " +
+                                "If intentionally stopped, set its policy to 'PasswordOnly' or 'Excluded' under VM Automation -> Service Health & Rotation Policy to prevent alert loops."));
+                        }
+
+                        if (svc.Kind == ServiceKind.SqlServerService && string.IsNullOrWhiteSpace(svc.SqlWmiNamespace))
+                        {
+                            if (policy == ServiceAutomationPolicy.Excluded)
+                            {
+                                report.Items.Add(new PreflightCheckItem("Policy", PreflightSeverity.Warning,
+                                    $"Excluded SQL service '{svc.ServiceName}' on '{svc.ServerName}' has no SQL WMI namespace (skipped by policy)."));
+                            }
+                            else
+                            {
+                                sqlBlockedCount++;
+                                report.Items.Add(new PreflightCheckItem("SqlWmi", PreflightSeverity.Fail,
+                                    $"SQL service '{svc.ServiceName}' on '{svc.ServerName}' has NO SQL WMI namespace — updates will be blocked for safety until SQL WMI is repaired."));
+                            }
+                        }
                     }
 
                     if (consumers is not null)
@@ -253,16 +292,30 @@ public sealed class PreflightCheckRunner
                     }
                 }
 
+                // Audit Excluded Automatic services & parent/child dependency conflicts
+                foreach (var conflict in ServicePolicyResolver.FindPolicyWarnings(allMatchedServices, config.ServicePolicies))
+                {
+                    report.Items.Add(new PreflightCheckItem(conflict.Category, PreflightSeverity.Warning, conflict.Message));
+                }
+
                 if (reachableCount == servers.Count)
                 {
+                    var policySummary = excludedCount > 0 || passwordOnlyCount > 0
+                        ? $" [Policies: {mustRunCount} MustRun, {passwordOnlyCount} PasswordOnly, {excludedCount} Excluded]"
+                        : string.Empty;
                     report.Items.Add(new PreflightCheckItem("ServerWmi", PreflightSeverity.Pass,
-                        $"All {reachableCount}/{servers.Count} enabled server(s) reachable; {matchedCount} matching service(s) discovered ({sqlBlockedCount} SQL WMI safety blocker(s))."));
+                        $"All {reachableCount}/{servers.Count} enabled server(s) reachable; {matchedCount} matching service(s) discovered ({sqlBlockedCount} SQL WMI safety blocker(s)).{policySummary}"));
                 }
 
                 if (matchedCount == 0 && reachableCount > 0)
                 {
                     report.Items.Add(new PreflightCheckItem("Inventory", PreflightSeverity.Fail,
                         $"0 services matched '{report.TargetAccount}' across {reachableCount} reachable server(s)."));
+                }
+                else if (matchedCount > 0 && matchedCount == excludedCount)
+                {
+                    report.Items.Add(new PreflightCheckItem("Policy", PreflightSeverity.Fail,
+                        $"All {matchedCount} matching service(s) are marked Excluded — automation would have 0 services to update."));
                 }
             }
 

@@ -61,6 +61,53 @@ public static class RotationJobStore
         TryDelete(filePath + ".bak");
     }
 
+    /// <summary>
+    /// Audits and clears an active/escalated incomplete job from disk so scheduled rotations
+    /// can resume cleanly while preserving a permanent record in <c>job-history.jsonl</c>.
+    /// </summary>
+    public static RotationJobRecord? DismissActiveJob(
+        string activeJobPath,
+        string historyPath,
+        string dismissedBy,
+        string reason)
+    {
+        var job = LoadActiveJob(activeJobPath);
+        if (job is null)
+        {
+            ClearActiveJob(activeJobPath);
+            return null;
+        }
+
+        var remaining = job.Services
+            .Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed)
+            .Select(s => $"{s.ServerName}/{s.ServiceName} ({s.LastState})")
+            .ToList();
+
+        var summary =
+            $"Job '{job.JobId}' dismissed by {dismissedBy}: {reason}" +
+            (remaining.Count > 0 ? $" | Unfinished at dismiss ({remaining.Count}): {string.Join(", ", remaining)}" : string.Empty);
+
+        var auditReport = new AutomationRunReport
+        {
+            JobId = job.JobId,
+            StartedAt = DateTime.Now,
+            CompletedAt = DateTime.Now,
+            Status = AutomationRunStatus.Skipped,
+            TargetAccount = job.TargetAccount,
+            WasReconciliationResume = true,
+            ReconciliationAttempt = job.ReconciliationAttempts,
+            RemainingIncompleteCount = remaining.Count,
+            Summary = summary,
+            AuditCsvPath = job.AuditCsvPath
+        };
+
+        job.CompletedUtc = DateTime.UtcNow;
+        AppendJobHistory(historyPath, job, auditReport);
+        ClearActiveJob(activeJobPath);
+        AppDiagnostics.Info(nameof(RotationJobStore), $"[AUDIT] {summary}");
+        return job;
+    }
+
     public static void AppendJobHistory(
         string historyPath,
         RotationJobRecord job,
@@ -104,7 +151,8 @@ public static class RotationJobStore
 
     public static RotationJobRecord CreateFromMatchedServices(
         string targetAccount,
-        IEnumerable<ServiceItem> matchedServices)
+        IEnumerable<ServiceItem> matchedServices,
+        IReadOnlyDictionary<string, ServiceAutomationPolicy>? effectivePolicies = null)
     {
         var now = DateTime.UtcNow;
         var job = new RotationJobRecord
@@ -119,6 +167,10 @@ public static class RotationJobStore
 
         foreach (var svc in matchedServices)
         {
+            var policy = effectivePolicies is not null && effectivePolicies.TryGetValue(svc.UniqueKey, out var resolved)
+                ? resolved
+                : ServicePolicyResolver.ComputeSmartDefault(svc.StartMode, svc.State);
+
             job.Services.Add(new ServiceJobEntry
             {
                 ServerName = svc.ServerName,
@@ -132,6 +184,7 @@ public static class RotationJobStore
                 AccountName = svc.AccountName,
                 OriginalState = svc.State,
                 StartMode = svc.StartMode,
+                EffectivePolicy = policy,
                 DependentServices = [.. svc.DependentServices],
                 Status = svc.IsGmsaAccount ? ServiceJobEntryStatus.SkippedGmsa : ServiceJobEntryStatus.Pending,
                 LastState = svc.State,

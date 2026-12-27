@@ -15,6 +15,179 @@ public sealed record TimeZoneOption(string Id, string DisplayLabel)
     public override string ToString() => DisplayLabel;
 }
 
+public sealed record ServicePolicyOption(ServiceAutomationPolicy Policy, string DisplayLabel)
+{
+    public override string ToString() => DisplayLabel;
+}
+
+public sealed record PolicyServerFilterOption(string HostKey, string DisplayLabel)
+{
+    public override string ToString() => DisplayLabel;
+}
+
+public sealed class ServicePolicyRowViewModel : ViewModelBase
+{
+    private ServiceAutomationPolicy _policy;
+    private bool _isSelected;
+    private readonly Action _onPolicyChanged;
+    private readonly Action _onSelectionChanged;
+
+    public ServicePolicyRowViewModel(
+        string serverPattern,
+        string? serverLabel,
+        string serviceName,
+        string displayName,
+        string state,
+        string startMode,
+        ServiceAutomationPolicy policy,
+        bool isFromLiveScan,
+        Action onPolicyChanged,
+        Action onSelectionChanged)
+    {
+        ServerPattern = string.IsNullOrWhiteSpace(serverPattern) ? "*" : serverPattern.Trim();
+        ServerLabel = string.IsNullOrWhiteSpace(serverLabel) ? string.Empty : serverLabel.Trim();
+        ServiceName = serviceName.Trim();
+        DisplayName = string.IsNullOrWhiteSpace(displayName) ? ServiceName : displayName.Trim();
+        State = string.IsNullOrWhiteSpace(state) ? "Unknown" : state.Trim();
+        StartMode = string.IsNullOrWhiteSpace(startMode) ? "Unknown" : startMode.Trim();
+        IsFromLiveScan = isFromLiveScan;
+        _policy = policy;
+        _onPolicyChanged = onPolicyChanged;
+        _onSelectionChanged = onSelectionChanged;
+    }
+
+    public string ServerPattern { get; }
+    public string ServerLabel { get; }
+    public string ServiceName { get; }
+    public string DisplayName { get; }
+    public string State { get; }
+    public string StartMode { get; }
+    public bool IsFromLiveScan { get; }
+
+    public string ServerDisplay
+    {
+        get
+        {
+            if (ServerPattern == "*")
+            {
+                return "All Servers (*)";
+            }
+
+            return !string.IsNullOrWhiteSpace(ServerLabel) &&
+                   !ServerLabel.Equals(ServerPattern, StringComparison.OrdinalIgnoreCase)
+                ? $"{ServerLabel} ({ServerPattern})"
+                : ServerPattern;
+        }
+    }
+
+    public string ServiceMeta => IsFromLiveScan
+        ? $"{StartMode} · {State}"
+        : "Manual rule";
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value))
+            {
+                _onSelectionChanged();
+            }
+        }
+    }
+
+    public void SetSelectedSilent(bool selected)
+    {
+        if (SetProperty(ref _isSelected, selected, nameof(IsSelected)))
+        {
+            // Caller raises aggregate notification once
+        }
+    }
+
+    public void SetPolicySilent(ServiceAutomationPolicy policy)
+    {
+        if (SetProperty(ref _policy, policy, nameof(Policy)))
+        {
+            NotifyPolicyPresentationChanged();
+        }
+    }
+
+    public ServiceAutomationPolicy Policy
+    {
+        get => _policy;
+        set
+        {
+            if (SetProperty(ref _policy, value))
+            {
+                NotifyPolicyPresentationChanged();
+                _onPolicyChanged();
+            }
+        }
+    }
+
+    public bool IsCustomOverride => _policy != ServiceAutomationPolicy.Auto;
+
+    public string EffectivePolicyLabel
+    {
+        get
+        {
+            var eff = _policy == ServiceAutomationPolicy.Auto
+                ? ServicePolicyResolver.ComputeSmartDefault(StartMode, State)
+                : _policy;
+            return eff switch
+            {
+                ServiceAutomationPolicy.MustRun => "Must Run",
+                ServiceAutomationPolicy.PasswordOnly => "Password Only",
+                ServiceAutomationPolicy.Excluded => "Excluded",
+                _ => "Auto"
+            };
+        }
+    }
+
+    public string PolicyBadgeText => _policy switch
+    {
+        ServiceAutomationPolicy.MustRun => "Must Run",
+        ServiceAutomationPolicy.PasswordOnly => "Password Only",
+        ServiceAutomationPolicy.Excluded => "Excluded",
+        _ => $"Default → {EffectivePolicyLabel}"
+    };
+
+    public HealthSeverity PolicyBadgeSeverity => _policy switch
+    {
+        ServiceAutomationPolicy.MustRun => HealthSeverity.Healthy,
+        ServiceAutomationPolicy.PasswordOnly => HealthSeverity.Warning,
+        ServiceAutomationPolicy.Excluded => HealthSeverity.Critical,
+        _ => HealthSeverity.Unknown
+    };
+
+    public string WarningText
+    {
+        get
+        {
+            if (_policy == ServiceAutomationPolicy.Excluded &&
+                (StartMode.Equals("Auto", StringComparison.OrdinalIgnoreCase) ||
+                 StartMode.Equals("Automatic", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "Lockout risk: Automatic service stays on old password across reboots. Prefer 'Password Only' unless disabled.";
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public bool HasWarning => !string.IsNullOrWhiteSpace(WarningText);
+
+    private void NotifyPolicyPresentationChanged()
+    {
+        OnPropertyChanged(nameof(IsCustomOverride));
+        OnPropertyChanged(nameof(EffectivePolicyLabel));
+        OnPropertyChanged(nameof(PolicyBadgeText));
+        OnPropertyChanged(nameof(PolicyBadgeSeverity));
+        OnPropertyChanged(nameof(WarningText));
+        OnPropertyChanged(nameof(HasWarning));
+    }
+}
+
 /// <summary>
 /// ViewModel for the Desktop "VM Automation" tab: visually configures <c>automation.json</c>,
 /// syncs server inventories, manages DPAPI machine vault slots, controls <c>SvcPilotService</c>,
@@ -25,18 +198,23 @@ public sealed record TimeZoneOption(string Id, string DisplayLabel)
 public sealed class AutomationViewModel : ViewModelBase
 {
     private readonly Func<IReadOnlyList<TargetServer>> _getDesktopServers;
+    private readonly Func<IReadOnlyList<ServiceItem>> _getDesktopServices;
     private readonly Func<string> _getDesktopTargetAccount;
     private readonly Func<bool> _getIsElevated;
     private readonly Action<string> _setGlobalStatus;
     private readonly Action<string> _logActivity;
     private readonly Action? _onStagedUpdateChanged;
     private readonly Func<string, string, Task>? _onLiveRotationSucceeded;
+    private readonly Func<bool> _getServicePolicyNoticeDismissed;
+    private readonly Action _markServicePolicyNoticeDismissed;
 
     private AutomationConfig _loadedConfig = new();
     private bool _suppressDirtyTracking;
     private bool _hasUnsavedChanges;
     private bool _isRunningAction;
     private bool _isDiagnosticsExpanded;
+    private bool _isServicePolicyExpanded;
+    private bool _isServicePolicyNoticeDismissed;
     private VmServiceInstanceOption? _selectedInstance;
 
     // Service & instance metadata
@@ -51,9 +229,21 @@ public sealed class AutomationViewModel : ViewModelBase
     private string _lastCycleSummary = string.Empty;
     private bool _hasIncompleteJob;
     private string _incompleteJobSummary = string.Empty;
+    private string _incompleteJobFailedServicesText = string.Empty;
+    private IReadOnlyList<ServiceJobEntry> _activeJobFailedEntries = Array.Empty<ServiceJobEntry>();
     private string _configWarning = string.Empty;
     private int _syncedEnabledServers;
     private int _syncedTotalServers;
+
+    // Service policy overrides editor (split browse/filter/select + active custom rules)
+    private string _policySearchText = string.Empty;
+    private PolicyServerFilterOption? _selectedPolicyServerFilter;
+    private ServiceAutomationPolicy _bulkPolicySelection = ServiceAutomationPolicy.PasswordOnly;
+    private bool _isManualRuleEditorOpen;
+    private string _newPolicyServerInput = "*";
+    private string _newPolicyServiceInput = string.Empty;
+    private ServiceAutomationPolicy _newPolicySelection = ServiceAutomationPolicy.PasswordOnly;
+    private string _policyConflictSummary = string.Empty;
 
     // Vault status & compact inline verification badges
     private bool _hasAdSecret;
@@ -94,6 +284,7 @@ public sealed class AutomationViewModel : ViewModelBase
     private int _maxParallelServers = 4;
     private int _postVerificationDelaySeconds = 60;
     private int _maxReconciliationAttempts = 6;
+    private int _maxEscalationEmails = 2;
     private int _auditRetentionDays = 90;
     private bool _restartAffectedServices = true;
     private bool _retryStoppedAutoServices = true;
@@ -128,21 +319,50 @@ public sealed class AutomationViewModel : ViewModelBase
         Action<string> setGlobalStatus,
         Action<string> logActivity,
         Action? onStagedUpdateChanged = null,
-        Func<string, string, Task>? onLiveRotationSucceeded = null)
+        Func<string, string, Task>? onLiveRotationSucceeded = null,
+        Func<IReadOnlyList<ServiceItem>>? getDesktopServices = null,
+        Func<bool>? getServicePolicyNoticeDismissed = null,
+        Action? markServicePolicyNoticeDismissed = null)
     {
         _getDesktopServers = getDesktopServers;
+        _getDesktopServices = getDesktopServices ?? (() => Array.Empty<ServiceItem>());
         _getDesktopTargetAccount = getDesktopTargetAccount;
         _getIsElevated = getIsElevated;
         _setGlobalStatus = setGlobalStatus;
         _logActivity = logActivity;
         _onStagedUpdateChanged = onStagedUpdateChanged;
         _onLiveRotationSucceeded = onLiveRotationSucceeded;
+        _getServicePolicyNoticeDismissed = getServicePolicyNoticeDismissed ?? (() => true);
+        _markServicePolicyNoticeDismissed = markServicePolicyNoticeDismissed ?? (() => { });
+        _isServicePolicyNoticeDismissed = _getServicePolicyNoticeDismissed();
 
         Instances = new ObservableCollection<VmServiceInstanceOption>();
         Recipients = new ObservableCollection<string>();
+        ServicePolicyRows = new ObservableCollection<ServicePolicyRowViewModel>();
+        FilteredPolicyServiceRows = new ObservableCollection<ServicePolicyRowViewModel>();
+        ActivePolicyRuleRows = new ObservableCollection<ServicePolicyRowViewModel>();
+        PolicyServerFilterOptions = new ObservableCollection<PolicyServerFilterOption>
+        {
+            new(string.Empty, "All Servers")
+        };
+        _selectedPolicyServerFilter = PolicyServerFilterOptions[0];
+        PolicyOptions =
+        [
+            new(ServiceAutomationPolicy.Auto, "Auto (Smart)"),
+            new(ServiceAutomationPolicy.MustRun, "Must Run"),
+            new(ServiceAutomationPolicy.PasswordOnly, "Password Only"),
+            new(ServiceAutomationPolicy.Excluded, "Excluded")
+        ];
+        ManualPolicyOptions =
+        [
+            new(ServiceAutomationPolicy.MustRun, "Must Run"),
+            new(ServiceAutomationPolicy.PasswordOnly, "Password Only"),
+            new(ServiceAutomationPolicy.Excluded, "Excluded")
+        ];
         DaysOfWeekOptions = Enum.GetValues<DayOfWeek>();
         HourOptions = Enumerable.Range(0, 24).ToArray();
         ParallelServerOptions = [1, 2, 4, 6, 8, 12, 16];
+        EscalationEmailCapOptions = [1, 2, 3, 4, 5];
 
         var tzList = new List<TimeZoneOption>
         {
@@ -178,6 +398,26 @@ public sealed class AutomationViewModel : ViewModelBase
         RunDemoRotationCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Safe Demo Rotation", "--force-rotate --demo"), () => !IsRunningAction && HasServiceExe);
         RunHealthCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Worker Health Check", "--health"), () => !IsRunningAction && HasServiceExe);
         RunCheckUpdateCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Check & Download Update", "--check-update --stage"), () => !IsRunningAction && HasServiceExe);
+        RetryIncompleteJobCommand = new AsyncRelayCommand(() => RunCliCheckAsync("Retry Remaining Services", "--reconcile-only"), () => !IsRunningAction && HasServiceExe && HasIncompleteJob);
+        SetFailedPasswordOnlyAndDismissJobCommand = new AsyncRelayCommand(() => DismissActiveJobAsync(ServiceAutomationPolicy.PasswordOnly), () => !IsRunningAction && HasIncompleteJob && IsElevated);
+        ExcludeFailedAndDismissJobCommand = new AsyncRelayCommand(() => DismissActiveJobAsync(ServiceAutomationPolicy.Excluded), () => !IsRunningAction && HasIncompleteJob && IsElevated);
+        DismissIncompleteJobCommand = new AsyncRelayCommand(() => DismissActiveJobAsync(ServiceAutomationPolicy.Auto), () => !IsRunningAction && HasIncompleteJob && IsElevated);
+        LoadServicesForPolicyCommand = new RelayCommand(LoadServicesFromDesktopScanForPolicy, () => !IsRunningAction);
+        SelectAllVisiblePolicyServicesCommand = new RelayCommand(SelectAllVisiblePolicyServices, () => FilteredPolicyServiceRows.Count > 0);
+        ClearPolicyServiceSelectionCommand = new RelayCommand(ClearPolicyServiceSelection, () => SelectedPolicyServicesCount > 0);
+        ApplyPolicyToSelectedCommand = new RelayCommand(ApplyBulkPolicyToSelected, () => SelectedPolicyServicesCount > 0);
+        ResetSelectedPoliciesCommand = new RelayCommand(ResetSelectedPoliciesToDefault, () => SelectedPolicyServicesCount > 0);
+        ToggleManualRuleEditorCommand = new RelayCommand(() => IsManualRuleEditorOpen = !IsManualRuleEditorOpen);
+        AddManualPolicyRuleCommand = new RelayCommand(AddManualPolicyRule, () => !IsRunningAction);
+        ReviewServicePoliciesCommand = new RelayCommand(ReviewServicePoliciesFromBanner);
+        DismissServicePolicyNoticeCommand = new RelayCommand(DismissServicePolicyNotice);
+        RemovePolicyRuleCommand = new RelayCommand(param =>
+        {
+            if (param is ServicePolicyRowViewModel row)
+            {
+                RemoveOrResetPolicyRow(row);
+            }
+        });
         ClearOutputCommand = new RelayCommand(() => { ActionOutputText = string.Empty; ActionStatusBadge = string.Empty; });
         OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
         OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
@@ -185,9 +425,16 @@ public sealed class AutomationViewModel : ViewModelBase
 
     public ObservableCollection<VmServiceInstanceOption> Instances { get; }
     public ObservableCollection<string> Recipients { get; }
+    public ObservableCollection<ServicePolicyRowViewModel> ServicePolicyRows { get; }
+    public ObservableCollection<ServicePolicyRowViewModel> FilteredPolicyServiceRows { get; }
+    public ObservableCollection<ServicePolicyRowViewModel> ActivePolicyRuleRows { get; }
+    public ObservableCollection<PolicyServerFilterOption> PolicyServerFilterOptions { get; }
+    public IReadOnlyList<ServicePolicyOption> PolicyOptions { get; }
+    public IReadOnlyList<ServicePolicyOption> ManualPolicyOptions { get; }
     public IReadOnlyList<DayOfWeek> DaysOfWeekOptions { get; }
     public IReadOnlyList<int> HourOptions { get; }
     public IReadOnlyList<int> ParallelServerOptions { get; }
+    public IReadOnlyList<int> EscalationEmailCapOptions { get; }
     public IReadOnlyList<TimeZoneOption> TimeZoneOptions { get; }
 
     public RelayCommand RefreshCommand { get; }
@@ -206,6 +453,20 @@ public sealed class AutomationViewModel : ViewModelBase
     public AsyncRelayCommand RunDemoRotationCommand { get; }
     public AsyncRelayCommand RunHealthCommand { get; }
     public AsyncRelayCommand RunCheckUpdateCommand { get; }
+    public AsyncRelayCommand RetryIncompleteJobCommand { get; }
+    public AsyncRelayCommand SetFailedPasswordOnlyAndDismissJobCommand { get; }
+    public AsyncRelayCommand ExcludeFailedAndDismissJobCommand { get; }
+    public AsyncRelayCommand DismissIncompleteJobCommand { get; }
+    public RelayCommand LoadServicesForPolicyCommand { get; }
+    public RelayCommand SelectAllVisiblePolicyServicesCommand { get; }
+    public RelayCommand ClearPolicyServiceSelectionCommand { get; }
+    public RelayCommand ApplyPolicyToSelectedCommand { get; }
+    public RelayCommand ResetSelectedPoliciesCommand { get; }
+    public RelayCommand ToggleManualRuleEditorCommand { get; }
+    public RelayCommand AddManualPolicyRuleCommand { get; }
+    public RelayCommand RemovePolicyRuleCommand { get; }
+    public RelayCommand ReviewServicePoliciesCommand { get; }
+    public RelayCommand DismissServicePolicyNoticeCommand { get; }
     public RelayCommand ClearOutputCommand { get; }
     public RelayCommand OpenDataFolderCommand { get; }
     public RelayCommand OpenLogsFolderCommand { get; }
@@ -335,13 +596,204 @@ public sealed class AutomationViewModel : ViewModelBase
     public bool HasIncompleteJob
     {
         get => _hasIncompleteJob;
-        private set => SetProperty(ref _hasIncompleteJob, value);
+        private set
+        {
+            if (SetProperty(ref _hasIncompleteJob, value))
+            {
+                OnPropertyChanged(nameof(ShowSidebarRedDot));
+                OnPropertyChanged(nameof(ShowSidebarBlueDot));
+                RaiseCommandStates();
+            }
+        }
     }
 
     public string IncompleteJobSummary
     {
         get => _incompleteJobSummary;
         private set => SetProperty(ref _incompleteJobSummary, value);
+    }
+
+    public string IncompleteJobFailedServicesText
+    {
+        get => _incompleteJobFailedServicesText;
+        private set
+        {
+            if (SetProperty(ref _incompleteJobFailedServicesText, value))
+            {
+                OnPropertyChanged(nameof(HasIncompleteJobFailedServices));
+            }
+        }
+    }
+
+    public bool HasIncompleteJobFailedServices => !string.IsNullOrWhiteSpace(_incompleteJobFailedServicesText);
+
+    public string PolicySearchText
+    {
+        get => _policySearchText;
+        set
+        {
+            if (SetProperty(ref _policySearchText, value ?? string.Empty))
+            {
+                RefreshFilteredPolicyServices();
+            }
+        }
+    }
+
+    public PolicyServerFilterOption? SelectedPolicyServerFilter
+    {
+        get => _selectedPolicyServerFilter;
+        set
+        {
+            if (SetProperty(ref _selectedPolicyServerFilter, value))
+            {
+                RefreshFilteredPolicyServices();
+            }
+        }
+    }
+
+    public ServiceAutomationPolicy BulkPolicySelection
+    {
+        get => _bulkPolicySelection;
+        set => SetProperty(ref _bulkPolicySelection, value);
+    }
+
+    public bool IsManualRuleEditorOpen
+    {
+        get => _isManualRuleEditorOpen;
+        set => SetProperty(ref _isManualRuleEditorOpen, value);
+    }
+
+    public int SelectedPolicyServicesCount => ServicePolicyRows.Count(r => r.IsFromLiveScan && r.IsSelected);
+    public string SelectedPolicyServicesLabel => SelectedPolicyServicesCount == 0
+        ? "Select services above to set Must Run, Password Only, or Excluded"
+        : $"{SelectedPolicyServicesCount} service(s) selected";
+    public string ApplyPolicyButtonLabel => SelectedPolicyServicesCount > 0
+        ? $"Apply to {SelectedPolicyServicesCount} Selected"
+        : "Apply to Selected";
+
+    public string FilteredPolicyCountLabel
+    {
+        get
+        {
+            var totalScan = ServicePolicyRows.Count(r => r.IsFromLiveScan);
+            return totalScan == 0
+                ? "0 scanned services"
+                : $"Showing {FilteredPolicyServiceRows.Count} of {totalScan} service(s)";
+        }
+    }
+
+    public bool HasFilteredPolicyServiceRows => FilteredPolicyServiceRows.Count > 0;
+    public bool HasNoFilteredPolicyServiceRows => FilteredPolicyServiceRows.Count == 0;
+    public bool HasActivePolicyRuleRows => ActivePolicyRuleRows.Count > 0;
+    public bool HasNoActivePolicyRuleRows => ActivePolicyRuleRows.Count == 0;
+    public string ActivePolicyRulesHeader => $"Active Policy Rules ({ActivePolicyRuleRows.Count})";
+
+    public string NewPolicyServerInput
+    {
+        get => _newPolicyServerInput;
+        set => SetProperty(ref _newPolicyServerInput, value ?? "*");
+    }
+
+    public string NewPolicyServiceInput
+    {
+        get => _newPolicyServiceInput;
+        set => SetProperty(ref _newPolicyServiceInput, value ?? string.Empty);
+    }
+
+    public ServiceAutomationPolicy NewPolicySelection
+    {
+        get => _newPolicySelection;
+        set => SetProperty(ref _newPolicySelection, value);
+    }
+
+    public string PolicySummaryHeader
+    {
+        get
+        {
+            var overrideCount = ServicePolicyRows.Count(r => r.Policy != ServiceAutomationPolicy.Auto);
+            return overrideCount > 0
+                ? $"Service Health & Rotation Policy · {overrideCount} rule(s)"
+                : "Service Health & Rotation Policy (Smart Defaults)";
+        }
+    }
+
+    public string PolicyConflictSummary
+    {
+        get => _policyConflictSummary;
+        private set
+        {
+            if (SetProperty(ref _policyConflictSummary, value))
+            {
+                OnPropertyChanged(nameof(HasPolicyConflictSummary));
+            }
+        }
+    }
+
+    public bool HasPolicyConflictSummary => !string.IsNullOrWhiteSpace(_policyConflictSummary);
+    public bool HasServicePolicyRows => ServicePolicyRows.Count > 0;
+    public bool HasNoServicePolicyRows => ServicePolicyRows.Count == 0;
+
+    public bool IsServicePolicyExpanded
+    {
+        get => _isServicePolicyExpanded;
+        set
+        {
+            if (SetProperty(ref _isServicePolicyExpanded, value) && value)
+            {
+                // Auto-populate discovered Desktop services when user opens the policy section
+                if (_getDesktopServices().Count > 0 && !ServicePolicyRows.Any(r => r.IsFromLiveScan))
+                {
+                    RebuildPolicyRowsFromConfigAndDesktop(BuildServicePoliciesFromRows(), includeDesktopScan: true);
+                }
+            }
+        }
+    }
+
+    public bool ShowServicePolicyTipBanner =>
+        !_isServicePolicyNoticeDismissed &&
+        !ServicePolicyRows.Any(r => r.Policy != ServiceAutomationPolicy.Auto);
+
+    /// <summary>Red sidebar dot when an active/escalated incomplete job requires attention.</summary>
+    public bool ShowSidebarRedDot => HasIncompleteJob;
+
+    /// <summary>Subtle accent-blue sidebar dot for one-time discovery of the new Service Policy panel.</summary>
+    public bool ShowSidebarBlueDot => !HasIncompleteJob && ShowServicePolicyTipBanner;
+
+    /// <summary>
+    /// Fast startup check (local files only, zero SCM calls) so the left sidebar displays
+    /// the Red (incomplete job) or Blue (new feature) indicator immediately on app launch.
+    /// </summary>
+    public void RefreshSidebarIndicators()
+    {
+        try
+        {
+            var store = new AutomationConfigStore(_configFilePath);
+            store.TryLoad(out var cfg, out _);
+
+            var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(
+                cfg.ActiveJobFilePath, "active-job.json", cfg.StateFilePath);
+            var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+            HasIncompleteJob = activeJob is not null && activeJob.Phase != RotationJobPhase.Completed;
+
+            if (cfg.ServicePolicies is { Count: > 0 } &&
+                cfg.ServicePolicies.Any(r => r.Policy != ServiceAutomationPolicy.Auto))
+            {
+                // User already configured custom policy rules — hide the one-time discovery tip
+                _isServicePolicyNoticeDismissed = true;
+            }
+            else
+            {
+                _isServicePolicyNoticeDismissed = _getServicePolicyNoticeDismissed();
+            }
+
+            OnPropertyChanged(nameof(ShowServicePolicyTipBanner));
+            OnPropertyChanged(nameof(ShowSidebarRedDot));
+            OnPropertyChanged(nameof(ShowSidebarBlueDot));
+        }
+        catch
+        {
+            // Best-effort non-blocking startup indicator refresh
+        }
     }
 
     public string ConfigWarning
@@ -670,6 +1122,12 @@ public sealed class AutomationViewModel : ViewModelBase
         set { if (SetProperty(ref _maxReconciliationAttempts, Math.Clamp(value, 1, 50))) MarkDirty(); }
     }
 
+    public int MaxEscalationEmails
+    {
+        get => _maxEscalationEmails;
+        set { if (SetProperty(ref _maxEscalationEmails, Math.Clamp(value, 1, 5))) MarkDirty(); }
+    }
+
     public int AuditRetentionDays
     {
         get => _auditRetentionDays;
@@ -903,6 +1361,10 @@ public sealed class AutomationViewModel : ViewModelBase
         LastCycleSummary = snap.LastCycleSummary;
         HasIncompleteJob = snap.HasIncompleteJob;
         IncompleteJobSummary = snap.IncompleteJobSummary;
+        _activeJobFailedEntries = snap.ActiveJobFailedServices ?? Array.Empty<ServiceJobEntry>();
+        IncompleteJobFailedServicesText = _activeJobFailedEntries.Count > 0
+            ? "Pending / failed: " + string.Join(", ", _activeJobFailedEntries.Select(e => $"{e.ServerName}/{e.ServiceName} ({e.LastState})"))
+            : string.Empty;
         ConfigWarning = string.IsNullOrWhiteSpace(snap.ConfigParseWarning)
             ? string.Empty
             : $"Could not parse existing automation.json ({snap.ConfigParseWarning}). Click Save Configuration to write a clean file.";
@@ -948,7 +1410,10 @@ public sealed class AutomationViewModel : ViewModelBase
             MaxParallelServers = Math.Clamp(cfg.MaxParallelServers, 1, 16);
             PostVerificationDelaySeconds = Math.Clamp(cfg.PostRotationVerificationDelaySeconds, 0, 300);
             MaxReconciliationAttempts = Math.Clamp(cfg.MaxReconciliationAttempts, 1, 50);
+            MaxEscalationEmails = Math.Clamp(cfg.MaxEscalationEmails, 1, 5);
             AuditRetentionDays = Math.Clamp(cfg.AuditRetentionDays, 0, 3650);
+            var hasScannedServices = _getDesktopServices().Count > 0;
+            RebuildPolicyRowsFromConfigAndDesktop(cfg.ServicePolicies ?? new List<ServicePolicyRule>(), includeDesktopScan: hasScannedServices);
             RestartAffectedServices = cfg.RestartAffectedServices;
             RetryStoppedAutoServices = cfg.RetryStoppedAutoServicesAfterVerification;
             PreferredDomainController = cfg.PreferredDomainController ?? string.Empty;
@@ -1767,10 +2232,14 @@ public sealed class AutomationViewModel : ViewModelBase
             MinimumHoursBetweenRotations = _loadedConfig.MinimumHoursBetweenRotations,
             MaxParallelServers = MaxParallelServers,
             MaxReconciliationAttempts = MaxReconciliationAttempts,
+            MaxEscalationEmails = MaxEscalationEmails,
+            EscalationReminderCooldownHours = _loadedConfig.EscalationReminderCooldownHours,
+            StaleEscalatedJobBypassHours = _loadedConfig.StaleEscalatedJobBypassHours,
             AuditRetentionDays = AuditRetentionDays,
             RestartAffectedServices = RestartAffectedServices,
             PostRotationVerificationDelaySeconds = PostVerificationDelaySeconds,
             RetryStoppedAutoServicesAfterVerification = RetryStoppedAutoServices,
+            ServicePolicies = BuildServicePoliciesFromRows(),
             TeamLockMode = _loadedConfig.TeamLockMode,
             TeamLockCoordinatorServer = _loadedConfig.TeamLockCoordinatorServer,
             TeamLockSharedFolder = _loadedConfig.TeamLockSharedFolder,
@@ -1829,6 +2298,445 @@ public sealed class AutomationViewModel : ViewModelBase
         }
     }
 
+    private void LoadServicesFromDesktopScanForPolicy()
+    {
+        var currentRules = BuildServicePoliciesFromRows();
+        RebuildPolicyRowsFromConfigAndDesktop(currentRules, includeDesktopScan: true);
+
+        if (ServicePolicyRows.Count == 0)
+        {
+            ActionStatusBadge = "No Services Scanned";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] No scanned services found in the Desktop Services tab yet. Scan servers in the Services tab first, or add a rule manually below.";
+        }
+    }
+
+    private void RebuildPolicyRowsFromConfigAndDesktop(List<ServicePolicyRule> rules, bool includeDesktopScan)
+    {
+        var prevSuppress = _suppressDirtyTracking;
+        _suppressDirtyTracking = true;
+        try
+        {
+            ServicePolicyRows.Clear();
+            var addedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Include scanned desktop services matching TargetAccount (when explicitly requested or already loaded)
+            if (includeDesktopScan)
+            {
+                var scanned = _getDesktopServices();
+                var target = TargetAccount.Trim();
+                foreach (var svc in scanned
+                    .Where(s => !s.IsGmsaAccount &&
+                                (string.IsNullOrWhiteSpace(target) || AccountMatcher.Matches(s.AccountName, target)))
+                    .OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(s => s.ServiceName, StringComparer.OrdinalIgnoreCase))
+                {
+                    var key = $"{svc.ServerName}|{svc.ServiceName}";
+                    if (!addedKeys.Add(key))
+                    {
+                        continue;
+                    }
+
+                    var configured = ServicePolicyResolver.FindConfiguredOverride(
+                        svc.ServerName, svc.ServerLabel, svc.ServiceName, rules);
+                    ServicePolicyRows.Add(new ServicePolicyRowViewModel(
+                        svc.ServerName,
+                        svc.ServerLabel,
+                        svc.ServiceName,
+                        svc.DisplayName,
+                        svc.State,
+                        svc.StartMode,
+                        configured ?? ServiceAutomationPolicy.Auto,
+                        isFromLiveScan: true,
+                        onPolicyChanged: OnPolicyRowChanged,
+                        onSelectionChanged: OnPolicySelectionChanged));
+                }
+            }
+
+            // 2. Include any failed/pending services from an active incomplete job so admins can toggle them immediately
+            foreach (var failed in _activeJobFailedEntries)
+            {
+                var key = $"{failed.ServerName}|{failed.ServiceName}";
+                if (!addedKeys.Add(key))
+                {
+                    continue;
+                }
+
+                var configured = ServicePolicyResolver.FindConfiguredOverride(
+                    failed.ServerName, failed.ServerLabel, failed.ServiceName, rules);
+                ServicePolicyRows.Add(new ServicePolicyRowViewModel(
+                    failed.ServerName,
+                    failed.ServerLabel,
+                    failed.ServiceName,
+                    failed.DisplayName,
+                    failed.LastState,
+                    failed.StartMode,
+                    configured ?? ServiceAutomationPolicy.Auto,
+                    isFromLiveScan: true,
+                    onPolicyChanged: OnPolicyRowChanged,
+                    onSelectionChanged: OnPolicySelectionChanged));
+            }
+
+            // 3. Include all saved explicit rules that weren't already covered by a scanned row
+            foreach (var rule in rules.Where(r => r.Policy != ServiceAutomationPolicy.Auto && !string.IsNullOrWhiteSpace(r.ServiceName)))
+            {
+                var srv = string.IsNullOrWhiteSpace(rule.ServerPattern) ? "*" : rule.ServerPattern.Trim();
+                var key = $"{srv}|{rule.ServiceName.Trim()}";
+                if (!addedKeys.Add(key))
+                {
+                    continue;
+                }
+
+                ServicePolicyRows.Add(new ServicePolicyRowViewModel(
+                    srv,
+                    null,
+                    rule.ServiceName.Trim(),
+                    rule.ServiceName.Trim(),
+                    "Unknown",
+                    "Unknown",
+                    rule.Policy,
+                    isFromLiveScan: false,
+                    onPolicyChanged: OnPolicyRowChanged,
+                    onSelectionChanged: OnPolicySelectionChanged));
+            }
+        }
+        finally
+        {
+            _suppressDirtyTracking = prevSuppress;
+        }
+
+        RebuildPolicyServerFilterOptions();
+        RefreshFilteredPolicyServices();
+        RefreshPolicySummaryAndWarnings();
+    }
+
+    private void RebuildPolicyServerFilterOptions()
+    {
+        var previousHost = _selectedPolicyServerFilter?.HostKey ?? string.Empty;
+        PolicyServerFilterOptions.Clear();
+
+        var liveRows = ServicePolicyRows.Where(r => r.IsFromLiveScan).ToList();
+        var serverGroups = liveRows
+            .GroupBy(r => r.ServerPattern, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        PolicyServerFilterOptions.Add(new PolicyServerFilterOption(
+            string.Empty,
+            serverGroups.Count > 0 ? $"All Servers ({serverGroups.Count})" : "All Servers"));
+
+        foreach (var g in serverGroups)
+        {
+            var first = g.First();
+            PolicyServerFilterOptions.Add(new PolicyServerFilterOption(
+                g.Key,
+                $"{first.ServerDisplay} ({g.Count()})"));
+        }
+
+        _selectedPolicyServerFilter = PolicyServerFilterOptions.FirstOrDefault(o =>
+            o.HostKey.Equals(previousHost, StringComparison.OrdinalIgnoreCase))
+            ?? PolicyServerFilterOptions[0];
+        OnPropertyChanged(nameof(SelectedPolicyServerFilter));
+    }
+
+    private void RefreshFilteredPolicyServices()
+    {
+        FilteredPolicyServiceRows.Clear();
+        var hostFilter = _selectedPolicyServerFilter?.HostKey ?? string.Empty;
+        var query = _policySearchText?.Trim() ?? string.Empty;
+
+        foreach (var row in ServicePolicyRows.Where(r => r.IsFromLiveScan))
+        {
+            if (!string.IsNullOrEmpty(hostFilter) &&
+                !row.ServerPattern.Equals(hostFilter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(query) &&
+                !row.ServerPattern.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.ServerLabel.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.ServiceName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.State.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            FilteredPolicyServiceRows.Add(row);
+        }
+
+        OnPropertyChanged(nameof(FilteredPolicyCountLabel));
+        OnPropertyChanged(nameof(HasFilteredPolicyServiceRows));
+        OnPropertyChanged(nameof(HasNoFilteredPolicyServiceRows));
+        SelectAllVisiblePolicyServicesCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SelectAllVisiblePolicyServices()
+    {
+        foreach (var row in FilteredPolicyServiceRows)
+        {
+            row.SetSelectedSilent(true);
+        }
+
+        OnPolicySelectionChanged();
+    }
+
+    private void ClearPolicyServiceSelection()
+    {
+        foreach (var row in ServicePolicyRows)
+        {
+            row.SetSelectedSilent(false);
+        }
+
+        OnPolicySelectionChanged();
+    }
+
+    private void ApplyBulkPolicyToSelected()
+    {
+        var selected = ServicePolicyRows.Where(r => r.IsFromLiveScan && r.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in selected)
+        {
+            row.SetPolicySilent(BulkPolicySelection);
+            row.SetSelectedSilent(false);
+        }
+
+        MarkDirty();
+        OnPolicySelectionChanged();
+        RefreshPolicySummaryAndWarnings();
+    }
+
+    private void ResetSelectedPoliciesToDefault()
+    {
+        var selected = ServicePolicyRows.Where(r => r.IsFromLiveScan && r.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in selected)
+        {
+            row.SetPolicySilent(ServiceAutomationPolicy.Auto);
+            row.SetSelectedSilent(false);
+        }
+
+        MarkDirty();
+        OnPolicySelectionChanged();
+        RefreshPolicySummaryAndWarnings();
+    }
+
+    private void OnPolicySelectionChanged()
+    {
+        OnPropertyChanged(nameof(SelectedPolicyServicesCount));
+        OnPropertyChanged(nameof(SelectedPolicyServicesLabel));
+        OnPropertyChanged(nameof(ApplyPolicyButtonLabel));
+        ClearPolicyServiceSelectionCommand.RaiseCanExecuteChanged();
+        ApplyPolicyToSelectedCommand.RaiseCanExecuteChanged();
+        ResetSelectedPoliciesCommand.RaiseCanExecuteChanged();
+    }
+
+    private void AddManualPolicyRule()
+    {
+        var svcName = NewPolicyServiceInput.Trim();
+        if (string.IsNullOrWhiteSpace(svcName))
+        {
+            return;
+        }
+
+        var srv = string.IsNullOrWhiteSpace(NewPolicyServerInput) ? "*" : NewPolicyServerInput.Trim();
+        var existing = ServicePolicyRows.FirstOrDefault(r =>
+            r.ServiceName.Equals(svcName, StringComparison.OrdinalIgnoreCase) &&
+            r.ServerPattern.Equals(srv, StringComparison.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            existing.Policy = NewPolicySelection;
+        }
+        else
+        {
+            ServicePolicyRows.Add(new ServicePolicyRowViewModel(
+                srv,
+                null,
+                svcName,
+                svcName,
+                "Unknown",
+                "Unknown",
+                NewPolicySelection,
+                isFromLiveScan: false,
+                onPolicyChanged: OnPolicyRowChanged,
+                onSelectionChanged: OnPolicySelectionChanged));
+            MarkDirty();
+            RefreshPolicySummaryAndWarnings();
+        }
+
+        NewPolicyServiceInput = string.Empty;
+    }
+
+    private void RemoveOrResetPolicyRow(ServicePolicyRowViewModel row)
+    {
+        if (row.IsFromLiveScan)
+        {
+            row.Policy = ServiceAutomationPolicy.Auto;
+        }
+        else
+        {
+            ServicePolicyRows.Remove(row);
+            MarkDirty();
+            RefreshPolicySummaryAndWarnings();
+        }
+    }
+
+    private void OnPolicyRowChanged()
+    {
+        MarkDirty();
+        RefreshPolicySummaryAndWarnings();
+    }
+
+    private void ReviewServicePoliciesFromBanner()
+    {
+        DismissServicePolicyNotice();
+        IsServicePolicyExpanded = true;
+        LoadServicesFromDesktopScanForPolicy();
+    }
+
+    private void DismissServicePolicyNotice()
+    {
+        if (!_isServicePolicyNoticeDismissed)
+        {
+            _isServicePolicyNoticeDismissed = true;
+            _markServicePolicyNoticeDismissed();
+            OnPropertyChanged(nameof(ShowServicePolicyTipBanner));
+            OnPropertyChanged(nameof(ShowSidebarBlueDot));
+        }
+    }
+
+    private void RefreshPolicySummaryAndWarnings()
+    {
+        ActivePolicyRuleRows.Clear();
+        foreach (var row in ServicePolicyRows
+            .Where(r => r.Policy != ServiceAutomationPolicy.Auto)
+            .OrderBy(r => r.ServerPattern, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.ServiceName, StringComparer.OrdinalIgnoreCase))
+        {
+            ActivePolicyRuleRows.Add(row);
+        }
+
+        OnPropertyChanged(nameof(PolicySummaryHeader));
+        OnPropertyChanged(nameof(HasServicePolicyRows));
+        OnPropertyChanged(nameof(HasNoServicePolicyRows));
+        OnPropertyChanged(nameof(HasActivePolicyRuleRows));
+        OnPropertyChanged(nameof(HasNoActivePolicyRuleRows));
+        OnPropertyChanged(nameof(ActivePolicyRulesHeader));
+        OnPropertyChanged(nameof(ShowServicePolicyTipBanner));
+        OnPropertyChanged(nameof(ShowSidebarRedDot));
+        OnPropertyChanged(nameof(ShowSidebarBlueDot));
+        OnPolicySelectionChanged();
+
+        var scanned = _getDesktopServices();
+        var rules = BuildServicePoliciesFromRows();
+        var warnings = ServicePolicyResolver.FindPolicyWarnings(scanned, rules);
+        if (warnings.Count > 0)
+        {
+            PolicyConflictSummary = string.Join(Environment.NewLine, warnings.Select(w => $"• {w.Message}"));
+            return;
+        }
+
+        var rowWarnings = ServicePolicyRows.Where(r => r.HasWarning).Select(r => $"• {r.ServerDisplay}/{r.ServiceName}: {r.WarningText}").ToList();
+        PolicyConflictSummary = rowWarnings.Count > 0 ? string.Join(Environment.NewLine, rowWarnings) : string.Empty;
+    }
+
+    private List<ServicePolicyRule> BuildServicePoliciesFromRows()
+    {
+        var rules = new List<ServicePolicyRule>();
+        foreach (var row in ServicePolicyRows.Where(r => r.Policy != ServiceAutomationPolicy.Auto && !string.IsNullOrWhiteSpace(r.ServiceName)))
+        {
+            ServicePolicyResolver.UpsertRule(rules, row.ServerPattern, row.ServiceName, row.Policy);
+        }
+
+        return rules;
+    }
+
+    private async Task DismissActiveJobAsync(ServiceAutomationPolicy failedPolicyAction)
+    {
+        if (!IsElevated)
+        {
+            ActionStatusBadge = "Admin Required";
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] Run SvcPilot as Administrator to dismiss an active job.";
+            return;
+        }
+
+        if (HasUnsavedChanges && !SaveConfiguration(showBanner: false))
+        {
+            return;
+        }
+
+        IsRunningAction = true;
+        try
+        {
+            string msg;
+            if (HasServiceExe)
+            {
+                var flag = failedPolicyAction switch
+                {
+                    ServiceAutomationPolicy.Excluded => "--dismiss-active-job --exclude-failed",
+                    ServiceAutomationPolicy.PasswordOnly => "--dismiss-active-job --password-only-failed",
+                    _ => "--dismiss-active-job"
+                };
+                var args = $"{flag} --config \"{_configFilePath}\" --service-name \"{_serviceName}\"";
+                var (exitCode, output) = await VmServiceController.RunServiceCliAsync(_serviceExePath, args);
+                msg = ExtractFirstNonEmptyLine(output);
+                ActionStatusBadge = exitCode == 0 ? "Job Dismissed" : "Dismiss Failed";
+            }
+            else
+            {
+                var configStore = new AutomationConfigStore(_configFilePath);
+                var cfg = configStore.LoadOrCreateDefault();
+                var activeJobPath = AutomationCycleRunner.ResolveCompanionPath(cfg.ActiveJobFilePath, "active-job.json", cfg.StateFilePath);
+                var historyPath = AutomationCycleRunner.ResolveCompanionPath(cfg.JobHistoryFilePath, "job-history.jsonl", cfg.StateFilePath);
+                var activeJob = RotationJobStore.LoadActiveJob(activeJobPath);
+                var updated = 0;
+
+                if (failedPolicyAction != ServiceAutomationPolicy.Auto && activeJob is not null)
+                {
+                    cfg.ServicePolicies ??= new List<ServicePolicyRule>();
+                    foreach (var failed in activeJob.Services.Where(s => s.Status is ServiceJobEntryStatus.Pending or ServiceJobEntryStatus.Failed))
+                    {
+                        ServicePolicyResolver.UpsertRule(cfg.ServicePolicies, failed.ServerName, failed.ServiceName, failedPolicyAction);
+                        updated++;
+                    }
+
+                    configStore.Save(cfg);
+                }
+
+                var caller = $"{Environment.UserDomainName}\\{Environment.UserName}";
+                RotationJobStore.DismissActiveJob(
+                    activeJobPath,
+                    historyPath,
+                    caller,
+                    failedPolicyAction != ServiceAutomationPolicy.Auto
+                        ? $"Set {updated} failed service(s) to {failedPolicyAction} and dismissed from UI."
+                        : "Dismissed from UI.");
+                msg = failedPolicyAction != ServiceAutomationPolicy.Auto
+                    ? $"Incomplete job dismissed ({updated} failed service(s) set to {failedPolicyAction})."
+                    : "Incomplete job dismissed.";
+                ActionStatusBadge = "Job Dismissed";
+            }
+
+            ActionOutputText = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            _setGlobalStatus(msg);
+            _logActivity($"VM Automation — {msg}");
+            LoadConfigAndStatus();
+        }
+        finally
+        {
+            IsRunningAction = false;
+        }
+    }
+
     private void MarkDirty()
     {
         if (!_suppressDirtyTracking)
@@ -1854,5 +2762,11 @@ public sealed class AutomationViewModel : ViewModelBase
         RunDemoRotationCommand.RaiseCanExecuteChanged();
         RunHealthCommand.RaiseCanExecuteChanged();
         RunCheckUpdateCommand.RaiseCanExecuteChanged();
+        RetryIncompleteJobCommand.RaiseCanExecuteChanged();
+        SetFailedPasswordOnlyAndDismissJobCommand.RaiseCanExecuteChanged();
+        ExcludeFailedAndDismissJobCommand.RaiseCanExecuteChanged();
+        DismissIncompleteJobCommand.RaiseCanExecuteChanged();
+        LoadServicesForPolicyCommand.RaiseCanExecuteChanged();
+        AddManualPolicyRuleCommand.RaiseCanExecuteChanged();
     }
 }

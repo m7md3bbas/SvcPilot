@@ -9,6 +9,7 @@ public sealed class AppSettings
     public bool RunAtWindowsStartup { get; set; }
     public bool AlwaysRunAsAdministrator { get; set; }
     public bool AlertOnStoppedAutoServices { get; set; } = true;
+    public bool DismissedServicePolicyNotice { get; set; } = false;
     public int PasswordExpiryWarningDays { get; set; } = 14;
     public TeamLockMode TeamLockMode { get; set; } = TeamLockMode.LocalOnly;
     public string TeamLockCoordinatorServer { get; set; } = string.Empty;

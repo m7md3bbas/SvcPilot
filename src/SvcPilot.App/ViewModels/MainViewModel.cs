@@ -207,7 +207,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             setGlobalStatus: msg => StatusMessage = msg,
             logActivity: LogActivity,
             onStagedUpdateChanged: RefreshStagedUpdateStatus,
-            onLiveRotationSucceeded: SyncDesktopCredentialsFromVaultAfterRotationAsync);
+            onLiveRotationSucceeded: SyncDesktopCredentialsFromVaultAfterRotationAsync,
+            getDesktopServices: () => Services.Select(s => s.Model).ToList(),
+            getServicePolicyNoticeDismissed: () => _settings.DismissedServicePolicyNotice,
+            markServicePolicyNoticeDismissed: () =>
+            {
+                if (!_settings.DismissedServicePolicyNotice)
+                {
+                    _settings.DismissedServicePolicyNotice = true;
+                    SaveSettings();
+                }
+            });
+        Automation.RefreshSidebarIndicators();
 
         // Restore opt-in Windows DPAPI remembered Connect As credentials for the active profile
         LoadRememberedCredentialsForActiveProfile();

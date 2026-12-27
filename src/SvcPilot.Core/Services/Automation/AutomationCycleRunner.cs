@@ -21,7 +21,6 @@ namespace SvcPilot.Core.Services;
 public sealed class AutomationCycleRunner
 {
     private const int MaxParallelScans = 6;
-    private const int IncompleteEscalationCooldownHours = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -146,7 +145,10 @@ public sealed class AutomationCycleRunner
                 report.Summary = decision.Reason;
                 report.CompletedAt = _nowLocalProvider();
                 await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+
+                var alertNowUtc = _nowLocalProvider().ToUniversalTime();
+                var (cat, fp) = BuildScheduleAlertKey(decision.Action, adHealth, nowLocal, config.TimeZoneId);
+                AlertThrottleService.RecordAlertSent(state, cat, fp, alertNowUtc);
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
@@ -159,8 +161,13 @@ public sealed class AutomationCycleRunner
                     $"Aborted before AD change: current password for '{report.TargetAccount}' is not configured in machine vault. " +
                     "Run 'SvcPilot.Service.exe --set-ad-password' as Administrator on the VM first.";
                 report.CompletedAt = _nowLocalProvider();
-                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                await TryNotifyThrottledAsync(
+                    config, state, report,
+                    AlertThrottleService.CategoryAborted,
+                    AlertThrottleService.BuildFingerprint("aborted", "missing_vault", report.TargetAccount),
+                    AlertThrottleService.DefaultAbortedCooldownHours,
+                    ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                    bypassThrottle: forceRotateNow);
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
@@ -173,8 +180,13 @@ public sealed class AutomationCycleRunner
                 report.Status = AutomationRunStatus.AbortedBeforeAdChange;
                 report.Summary = $"Aborted before AD change: no enabled servers found in '{config.ServerInventoryPath}'.";
                 report.CompletedAt = _nowLocalProvider();
-                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                await TryNotifyThrottledAsync(
+                    config, state, report,
+                    AlertThrottleService.CategoryAborted,
+                    AlertThrottleService.BuildFingerprint("aborted", "no_servers", report.TargetAccount),
+                    AlertThrottleService.DefaultAbortedCooldownHours,
+                    ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                    bypassThrottle: forceRotateNow);
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
@@ -214,8 +226,14 @@ public sealed class AutomationCycleRunner
                     $"Rotation ABORTED safely before changing AD password: {offlineScans.Count}/{servers.Count} server(s) unreachable " +
                     $"({string.Join(", ", offlineScans.Select(o => o.Server.EffectiveLabel))}).";
                 report.CompletedAt = _nowLocalProvider();
-                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                var offlineKey = string.Join(",", offlineScans.Select(o => o.Server.Hostname).OrderBy(h => h, StringComparer.OrdinalIgnoreCase));
+                await TryNotifyThrottledAsync(
+                    config, state, report,
+                    AlertThrottleService.CategoryAborted,
+                    AlertThrottleService.BuildFingerprint("aborted", "offline", report.TargetAccount, offlineKey),
+                    AlertThrottleService.DefaultAbortedCooldownHours,
+                    ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                    bypassThrottle: forceRotateNow);
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
@@ -231,13 +249,78 @@ public sealed class AutomationCycleRunner
                 report.Summary =
                     $"Rotation ABORTED before AD change: 0 non-gMSA services matched '{report.TargetAccount}' across {servers.Count} reachable server(s).";
                 report.CompletedAt = _nowLocalProvider();
-                await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
+                await TryNotifyThrottledAsync(
+                    config, state, report,
+                    AlertThrottleService.CategoryAborted,
+                    AlertThrottleService.BuildFingerprint("aborted", "zero_matched", report.TargetAccount),
+                    AlertThrottleService.DefaultAbortedCooldownHours,
+                    ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                    bypassThrottle: forceRotateNow);
+                SaveState(config.StateFilePath, state, report);
+                return report;
+            }
+
+            // Apply per-service automation policies (MustRun / PasswordOnly / Excluded)
+            var effectivePolicies = new Dictionary<string, ServiceAutomationPolicy>(StringComparer.OrdinalIgnoreCase);
+            var activeServices = new List<ServiceItem>(matchedServices.Count);
+            var noRestartKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var excludedCount = 0;
+            var passwordOnlyCount = 0;
+
+            foreach (var svc in matchedServices)
+            {
+                var policy = ServicePolicyResolver.ResolveEffectivePolicy(svc, config.ServicePolicies);
+                effectivePolicies[svc.UniqueKey] = policy;
+
+                if (policy == ServiceAutomationPolicy.Excluded)
+                {
+                    excludedCount++;
+                    continue;
+                }
+
+                activeServices.Add(svc);
+                if (policy == ServiceAutomationPolicy.PasswordOnly)
+                {
+                    passwordOnlyCount++;
+                    noRestartKeys.Add(svc.UniqueKey);
+                }
+            }
+
+            report.ServicesExcludedByPolicy = excludedCount;
+            report.ServicesPasswordOnly = passwordOnlyCount;
+
+            foreach (var warning in ServicePolicyResolver.FindPolicyWarnings(matchedServices, config.ServicePolicies))
+            {
+                report.PolicyWarnings.Add(warning.Message);
+                progress?.Report($"[Policy Warning] {warning.Message}");
+            }
+
+            if (excludedCount > 0 || passwordOnlyCount > 0)
+            {
+                progress?.Report(
+                    $"Applied service policies: {activeServices.Count - passwordOnlyCount} MustRun, " +
+                    $"{passwordOnlyCount} PasswordOnly (no restart/health alert), {excludedCount} Excluded.");
+            }
+
+            if (activeServices.Count == 0)
+            {
+                report.Status = AutomationRunStatus.AbortedBeforeAdChange;
+                report.Summary =
+                    $"Rotation ABORTED before AD change: all {matchedServices.Count} matching service(s) for '{report.TargetAccount}' are marked Excluded by policy.";
+                report.CompletedAt = _nowLocalProvider();
+                await TryNotifyThrottledAsync(
+                    config, state, report,
+                    AlertThrottleService.CategoryAborted,
+                    AlertThrottleService.BuildFingerprint("aborted", "all_excluded", report.TargetAccount),
+                    AlertThrottleService.DefaultAbortedCooldownHours,
+                    ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                    bypassThrottle: forceRotateNow);
                 SaveState(config.StateFilePath, state, report);
                 return report;
             }
 
             // 3. Create durable job record & generate fresh 20-char Strong password with write-ahead vault staging
-            var jobRecord = RotationJobStore.CreateFromMatchedServices(report.TargetAccount, matchedServices);
+            var jobRecord = RotationJobStore.CreateFromMatchedServices(report.TargetAccount, activeServices, effectivePolicies);
             var jobEntryIndex = RotationJobStore.BuildServiceIndex(jobRecord);
             report.JobId = jobRecord.JobId;
             var jobSync = new object();
@@ -257,7 +340,7 @@ public sealed class AutomationCycleRunner
 
                 using (var req = new BatchUpdateRequest
                 {
-                    SelectedServices = matchedServices,
+                    SelectedServices = activeServices,
                     CurrentPasswordChars = currentAdPasswordChars.ToArray(),
                     PasswordChars = newPasswordChars,
                     RemoteSession = remoteSession,
@@ -266,6 +349,7 @@ public sealed class AutomationCycleRunner
                     SkipPreFlightReachabilityCheck = true, // All enabled servers just passed ScanServersInParallelAsync
                     DryRun = false,
                     RestartAffectedServices = config.RestartAffectedServices,
+                    NoRestartServiceKeys = noRestartKeys.Count > 0 ? noRestartKeys : null,
                     CanaryFirstServerOnly = false,
                     Resilience = config.Resilience ?? new BatchResilienceOptions(),
                     InitiatedBy = $"SvcPilot.Service ({Environment.MachineName})",
@@ -402,8 +486,13 @@ public sealed class AutomationCycleRunner
                                 $"AD password change outcome is uncertain ({batchReport.AdPasswordChangeMessage}) and DC could not confirm old vs pending password. " +
                                 $"Preserving pending vault secret and active job '{jobRecord.JobId}' for automatic recovery on the next check.";
                             report.CompletedAt = _nowLocalProvider();
-                            await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                            state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                            await TryNotifyThrottledAsync(
+                                config, state, report,
+                                AlertThrottleService.CategoryAborted,
+                                AlertThrottleService.BuildFingerprint("error", "ambiguous_ad", report.TargetAccount, batchReport.AdPasswordChangeMessage),
+                                AlertThrottleService.DefaultAbortedCooldownHours,
+                                ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                                bypassThrottle: forceRotateNow);
                             SaveState(config.StateFilePath, state, report);
                             return report;
                         }
@@ -418,8 +507,15 @@ public sealed class AutomationCycleRunner
                         ? $"Rotation blocked by active team lock (AD untouched): {batchReport.LockStatusMessage}"
                         : $"Rotation aborted before AD change: {batchReport.AdPasswordChangeMessage}";
                     report.CompletedAt = _nowLocalProvider();
-                    await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                    state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                    var abortKind = batchReport.LockBlocked ? "lock_blocked" : "ad_change_failed";
+                    var abortDetail = batchReport.LockBlocked ? batchReport.LockStatusMessage : batchReport.AdPasswordChangeMessage;
+                    await TryNotifyThrottledAsync(
+                        config, state, report,
+                        AlertThrottleService.CategoryAborted,
+                        AlertThrottleService.BuildFingerprint("aborted", abortKind, report.TargetAccount, abortDetail),
+                        AlertThrottleService.DefaultAbortedCooldownHours,
+                        ReadOnlyMemory<char>.Empty, progress, cancellationToken,
+                        bypassThrottle: forceRotateNow);
                     SaveState(config.StateFilePath, state, report);
                     return report;
                 }
@@ -428,10 +524,21 @@ public sealed class AutomationCycleRunner
                 lock (jobSync)
                 {
                     RotationJobStore.ApplyOutcomes(jobEntryIndex, batchReport.Outcomes);
+                    // Non-blocking PasswordOnly failures are surfaced as PolicyWarnings instead of trapping reconciliation loops
+                    foreach (var entry in jobRecord.Services.Where(s =>
+                        s.EffectivePolicy == ServiceAutomationPolicy.PasswordOnly &&
+                        s.Status == ServiceJobEntryStatus.Failed))
+                    {
+                        var warnText = $"Non-critical PasswordOnly service '{entry.ServiceName}' on '{entry.ServerName}' failed credential update (non-blocking): {entry.LastMessage}";
+                        report.PolicyWarnings.Add(warnText);
+                        progress?.Report($"[PasswordOnly Warning] {warnText}");
+                        entry.Status = ServiceJobEntryStatus.Succeeded;
+                        entry.LastMessage = $"PasswordOnly non-blocking warning: {entry.LastMessage}";
+                    }
                     RotationJobStore.SaveActiveJob(activeJobPath, jobRecord);
                 }
 
-                CollectBatchFailures(report, batchReport, servers);
+                CollectBatchFailures(report, batchReport, servers, effectivePolicies);
 
                 // 4. Refresh updated AD expiry date
                 var refreshedDirUser = remoteSession.HasCredentials ? remoteSession.Username : report.TargetAccount;
@@ -447,8 +554,8 @@ public sealed class AutomationCycleRunner
                     report.DaysUntilPasswordExpires = updatedAd.DaysUntilPasswordExpires;
                 }
 
-                // 5. Post-Rotation Stability Verification
-                var touchedServers = ResolveTouchedServers(servers, matchedServices);
+                // 5. Post-Rotation Stability Verification (MustRun services only)
+                var touchedServers = ResolveTouchedServers(servers, activeServices);
                 await RunPostRotationVerificationAsync(
                     config,
                     report,
@@ -470,11 +577,15 @@ public sealed class AutomationCycleRunner
                     jobRecord.CompletedUtc = _nowLocalProvider().ToUniversalTime();
                     RotationJobStore.AppendJobHistory(historyPath, jobRecord, report);
                     RotationJobStore.ClearActiveJob(activeJobPath);
+                    AlertThrottleService.ResetAll(state);
 
                     report.Status = AutomationRunStatus.Succeeded;
+                    var policySuffix = excludedCount > 0 || passwordOnlyCount > 0
+                        ? $" ({passwordOnlyCount} password-only, {excludedCount} excluded by policy)"
+                        : string.Empty;
                     report.Summary =
                         $"Password rotated for '{report.TargetAccount}'. All {report.ServicesSucceeded} service(s) across {touchedServers.Count} server(s) " +
-                        $"updated and verified Running{(report.ServicesRecoveredOnPostCheck > 0 ? $" ({report.ServicesRecoveredOnPostCheck} auto-recovered)" : string.Empty)}.";
+                        $"updated and verified{(report.ServicesRecoveredOnPostCheck > 0 ? $" ({report.ServicesRecoveredOnPostCheck} auto-recovered)" : string.Empty)}{policySuffix}.";
                     state.LastSuccessfulRotationUtc = _nowLocalProvider().ToUniversalTime();
                 }
                 else
@@ -645,14 +756,68 @@ public sealed class AutomationCycleRunner
         if (!forceReconcileNow &&
             (job.Phase == RotationJobPhase.EscalatedIncomplete || job.ReconciliationAttempts >= maxReconcile))
         {
+            var dirtyJob = false;
             if (job.Phase != RotationJobPhase.EscalatedIncomplete)
             {
                 job.Phase = RotationJobPhase.EscalatedIncomplete;
+                dirtyJob = true;
+            }
+
+            if (!job.EscalatedUtc.HasValue)
+            {
+                job.EscalatedUtc = nowUtc;
+                dirtyJob = true;
+            }
+
+            if (dirtyJob)
+            {
                 RotationJobStore.SaveActiveJob(activeJobPath, job);
             }
 
-            var shouldAlert = !state.LastAlertSentUtc.HasValue ||
-                              (nowUtc - state.LastAlertSentUtc.Value).TotalHours >= IncompleteEscalationCooldownHours;
+            // Deadlock prevention: never let a stale escalated job silence AD lockout/expiry alerts
+            // or block the next scheduled rotation window indefinitely!
+            if (config.Enabled)
+            {
+                var bypassDecision = await EvaluateEscalatedBypassAsync(config, state, nowLocal, cancellationToken);
+                if (bypassDecision == ScheduleAction.SendAccountCriticalAlert ||
+                    bypassDecision == ScheduleAction.SendEmergencyExpiryAlert)
+                {
+                    progress?.Report(
+                        $"[Escalated Job] Bypassing paused job '{job.JobId}' so urgent/critical Active Directory alert can fire immediately.");
+                    return null;
+                }
+
+                var bypassHours = Math.Clamp(config.StaleEscalatedJobBypassHours, 1, 168);
+                if (bypassDecision == ScheduleAction.RunScheduledRotation &&
+                    (nowUtc - job.EscalatedUtc.Value).TotalHours >= bypassHours)
+                {
+                    progress?.Report(
+                        $"[Escalated Job] Auto-superseding stale incomplete job '{job.JobId}' (age >= {bypassHours}h) so the next scheduled rotation can run.");
+                    RotationJobStore.DismissActiveJob(
+                        activeJobPath,
+                        historyPath,
+                        $"SvcPilot.Service ({Environment.MachineName})",
+                        $"Automatically superseded by new scheduled rotation window after {bypassHours}h.");
+                    return null;
+                }
+            }
+
+            var maxEscEmails = Math.Clamp(config.MaxEscalationEmails, 1, 5);
+            var reminderHours = Math.Clamp(config.EscalationReminderCooldownHours, 6, 168);
+            var canSendEscalation =
+                job.EscalationEmailsSent < maxEscEmails &&
+                (!job.LastEscalationEmailUtc.HasValue ||
+                 (nowUtc - job.LastEscalationEmailUtc.Value).TotalHours >= reminderHours);
+
+            var distinctJobServers = job.Services
+                .Select(s => s.ServerName)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            var distinctJobWaves = job.Services
+                .Select(s => TargetServer.NormalizeWave(s.ExecutionWave))
+                .Distinct()
+                .Count();
 
             var escalatedReport = new AutomationRunReport
             {
@@ -664,21 +829,37 @@ public sealed class AutomationCycleRunner
                 WasReconciliationResume = true,
                 ReconciliationAttempt = job.ReconciliationAttempts,
                 RemainingIncompleteCount = job.PendingOrFailedCount,
+                TotalServersChecked = distinctJobServers,
+                WavesExecuted = distinctJobWaves,
                 TotalServicesTargeted = job.Services.Count,
                 ServicesSucceeded = job.SucceededCount,
                 ServicesFailed = job.PendingOrFailedCount,
                 AuditCsvPath = job.AuditCsvPath,
                 Summary =
                     $"Incomplete rotation job '{job.JobId}' exhausted {maxReconcile} automatic reconciliation attempt(s) with " +
-                    $"{job.PendingOrFailedCount}/{job.Services.Count} service(s) still unfinished. Manual IT intervention required (or run --force-rotate after fixing servers)."
+                    $"{job.PendingOrFailedCount}/{job.Services.Count} service(s) still unfinished. Manual IT intervention required (use Retry, Exclude & Dismiss, or Dismiss Job in SvcPilot → VM Automation)."
             };
 
             PopulateFailuresFromJob(escalatedReport, job);
 
-            if (shouldAlert)
+            if (canSendEscalation)
             {
+                var nextCount = job.EscalationEmailsSent + 1;
+                escalatedReport.EscalationFinalNotice = nextCount >= maxEscEmails;
                 await TryNotifyAsync(config, escalatedReport, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = _nowLocalProvider().ToUniversalTime();
+                if (escalatedReport.NotificationSent || !config.Email.Enabled)
+                {
+                    job.EscalationEmailsSent = nextCount;
+                    job.LastEscalationEmailUtc = _nowLocalProvider().ToUniversalTime();
+                    RotationJobStore.SaveActiveJob(activeJobPath, job);
+                }
+            }
+            else
+            {
+                escalatedReport.AlertSuppressedByThrottle = true;
+                escalatedReport.NotificationStatus = job.EscalationEmailsSent >= maxEscEmails
+                    ? $"Alert cap reached ({job.EscalationEmailsSent}/{maxEscEmails} escalation email(s) sent — no further emails will be sent for this job)."
+                    : $"Escalation reminder cooldown active (next reminder after {reminderHours}h).";
             }
 
             SaveState(config.StateFilePath, state, escalatedReport);
@@ -803,8 +984,24 @@ public sealed class AutomationCycleRunner
             }
 
             var servicesToRetry = new List<ServiceItem>();
+            var reconcileNoRestartKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var entry in remainingEntries)
             {
+                // Re-evaluate configured policy: if admin excluded this service since the rotation failed, resolve cleanly!
+                var currentPolicy = ServicePolicyResolver.ResolveEffectivePolicy(entry, config.ServicePolicies);
+                entry.EffectivePolicy = currentPolicy;
+
+                if (currentPolicy == ServiceAutomationPolicy.Excluded)
+                {
+                    entry.Status = ServiceJobEntryStatus.Succeeded;
+                    entry.LastMessage = "Excluded by automation policy during reconciliation.";
+                    entry.UpdatedUtc = DateTime.UtcNow;
+                    report.ServicesExcludedByPolicy++;
+                    progress?.Report($"[Reconciliation #{job.ReconciliationAttempts}] Skipping '{entry.ServerName}/{entry.ServiceName}' — excluded by policy.");
+                    continue;
+                }
+
                 if (unreachableByHost.TryGetValue(entry.ServerName, out var offlineErr))
                 {
                     entry.Status = ServiceJobEntryStatus.Failed;
@@ -814,10 +1011,30 @@ public sealed class AutomationCycleRunner
                     continue;
                 }
 
-                servicesToRetry.Add(liveByKey.TryGetValue(entry.UniqueKey, out var liveSvc)
-                    ? liveSvc
-                    : entry.ToServiceItem());
+                // Smart auto-clear: server IS reachable, so if the service no longer exists or was reassigned
+                // off TargetAccount (e.g., moved to LocalSystem/NT Service), resolve automatically instead of failing forever!
+                if (!liveByKey.TryGetValue(entry.UniqueKey, out var liveSvc))
+                {
+                    entry.Status = ServiceJobEntryStatus.Succeeded;
+                    entry.LastState = "Reassigned/Removed";
+                    entry.LastMessage = $"Service no longer exists on '{entry.ServerName}' or no longer runs under '{job.TargetAccount}' — resolved automatically.";
+                    entry.UpdatedUtc = DateTime.UtcNow;
+                    progress?.Report($"[Reconciliation #{job.ReconciliationAttempts}] Auto-resolved '{entry.ServerName}/{entry.ServiceName}' (no longer uses '{job.TargetAccount}').");
+                    continue;
+                }
+
+                // Refresh effective policy against live service state/startmode
+                var livePolicy = ServicePolicyResolver.ResolveEffectivePolicy(liveSvc, config.ServicePolicies);
+                entry.EffectivePolicy = livePolicy;
+                if (livePolicy == ServiceAutomationPolicy.PasswordOnly)
+                {
+                    reconcileNoRestartKeys.Add(liveSvc.UniqueKey);
+                }
+
+                servicesToRetry.Add(liveSvc);
             }
+
+            RotationJobStore.SaveActiveJob(activeJobPath, job);
 
             var jobSync = new object();
             var reconcileJobIndex = RotationJobStore.BuildServiceIndex(job);
@@ -856,6 +1073,7 @@ public sealed class AutomationCycleRunner
                     ValidateWithAdFirst = true,
                     DryRun = false,
                     RestartAffectedServices = config.RestartAffectedServices,
+                    NoRestartServiceKeys = reconcileNoRestartKeys.Count > 0 ? reconcileNoRestartKeys : null,
                     CanaryFirstServerOnly = false,
                     Resilience = reconcileResilience,
                     InitiatedBy = $"SvcPilot.Service Reconcile ({Environment.MachineName})",
@@ -884,6 +1102,15 @@ public sealed class AutomationCycleRunner
                 lock (jobSync)
                 {
                     RotationJobStore.ApplyOutcomes(reconcileJobIndex, batchReport.Outcomes);
+                    foreach (var entry in job.Services.Where(s =>
+                        s.EffectivePolicy == ServiceAutomationPolicy.PasswordOnly &&
+                        s.Status == ServiceJobEntryStatus.Failed))
+                    {
+                        var warnText = $"Non-critical PasswordOnly service '{entry.ServiceName}' on '{entry.ServerName}' failed credential update during reconciliation (non-blocking): {entry.LastMessage}";
+                        report.PolicyWarnings.Add(warnText);
+                        entry.Status = ServiceJobEntryStatus.Succeeded;
+                        entry.LastMessage = $"PasswordOnly non-blocking warning: {entry.LastMessage}";
+                    }
                     RotationJobStore.SaveActiveJob(activeJobPath, job);
                 }
 
@@ -902,7 +1129,7 @@ public sealed class AutomationCycleRunner
                     AppDiagnostics.Warn(nameof(AutomationCycleRunner), "Could not export reconciliation audit CSV", ex);
                 }
 
-                // Post-check newly reconciled servers
+                // Post-check newly reconciled servers (MustRun services only)
                 var reconciledServers = ResolveTouchedServers(serversToScan, servicesToRetry);
                 await RunPostRotationVerificationAsync(
                     config,
@@ -919,6 +1146,12 @@ public sealed class AutomationCycleRunner
 
             PopulateFailuresFromJob(report, job);
 
+            report.TotalServersChecked = Math.Max(
+                report.TotalServersChecked,
+                job.Services.Select(s => s.ServerName).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            report.WavesExecuted = Math.Max(
+                report.WavesExecuted,
+                job.Services.Select(s => TargetServer.NormalizeWave(s.ExecutionWave)).Distinct().Count());
             report.TotalServicesTargeted = job.Services.Count;
             report.ServicesSucceeded = job.SucceededCount;
             report.ServicesFailed = report.Failures.Count;
@@ -930,11 +1163,12 @@ public sealed class AutomationCycleRunner
                 job.CompletedUtc = _nowLocalProvider().ToUniversalTime();
                 RotationJobStore.AppendJobHistory(historyPath, job, report);
                 RotationJobStore.ClearActiveJob(activeJobPath);
+                AlertThrottleService.ResetAll(state);
 
                 report.Status = AutomationRunStatus.Succeeded;
                 report.Summary =
                     $"Reconciliation #{job.ReconciliationAttempts} succeeded for job '{job.JobId}': " +
-                    $"all {job.SucceededCount}/{job.Services.Count} service(s) for '{job.TargetAccount}' are now updated and verified using the same vaulted password.";
+                    $"all {job.SucceededCount}/{job.Services.Count} service(s) for '{job.TargetAccount}' are now resolved/updated using the same vaulted password.";
                 report.CompletedAt = _nowLocalProvider();
                 await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
                 SaveState(config.StateFilePath, state, report);
@@ -942,31 +1176,42 @@ public sealed class AutomationCycleRunner
             }
 
             var maxReconcile = Math.Clamp(config.MaxReconciliationAttempts, 1, 50);
+            var maxEscEmails = Math.Clamp(config.MaxEscalationEmails, 1, 5);
             var justExhausted = job.ReconciliationAttempts >= maxReconcile;
+            var nowUtc = _nowLocalProvider().ToUniversalTime();
+
             if (justExhausted)
             {
                 job.Phase = RotationJobPhase.EscalatedIncomplete;
+                job.EscalatedUtc ??= nowUtc;
             }
-
-            RotationJobStore.SaveActiveJob(activeJobPath, job);
-            RotationJobStore.AppendJobHistory(historyPath, job, report);
 
             report.Status = AutomationRunStatus.PartialFailure;
             report.Summary = justExhausted
                 ? $"Reconciliation exhausted ({job.ReconciliationAttempts}/{maxReconcile}) for job '{job.JobId}': {job.PendingOrFailedCount}/{job.Services.Count} service(s) still need manual IT attention."
-                : $"Reconciliation #{job.ReconciliationAttempts}/{maxReconcile} for job '{job.JobId}': {job.SucceededCount}/{job.Services.Count} succeeded, {job.PendingOrFailedCount} remaining (will retry on next check).";
+                : $"Reconciliation #{job.ReconciliationAttempts}/{maxReconcile} for job '{job.JobId}': {job.SucceededCount}/{job.Services.Count} succeeded, {job.PendingOrFailedCount} remaining (will retry automatically on next check).";
             report.CompletedAt = _nowLocalProvider();
 
-            var nowUtc = _nowLocalProvider().ToUniversalTime();
-            var canAlert = justExhausted ||
-                           !state.LastAlertSentUtc.HasValue ||
-                           (nowUtc - state.LastAlertSentUtc.Value).TotalHours >= IncompleteEscalationCooldownHours;
-            if (canAlert)
+            // Anti-spam: stay silent during intermediate automatic retries (initial ACTION REQUIRED was already sent);
+            // send ONE final escalation email once automatic retries exhaust.
+            if (justExhausted && job.EscalationEmailsSent < maxEscEmails)
             {
+                var nextCount = job.EscalationEmailsSent + 1;
+                report.EscalationFinalNotice = nextCount >= maxEscEmails;
                 await TryNotifyAsync(config, report, ReadOnlyMemory<char>.Empty, progress, cancellationToken);
-                state.LastAlertSentUtc = nowUtc;
+                if (report.NotificationSent || !config.Email.Enabled)
+                {
+                    job.EscalationEmailsSent = nextCount;
+                    job.LastEscalationEmailUtc = nowUtc;
+                }
+            }
+            else
+            {
+                report.AlertSuppressedByThrottle = true;
             }
 
+            RotationJobStore.SaveActiveJob(activeJobPath, job);
+            RotationJobStore.AppendJobHistory(historyPath, job, report);
             SaveState(config.StateFilePath, state, report);
             return report;
         }
@@ -991,15 +1236,24 @@ public sealed class AutomationCycleRunner
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
+        var jobByKey = RotationJobStore.BuildServiceIndex(job);
         var expectedRunningKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var serviceNamesByHost = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var outcome in batchReport.Outcomes)
         {
+            var svcKey = ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName);
+            // Skip post-rotation "must be running" checks for PasswordOnly / Excluded services
+            if (jobByKey.TryGetValue(svcKey, out var jobEntryForPolicy) &&
+                jobEntryForPolicy.EffectivePolicy != ServiceAutomationPolicy.MustRun)
+            {
+                continue;
+            }
+
             if (outcome.Success && !outcome.Skipped &&
                 (outcome.BeforeState.Equals("Running", StringComparison.OrdinalIgnoreCase) ||
                  outcome.AfterState.Equals("Running", StringComparison.OrdinalIgnoreCase)))
             {
-                expectedRunningKeys.Add(ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName));
+                expectedRunningKeys.Add(svcKey);
                 if (!serviceNamesByHost.TryGetValue(outcome.ServerName, out var names))
                 {
                     names = new List<string>();
@@ -1008,6 +1262,13 @@ public sealed class AutomationCycleRunner
 
                 names.Add(outcome.ServiceName);
             }
+        }
+
+        if (expectedRunningKeys.Count == 0)
+        {
+            report.PostVerificationPerformed = false;
+            report.PostVerificationPassed = report.Failures.Count == 0;
+            return;
         }
 
         var verifyDelaySec = Math.Clamp(config.PostRotationVerificationDelaySeconds, 0, 300);
@@ -1027,7 +1288,6 @@ public sealed class AutomationCycleRunner
             scanParallelism,
             cancellationToken);
 
-        var jobByKey = RotationJobStore.BuildServiceIndex(job);
         var failureIndex = BuildFailureIndex(report.Failures);
         var postFailures = 0;
 
@@ -1175,12 +1435,22 @@ public sealed class AutomationCycleRunner
     private static void CollectBatchFailures(
         AutomationRunReport report,
         BatchUpdateReport batchReport,
-        List<TargetServer> servers)
+        List<TargetServer> servers,
+        IReadOnlyDictionary<string, ServiceAutomationPolicy>? effectivePolicies = null)
     {
         var serverByHost = servers.ToDictionary(s => s.Hostname, StringComparer.OrdinalIgnoreCase);
         var failureIndex = BuildFailureIndex(report.Failures);
         foreach (var outcome in batchReport.Outcomes.Where(o => !o.Success && !o.Skipped))
         {
+            var key = ServiceItem.BuildUniqueKey(outcome.ServerName, outcome.ServiceName);
+            if (effectivePolicies is not null &&
+                effectivePolicies.TryGetValue(key, out var policy) &&
+                policy == ServiceAutomationPolicy.PasswordOnly)
+            {
+                // PasswordOnly failures are reported as non-blocking PolicyWarnings above
+                continue;
+            }
+
             serverByHost.TryGetValue(outcome.ServerName, out var srvMeta);
             AddOrReplaceFailure(report.Failures, failureIndex, new ServiceFailureDetail
             {
@@ -1284,6 +1554,113 @@ public sealed class AutomationCycleRunner
         }).ToList();
 
         return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    private async Task<ScheduleAction> EvaluateEscalatedBypassAsync(
+        AutomationConfig config,
+        AutomationRunState state,
+        DateTime nowLocal,
+        CancellationToken cancellationToken)
+    {
+        using var remoteSession = BuildRemoteSession(config, out var pwdChars);
+        try
+        {
+            var dirUser = remoteSession.HasCredentials ? remoteSession.Username : null;
+            var dirPwd = remoteSession.HasCredentials ? remoteSession.Password : ReadOnlyMemory<char>.Empty;
+            var adHealth = await _adService.GetAccountHealthAsync(config.TargetAccount.Trim(), dirUser, dirPwd, cancellationToken);
+            return RotationScheduleEvaluator.Evaluate(config, adHealth, state, nowLocal).Action;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppDiagnostics.Warn(nameof(AutomationCycleRunner), "Could not check AD health during escalated-job bypass check", ex);
+            return ScheduleAction.None;
+        }
+        finally
+        {
+            if (pwdChars.Length > 0)
+            {
+                Array.Clear(pwdChars, 0, pwdChars.Length);
+            }
+        }
+    }
+
+    private static (string Category, string Fingerprint) BuildScheduleAlertKey(
+        ScheduleAction action,
+        AccountHealthInfo adHealth,
+        DateTime nowLocal,
+        string? timeZoneId)
+    {
+        if (action == ScheduleAction.SendAccountCriticalAlert)
+        {
+            var issue = adHealth.IsLockedOut
+                ? "LOCKED OUT"
+                : !adHealth.IsEnabled
+                    ? "DISABLED"
+                    : "flagged 'User must change password at next logon' (pwdLastSet=0)";
+            return (
+                AlertThrottleService.CategoryCritical,
+                AlertThrottleService.BuildFingerprint("critical", adHealth.AccountInput, issue));
+        }
+
+        if (action == ScheduleAction.SendEmergencyExpiryAlert)
+        {
+            return (
+                AlertThrottleService.CategoryUrgent,
+                AlertThrottleService.BuildFingerprint(
+                    "urgent",
+                    adHealth.AccountInput,
+                    adHealth.PasswordExpiresOn?.ToString("yyyy-MM-dd") ?? adHealth.DaysUntilPasswordExpires?.ToString() ?? "0"));
+        }
+
+        var nowUtc = nowLocal.Kind == DateTimeKind.Utc ? nowLocal : nowLocal.ToUniversalTime();
+        var tzDate = nowLocal;
+        if (!string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            try
+            {
+                tzDate = TimeZoneInfo.ConvertTimeFromUtc(
+                    DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc),
+                    TimeZoneInfo.FindSystemTimeZoneById(timeZoneId.Trim()));
+            }
+            catch
+            {
+                // Fall back to local
+            }
+        }
+
+        return (
+            AlertThrottleService.CategoryMissedWindow,
+            AlertThrottleService.BuildFingerprint("missed", adHealth.AccountInput, tzDate.ToString("yyyy-MM-dd")));
+    }
+
+    private async Task TryNotifyThrottledAsync(
+        AutomationConfig config,
+        AutomationRunState state,
+        AutomationRunReport report,
+        string category,
+        string fingerprint,
+        int cooldownHours,
+        ReadOnlyMemory<char> rotatedPasswordIfAllowed,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken,
+        bool bypassThrottle = false)
+    {
+        var nowUtc = _nowLocalProvider().ToUniversalTime();
+        if (!bypassThrottle &&
+            !AlertThrottleService.ShouldSendAlert(state, category, fingerprint, nowUtc, cooldownHours))
+        {
+            report.AlertSuppressedByThrottle = true;
+            report.NotificationSent = false;
+            report.NotificationStatus = $"Alert suppressed (identical '{category}' alert already sent within the last {cooldownHours}h).";
+            progress?.Report($"Notification: {report.NotificationStatus}");
+            return;
+        }
+
+        await TryNotifyAsync(config, report, rotatedPasswordIfAllowed, progress, cancellationToken);
+        if (report.NotificationSent || !config.Email.Enabled)
+        {
+            AlertThrottleService.RecordAlertSent(state, category, fingerprint, _nowLocalProvider().ToUniversalTime());
+        }
     }
 
     private async Task TryNotifyAsync(
